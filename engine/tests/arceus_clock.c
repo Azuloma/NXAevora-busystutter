@@ -17,11 +17,13 @@ void pm_lock(PMutex* m) { (void)m; }
 void pm_unlock(PMutex* m) { (void)m; }
 static unsigned waza_dependency_warnings;
 static unsigned low_fps_skip_logs;
+static unsigned circle_refusals;
 void logf_(int level, const char* fmt, ...) {
     if (level == 0 && strstr(fmt, "arceus-waza-shot: enabled without WAZA_OBJECT_FIX"))
         waza_dependency_warnings++;
     if (level == 1 && strstr(fmt, "arceus-clock: timing layer skipped at fps_limit="))
         low_fps_skip_logs++;
+    if (level == 0 && strstr(fmt, "arceus-waza-circle: refused unsupported main build")) circle_refusals++;
 }
 static u64 host_ns = 1000000000;
 u64 plat_ns(void) { return host_ns; }
@@ -1419,6 +1421,51 @@ static void test_waza_object(void) {
     waza_object_fix = 0, blink_ticks = 0;
 }
 
+static u8 circle_after[sizeof memory];
+static unsigned circle_mock_calls;
+static void waza_circle_mock(CPU* c, u64 entry) {
+    assert(entry == entry_pc && c->x[0] == object);
+    gw32(object + 0x664, gr32(object + 0x664) + 1);
+    if (++circle_mock_calls == 6) gw32(object + 0x5e0, 3);
+    memcpy(circle_after, memory, sizeof memory);
+}
+/* The circle probe calls the game's update once and writes nothing. Lines: the new object and its
+   first values, the state change, every 8th call, up to the limit. */
+static void test_waza_circle(void) {
+    const GuestFn wrappers[CIRCLE_KINDS] = {waza_circle_probe0, waza_circle_probe1, waza_circle_probe2,
+                                            waza_circle_probe3};
+    for (u32 kind = 0; kind < CIRCLE_KINDS; kind++) {
+        memset(memory, 0, sizeof memory), memset(circle_objects, 0, sizeof circle_objects);
+        circle_lines = circle_mock_calls = 0, circle_original[kind] = waza_circle_mock;
+        gw32(object + 0x5e0, 2);
+        for (unsigned call = 1; call <= 16; call++) {
+            host_ns += 16666667;
+            CPU c = {.x = {[0] = object, [30] = return_pc}};
+            wrappers[kind](&c, entry_pc);
+            assert(circle_mock_calls == call && !memcmp(memory, circle_after, sizeof memory));
+        }
+        assert(circle_lines == 5 && circle_objects[0].state == 3 && circle_objects[0].calls == 16);
+        circle_lines = CIRCLE_LINES - 1;
+        for (unsigned call = 0; call < 16; call++) {
+            CPU c = {.x = {[0] = object, [30] = return_pc}};
+            wrappers[kind](&c, entry_pc);
+        }
+        assert(circle_lines == CIRCLE_LINES + 1);
+        circle_original[kind] = NULL;
+    }
+    const SnxModule* saved = g_mod;
+    g_mod = NULL;
+    unset_flag("SNX_ARCEUS_WAZA_CIRCLE_PROBE");
+    waza_circle_probe_init();
+    assert(!circle_refusals && !circle_base);
+    flag("SNX_ARCEUS_WAZA_CIRCLE_PROBE", "1");
+    waza_circle_probe_init();
+    assert(circle_refusals == 1 && !circle_base);
+    unset_flag("SNX_ARCEUS_WAZA_CIRCLE_PROBE");
+    g_mod = saved, circle_refusals = 0;
+    memset(circle_objects, 0, sizeof circle_objects), circle_lines = 0;
+}
+
 static void waza_shot_mock(CPU* c, u64 entry) {
     (void)entry;
     guest_float_write(c->x[0] + 0x6b0, guest_float(c->x[0] + 0x6b0) + .5f);
@@ -2424,6 +2471,7 @@ int main(void) {
     test_field_waza();
     test_waza_object();
     test_waza_shot();
+    test_waza_circle();
     test_whole_step();
     puts("arceus_clock: all checks passed");
     return 0;
