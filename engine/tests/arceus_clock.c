@@ -1466,6 +1466,50 @@ static void test_waza_circle(void) {
     memset(circle_objects, 0, sizeof circle_objects), circle_lines = 0;
 }
 
+/* 1D8A454 as the game runs it: in a lerp mode below the total, the position at count / total, then one more. */
+static float circle_position;
+static void waza_circle_game(CPU* c, u64 entry) {
+    assert(entry == entry_pc && c->x[0] == object);
+    const u32 mode = gr32(object + 0x648);
+    const int32_t count = (int32_t)gr32(object + 0x690), total = (int32_t)gr32(object + 0x680);
+    if (mode == 9 && count < total) circle_position = 10.0f + (20.0f - 10.0f) * ((float)count / (float)total);
+    else if (mode == 9) circle_position = 20.0f;
+    gw32(object + 0x690, (u32)(count + 1));
+}
+/* The count rises at 30 a second at every rate, 30 FPS places exactly as the game, higher rates never go back. */
+static void test_waza_circle_fix(void) {
+    static const unsigned rates[] = {30, 60, 144, 240};
+    for (unsigned mode = 9; mode <= 14; mode += 5)
+        for (unsigned r = 0; r < sizeof rates / sizeof rates[0]; r++) {
+            memset(memory, 0, sizeof memory);
+            waza_circle_fix = 1, waza_circle_fix_original = waza_circle_game;
+            gw32(object + 0x648, mode), gw32(object + 0x680, mode == 9 ? 120 : 0);
+            u64 left = 0, elapsed = 0, done = 0;
+            float last = 10.0f;
+            unsigned frame = 0, moved = 0;
+            while (elapsed < 5000000000ull) {
+                const u64 ns = rates[r] == 30 ? ARCEUS_WHOLE_STEP_NS : 1000000000ull / rates[r];
+                left += ns, elapsed += ns;
+                blink_ticks = (unsigned)(left / ARCEUS_WHOLE_STEP_NS), blink_remainder = left % ARCEUS_WHOLE_STEP_NS;
+                left = blink_remainder;
+                CPU c = {.x = {[0] = object, [30] = return_pc}};
+                waza_circle_fix_update(&c, entry_pc);
+                assert(gr32(object + 0x680) == (mode == 9 ? 120u : 0u));
+                if (mode == 9) {
+                    if (rates[r] == 30) assert(circle_position == (frame < 120 ? 10.0f + 10.0f * ((float)frame / 120.0f) : 20.0f));
+                    assert(circle_position >= last && circle_position <= 20.0f);
+                    moved += circle_position > last, last = circle_position;
+                }
+                if (!done && gr32(object + 0x690) == 120) done = elapsed;
+                frame++;
+            }
+            assert(fabs((double)done / 1e9 - 4.0) < 0.04);
+            /* Smooth: the position changes on nearly every frame of the 4 s trip, not 30 times a second. */
+            if (mode == 9) assert(moved >= rates[r] * 4 * 9 / 10);
+        }
+    waza_circle_fix = 0, waza_circle_fix_original = NULL, blink_ticks = 0, blink_remainder = 0;
+}
+
 static void waza_shot_mock(CPU* c, u64 entry) {
     (void)entry;
     guest_float_write(c->x[0] + 0x6b0, guest_float(c->x[0] + 0x6b0) + .5f);
@@ -2472,6 +2516,7 @@ int main(void) {
     test_waza_object();
     test_waza_shot();
     test_waza_circle();
+    test_waza_circle_fix();
     test_whole_step();
     puts("arceus_clock: all checks passed");
     return 0;

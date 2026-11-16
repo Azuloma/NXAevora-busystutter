@@ -4446,6 +4446,78 @@ static void waza_circle_probe_init(void) {
     LOG("arceus-waza-circle: read-only field attack probe installed on %u of %u kinds\n", installed, CIRCLE_KINDS);
 }
 
+/* SNX_ARCEUS_WAZA_CIRCLE_FIX=1: class 4156BA8's slot +158 1D8A454 adds 1 to +690 per call, and in modes
+   4, 5, 8, 9, 10 and 12 places the object at lerp(+670, +660, +690 / +680). +690 now rises once per
+   30 Hz tick. For the placement, +690 and +680 are scaled by CIRCLE_SCALE for the call, so the game's
+   own lerp runs at the count plus the tick fraction. Both words are put back after the call. */
+#define CIRCLE_SCALE 1024
+#define CIRCLE_LERP_MODES 0x1730u
+static GuestFn waza_circle_fix_original;
+static int waza_circle_fix;
+static void waza_circle_fix_update(CPU* c, u64 entry) {
+    const u64 object = c->x[0];
+    pm_lock(&step_lock);
+    const unsigned ticks = blink_ticks;
+    const u64 remainder = blink_remainder;
+    pm_unlock(&step_lock);
+    if (!waza_circle_fix || !writable(object, 0x694)) {
+        waza_circle_fix_original(c, entry);
+        return;
+    }
+    const u32 mode = gr32(object + 0x648);
+    const int32_t count = (int32_t)gr32(object + 0x690), total = (int32_t)gr32(object + 0x680);
+    const int scaled = mode < 32 && (CIRCLE_LERP_MODES >> mode & 1) && total > 0 && total < 0x10000 && count >= 0 &&
+                       count < total;
+    int32_t entered = count;
+    if (scaled) {
+        /* The count the last tick placed at, plus the part of a tick since. */
+        const int32_t base = ticks || !count ? count : count - 1;
+        const u64 part = ticks || count ? remainder * CIRCLE_SCALE / ARCEUS_WHOLE_STEP_NS : 0;
+        entered = base * CIRCLE_SCALE + (int32_t)(part < CIRCLE_SCALE ? part : CIRCLE_SCALE - 1);
+        gw32(object + 0x690, (u32)entered), gw32(object + 0x680, (u32)(total * CIRCLE_SCALE));
+    }
+    waza_circle_fix_original(c, entry);
+    if (!writable(object, 0x694)) return;
+    if (scaled && gr32(object + 0x680) == (u32)(total * CIRCLE_SCALE)) gw32(object + 0x680, (u32)total);
+    if (gr32(object + 0x690) == (u32)entered + 1) gw32(object + 0x690, (u32)(ticks ? count + 1 : count));
+    else if (scaled && gr32(object + 0x690) == (u32)entered) gw32(object + 0x690, (u32)count);
+}
+static void waza_circle_fix_init(void) {
+    if (!main_base || !arceus_switch_enabled("SNX_ARCEUS_WAZA_CIRCLE_FIX", 0)) return;
+    if (!clocks_installed) {
+        WARN("arceus-waza-circle: fix refused without elapsed-time clocks\n");
+        return;
+    }
+    if (!g_mod->nfns || !g_mod->fn_lo || !g_mod->fn_len || !g_mod->stale || !g_mod->entry_fn) return;
+    const CircleSite* s = &circle_sites[3];
+    const u64 pc = main_base + s->offset;
+    int same = covers_exactly(pc, s->size) && pc >= g_code_lo && pc + s->size <= g_code_hi && readable(pc, s->size);
+    /* The probe's own patch may be in place already. */
+    for (unsigned i = 0; same && i < 3; i++) same = gr32(pc + s->at[i]) == s->word[i] || s->at[i] == s->patch_at;
+    /* The words the fix relies on: +690 += 1 at +40 to +48, and the compare with +680 at +60 and +64. */
+    same = same && gr32(pc + 0x40) == 0xb9469268 && gr32(pc + 0x44) == 0x11000508 && gr32(pc + 0x48) == 0xb9069268 &&
+           gr32(pc + 0x60) == 0xb9469268 && gr32(pc + 0x64) == 0xb9468269;
+    if (!same) {
+        WARN("arceus-waza-circle: fix refused instruction/function guard\n");
+        return;
+    }
+    if (circle_original[3]) {
+        /* The probe holds the dispatch entry: the fix runs inside it, the probe logs what the fix left. */
+        waza_circle_fix_original = circle_original[3], circle_original[3] = waza_circle_fix_update;
+    } else {
+        gw32(pc + s->patch_at, s->patch);
+        jit_code_changed(pc, s->size);
+        waza_circle_fix_original = jit_wait(pc);
+        if (!waza_circle_fix_original) {
+            WARN("arceus-waza-circle: fix compile failed\n");
+            return;
+        }
+        __atomic_store_n(&g_disp[(pc - g_code_lo) / 4], waza_circle_fix_update, __ATOMIC_RELEASE);
+    }
+    waza_circle_fix = 1;
+    LOG("arceus-waza-circle: EXPERIMENT: class 4156ba8 counts +690 at 30 Hz and places between ticks\n");
+}
+
 void arceus_clock_post_jit(void) {
     waza_circle_probe_init();
     if (!timing_enabled || !clocks_installed) return;
@@ -4483,6 +4555,7 @@ void arceus_clock_post_jit(void) {
     field_waza_init();
     waza_object_init();
     waza_shot_init();
+    waza_circle_fix_init();
     cadence_census_init();
     water_fix_init();
     effects_fix_init();
