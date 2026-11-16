@@ -1472,40 +1472,51 @@ static void waza_circle_game(CPU* c, u64 entry) {
     assert(entry == entry_pc && c->x[0] == object);
     const u32 mode = gr32(object + 0x648);
     const int32_t count = (int32_t)gr32(object + 0x690), total = (int32_t)gr32(object + 0x680);
-    if (mode == 9 && count < total) circle_position = 10.0f + (20.0f - 10.0f) * ((float)count / (float)total);
-    else if (mode == 9) circle_position = 20.0f;
+    if ((mode == 9 || mode == 4) && count < total) circle_position = 10.0f + 10.0f * ((float)count / (float)total);
+    else if (mode == 9 || mode == 4) circle_position = 20.0f;
     gw32(object + 0x690, (u32)(count + 1));
 }
-/* The count rises at 30 a second at every rate, 30 FPS places exactly as the game, higher rates never go back. */
+/* Mode 9: the count rises at 30 a second at every rate (0 = uneven steps), 30 FPS places exactly as the
+   game, higher rates never go back and stop at the end. Modes 4 and 14 stay per call, as the game runs them. */
 static void test_waza_circle_fix(void) {
-    static const unsigned rates[] = {30, 60, 144, 240};
-    for (unsigned mode = 9; mode <= 14; mode += 5)
+    static const unsigned rates[] = {30, 60, 120, 144, 240, 0};
+    static const unsigned modes[] = {9, 4, 14};
+    for (unsigned m = 0; m < 3; m++)
         for (unsigned r = 0; r < sizeof rates / sizeof rates[0]; r++) {
+            const unsigned mode = modes[m];
             memset(memory, 0, sizeof memory);
             waza_circle_fix = 1, waza_circle_fix_original = waza_circle_game;
-            gw32(object + 0x648, mode), gw32(object + 0x680, mode == 9 ? 120 : 0);
+            gw32(object + 0x648, mode), gw32(object + 0x680, mode == 14 ? 0 : 120);
             u64 left = 0, elapsed = 0, done = 0;
             float last = 10.0f;
             unsigned frame = 0, moved = 0;
             while (elapsed < 5000000000ull) {
-                const u64 ns = rates[r] == 30 ? ARCEUS_WHOLE_STEP_NS : 1000000000ull / rates[r];
+                static const u64 uneven[5] = {7000000, 21000000, 12500000, 33000000, 4100000};
+                const u64 ns = rates[r] == 30 ? ARCEUS_WHOLE_STEP_NS : rates[r] ? 1000000000ull / rates[r] : uneven[frame % 5];
                 left += ns, elapsed += ns;
                 blink_ticks = (unsigned)(left / ARCEUS_WHOLE_STEP_NS), blink_remainder = left % ARCEUS_WHOLE_STEP_NS;
                 left = blink_remainder;
                 CPU c = {.x = {[0] = object, [30] = return_pc}};
                 waza_circle_fix_update(&c, entry_pc);
-                assert(gr32(object + 0x680) == (mode == 9 ? 120u : 0u));
+                assert(gr32(object + 0x680) == (mode == 14 ? 0u : 120u));
+                if (mode != 9) assert(gr32(object + 0x690) == frame + 1);
                 if (mode == 9) {
                     if (rates[r] == 30) assert(circle_position == (frame < 120 ? 10.0f + 10.0f * ((float)frame / 120.0f) : 20.0f));
                     assert(circle_position >= last && circle_position <= 20.0f);
                     moved += circle_position > last, last = circle_position;
                 }
                 if (!done && gr32(object + 0x690) == 120) done = elapsed;
+                if (mode == 9 && elapsed > 4100000000ull) assert(circle_position == 20.0f);
+                /* The end is placed on the 121st tick, as at 30 FPS, never half a tick early. */
+                if (mode == 9 && circle_position == 20.0f)
+                    assert(gr32(object + 0x690) >= 120 && elapsed >= 121 * ARCEUS_WHOLE_STEP_NS);
                 frame++;
             }
+            if (mode != 9) continue;
             assert(fabs((double)done / 1e9 - 4.0) < 0.04);
             /* Smooth: the position changes on nearly every frame of the 4 s trip, not 30 times a second. */
-            if (mode == 9) assert(moved >= rates[r] * 4 * 9 / 10);
+            if (rates[r]) assert(moved >= rates[r] * 4 * 9 / 10);
+            else assert(moved >= 200);
         }
     waza_circle_fix = 0, waza_circle_fix_original = NULL, blink_ticks = 0, blink_remainder = 0;
 }

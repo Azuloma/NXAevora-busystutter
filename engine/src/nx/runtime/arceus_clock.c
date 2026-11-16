@@ -4447,11 +4447,11 @@ static void waza_circle_probe_init(void) {
 }
 
 /* SNX_ARCEUS_WAZA_CIRCLE_FIX=1: class 4156BA8's slot +158 1D8A454 adds 1 to +690 per call, and in modes
-   4, 5, 8, 9, 10 and 12 places the object at lerp(+670, +660, +690 / +680). +690 now rises once per
-   30 Hz tick. For the placement, +690 and +680 are scaled by CIRCLE_SCALE for the call, so the game's
-   own lerp runs at the count plus the tick fraction. Both words are put back after the call. */
+   8, 9 and 12 (one code path) places the object at lerp(+670, +660, +690 / +680). In those modes +690 now
+   rises once per 30 Hz tick, and for the call +690 and +680 are scaled by CIRCLE_SCALE so the game's own
+   lerp runs at the count plus the tick fraction. Both words are put back. Other modes are untouched. */
 #define CIRCLE_SCALE 1024
-#define CIRCLE_LERP_MODES 0x1730u
+#define CIRCLE_LERP_MODES 0x1300u
 static GuestFn waza_circle_fix_original;
 static int waza_circle_fix;
 static void waza_circle_fix_update(CPU* c, u64 entry) {
@@ -4466,12 +4466,16 @@ static void waza_circle_fix_update(CPU* c, u64 entry) {
     }
     const u32 mode = gr32(object + 0x648);
     const int32_t count = (int32_t)gr32(object + 0x690), total = (int32_t)gr32(object + 0x680);
-    const int scaled = mode < 32 && (CIRCLE_LERP_MODES >> mode & 1) && total > 0 && total < 0x10000 && count >= 0 &&
-                       count < total;
+    if (mode >= 32 || !(CIRCLE_LERP_MODES >> mode & 1) || total <= 0 || total >= 0x10000 || count < 0) {
+        waza_circle_fix_original(c, entry);
+        return;
+    }
+    /* The count the last tick placed at, plus the part of a tick since. The game compares it with +680
+       before it adds 1, so the end comes on the same call as at 30 FPS. */
+    const int32_t base = ticks || !count ? count : count - 1;
+    const int scaled = base < total;
     int32_t entered = count;
     if (scaled) {
-        /* The count the last tick placed at, plus the part of a tick since. */
-        const int32_t base = ticks || !count ? count : count - 1;
         const u64 part = ticks || count ? remainder * CIRCLE_SCALE / ARCEUS_WHOLE_STEP_NS : 0;
         entered = base * CIRCLE_SCALE + (int32_t)(part < CIRCLE_SCALE ? part : CIRCLE_SCALE - 1);
         gw32(object + 0x690, (u32)entered), gw32(object + 0x680, (u32)(total * CIRCLE_SCALE));
