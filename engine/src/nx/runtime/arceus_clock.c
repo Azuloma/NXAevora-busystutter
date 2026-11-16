@@ -4496,8 +4496,11 @@ static void waza_circle_fix_init(void) {
     const CircleSite* s = &circle_sites[3];
     const u64 pc = main_base + s->offset;
     int same = covers_exactly(pc, s->size) && pc >= g_code_lo && pc + s->size <= g_code_hi && readable(pc, s->size);
-    /* The probe's own patch may be in place already. */
-    for (unsigned i = 0; same && i < 3; i++) same = gr32(pc + s->at[i]) == s->word[i] || s->at[i] == s->patch_at;
+    /* At the patch site: the original MOV, or the probe's exact patch when the probe is installed. */
+    for (unsigned i = 0; same && i < 3; i++) {
+        const u32 word = gr32(pc + s->at[i]);
+        same = word == s->word[i] || (s->at[i] == s->patch_at && circle_original[3] && word == s->patch);
+    }
     /* The words the fix relies on: +690 += 1 at +40 to +48, and the compare with +680 at +60 and +64. */
     same = same && gr32(pc + 0x40) == 0xb9469268 && gr32(pc + 0x44) == 0x11000508 && gr32(pc + 0x48) == 0xb9069268 &&
            gr32(pc + 0x60) == 0xb9469268 && gr32(pc + 0x64) == 0xb9468269;
