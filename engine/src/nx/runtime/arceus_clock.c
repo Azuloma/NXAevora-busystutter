@@ -4468,25 +4468,28 @@ static void waza_circle_fix_update(CPU* c, u64 entry) {
     }
     const u32 mode = gr32(object + 0x648);
     const int32_t count = (int32_t)gr32(object + 0x690), total = (int32_t)gr32(object + 0x680);
-    if (mode >= 32 || !(CIRCLE_LERP_MODES >> mode & 1) || total <= 0 || total >= 0x10000 || count < 0) {
+    if (mode >= 32 || !(CIRCLE_LERP_MODES >> mode & 1) || total <= 0 || total >= 0x10000 || count < 0 ||
+        count >= 0x10000000) {
         waza_circle_fix_original(c, entry);
         return;
     }
-    /* The count the last tick placed at, plus the part of a tick since. The game compares it with +680
-       before it adds 1, so the end comes on the same call as at 30 FPS. */
-    const int32_t base = ticks || !count ? count : count - 1;
+    /* The count of the last tick, plus the part of a tick since. A long step adds its ticks, at most a second. The
+       game compares the count with +680 before it adds 1, so the end comes on the same tick as at 30 FPS. */
+    const unsigned step = ticks < 30 ? ticks : 30;
+    const int32_t base = step ? count + (int32_t)step - 1 : count ? count - 1 : 0;
     const int scaled = base < total;
-    int32_t entered = count;
+    int32_t entered = base > count ? base : count;
     if (scaled) {
         const u64 part = ticks || count ? remainder * CIRCLE_SCALE / ARCEUS_WHOLE_STEP_NS : 0;
         entered = base * CIRCLE_SCALE + (int32_t)(part < CIRCLE_SCALE ? part : CIRCLE_SCALE - 1);
-        gw32(object + 0x690, (u32)entered), gw32(object + 0x680, (u32)(total * CIRCLE_SCALE));
+        gw32(object + 0x680, (u32)(total * CIRCLE_SCALE));
     }
+    if (entered != count) gw32(object + 0x690, (u32)entered);
     waza_circle_fix_original(c, entry);
     if (!writable(object, 0x694)) return;
     if (scaled && gr32(object + 0x680) == (u32)(total * CIRCLE_SCALE)) gw32(object + 0x680, (u32)total);
-    if (gr32(object + 0x690) == (u32)entered + 1) gw32(object + 0x690, (u32)(ticks ? count + 1 : count));
-    else if (scaled && gr32(object + 0x690) == (u32)entered) gw32(object + 0x690, (u32)count);
+    if (gr32(object + 0x690) == (u32)entered + 1) gw32(object + 0x690, (u32)count + step);
+    else if (entered != count && gr32(object + 0x690) == (u32)entered) gw32(object + 0x690, (u32)count);
 }
 static void waza_circle_fix_init(void) {
     if (!main_base || !arceus_switch_enabled("SNX_ARCEUS_WAZA_CIRCLE_FIX", 0)) return;

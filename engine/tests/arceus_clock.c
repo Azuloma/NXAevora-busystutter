@@ -1476,10 +1476,11 @@ static void waza_circle_game(CPU* c, u64 entry) {
     else if (mode == 9 || mode == 4) circle_position = 20.0f;
     gw32(object + 0x690, (u32)(count + 1));
 }
-/* Mode 9: the count rises at 30 a second at every rate (0 = uneven steps), 30 FPS places exactly as the
-   game, higher rates never go back and stop at the end. Modes 4 and 14 stay per call, as the game runs them. */
+/* Mode 9: the count is the whole ticks elapsed and the place is one tick behind elapsed time at every rate
+   (0 = uneven steps, 1 = 60 FPS with 100 ms stalls, one across the end), 30 FPS places exactly as the
+   game and the end comes on the 121st tick. Modes 4 and 14 stay per call, as the game runs them. */
 static void test_waza_circle_fix(void) {
-    static const unsigned rates[] = {30, 60, 120, 144, 240, 0};
+    static const unsigned rates[] = {30, 60, 120, 144, 240, 0, 1};
     static const unsigned modes[] = {9, 4, 14};
     for (unsigned m = 0; m < 3; m++)
         for (unsigned r = 0; r < sizeof rates / sizeof rates[0]; r++) {
@@ -1492,7 +1493,11 @@ static void test_waza_circle_fix(void) {
             unsigned frame = 0, moved = 0;
             while (elapsed < 5000000000ull) {
                 static const u64 uneven[5] = {7000000, 21000000, 12500000, 33000000, 4100000};
-                const u64 ns = rates[r] == 30 ? ARCEUS_WHOLE_STEP_NS : rates[r] ? 1000000000ull / rates[r] : uneven[frame % 5];
+                const u64 ns = rates[r] == 30                  ? ARCEUS_WHOLE_STEP_NS
+                               : rates[r] == 1 && (frame % 40 == 39 || gr32(object + 0x690) == 119) ? 100000000ull
+                               : rates[r] == 1                     ? 1000000000ull / 60
+                               : rates[r]                          ? 1000000000ull / rates[r]
+                                                                   : uneven[frame % 5];
                 left += ns, elapsed += ns;
                 blink_ticks = (unsigned)(left / ARCEUS_WHOLE_STEP_NS), blink_remainder = left % ARCEUS_WHOLE_STEP_NS;
                 left = blink_remainder;
@@ -1500,12 +1505,16 @@ static void test_waza_circle_fix(void) {
                 waza_circle_fix_update(&c, entry_pc);
                 assert(gr32(object + 0x680) == (mode == 14 ? 0u : 120u));
                 if (mode != 9) assert(gr32(object + 0x690) == frame + 1);
+                else assert(gr32(object + 0x690) == elapsed / ARCEUS_WHOLE_STEP_NS);
                 if (mode == 9) {
                     if (rates[r] == 30) assert(circle_position == (frame < 120 ? 10.0f + 10.0f * ((float)frame / 120.0f) : 20.0f));
                     assert(circle_position >= last && circle_position <= 20.0f);
+                    double place = (double)elapsed / ARCEUS_WHOLE_STEP_NS - 1;
+                    place = place < 0 ? 0 : place > 120 ? 120 : place;
+                    assert(fabs(circle_position - (10.0 + 10.0 * place / 120.0)) < 1e-3);
                     moved += circle_position > last, last = circle_position;
                 }
-                if (!done && gr32(object + 0x690) == 120) done = elapsed;
+                if (!done && gr32(object + 0x690) >= 120) done = elapsed;
                 if (mode == 9 && elapsed > 4100000000ull) assert(circle_position == 20.0f);
                 /* The end is placed on the 121st tick, as at 30 FPS, never half a tick early. */
                 if (mode == 9 && circle_position == 20.0f)
@@ -1513,9 +1522,9 @@ static void test_waza_circle_fix(void) {
                 frame++;
             }
             if (mode != 9) continue;
-            assert(fabs((double)done / 1e9 - 4.0) < 0.04);
+            if (rates[r] != 1) assert(fabs((double)done / 1e9 - 4.0) < 0.04);
             /* Smooth: the position changes on nearly every frame of the 4 s trip, not 30 times a second. */
-            if (rates[r]) assert(moved >= rates[r] * 4 * 9 / 10);
+            if (rates[r] > 1) assert(moved >= rates[r] * 4 * 9 / 10);
             else assert(moved >= 200);
         }
     waza_circle_fix = 0, waza_circle_fix_original = NULL, blink_ticks = 0, blink_remainder = 0;
