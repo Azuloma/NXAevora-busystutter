@@ -4345,10 +4345,12 @@ static CircleObject* circle_slot(u64 object, u32 kind, u64 now, int* fresh, Circ
     *oldest = (CircleObject){.object = object, .kind = kind, .first_ns = now, .state_ns = now, .seen_ns = now};
     return oldest;
 }
+/* Wrappers run on several game threads. Past the limit the counter stops near it. */
 static int circle_line(void) {
-    if (circle_lines < CIRCLE_LINES) return ++circle_lines, 1;
-    if (circle_lines++ == CIRCLE_LINES) WARN("arceus-waza-circle: line limit %u reached\n", CIRCLE_LINES);
-    return 0;
+    if (__atomic_load_n(&circle_lines, __ATOMIC_RELAXED) > CIRCLE_LINES) return 0;
+    const unsigned line = __atomic_fetch_add(&circle_lines, 1, __ATOMIC_RELAXED);
+    if (line == CIRCLE_LINES) WARN("arceus-waza-circle: line limit %u reached\n", CIRCLE_LINES);
+    return line < CIRCLE_LINES;
 }
 static void circle_values(u64 object, const CircleSite* s, char* out, size_t size) {
     if (s != &circle_sites[0]) {
@@ -4403,7 +4405,7 @@ static void waza_circle_probe(CPU* c, u64 entry, u32 kind) {
         if (changed)
             LOG("arceus-waza-circle: state kind=%s object=%llx %u>%u after calls=%u s=%.3f total calls=%u s=%.3f %s\n",
                 s->name, (unsigned long long)object, was.state, state, was.state_calls,
-                (double)(now - was.state_ns) / 1e9, o->calls, (double)(now - o->first_ns) / 1e9, values);
+                (double)(now - was.state_ns) / 1e9, was.calls, (double)(now - was.first_ns) / 1e9, values);
         else
             LOG("arceus-waza-circle: call kind=%s object=%llx state=%u calls=%u s=%.3f %s\n", s->name,
                 (unsigned long long)object, state, was.calls, (double)(now - was.first_ns) / 1e9, values);
