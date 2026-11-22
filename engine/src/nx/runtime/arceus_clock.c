@@ -4473,8 +4473,9 @@ static void waza_circle_fix_update(CPU* c, u64 entry) {
         waza_circle_fix_original(c, entry);
         return;
     }
-    /* The count of the last tick, plus the part of a tick since. A long step adds its ticks, at most a second. The
-       game compares the count with +680 before it adds 1, so the end comes on the same tick as at 30 FPS. */
+    /* The count of the last tick, plus the part of a tick since. A long step adds its ticks: at most 4, as the clock
+       caps a step at 100 ms (ARCEUS_MAX_STEP_NS), and 30 only guards. The game compares the count with +680 before it
+       adds 1, so the end comes on the same tick as at 30 FPS. */
     const unsigned step = ticks < 30 ? ticks : 30;
     const int32_t base = step ? count + (int32_t)step - 1 : count ? count - 1 : 0;
     const int scaled = base < total;

@@ -410,16 +410,16 @@ Value `2` flew smoothly and left Luxio cleanly in the test session. Measured aga
 1.60 (value `1`) and 1.68 (value `2`) times the change in bearing to the player, against 1.58 at 30 FPS. That is within
 the spread of 5 to 6 shots per session, so a difference under about 15 percent would not show.
 
-The blue ground circle of a field attack is class `4156BA8`. Its update at `main+1D8A454` (slot
-`+158`) adds 1 to `+690` per call and, in modes 8, 9 and 12, places the circle at the game's own blend of `+670` and
-`+660` by `+690 / +680`. The object fix's wrapper on `main+1D91DF4` never sees it, so at 60 FPS the circle made its
-4 s trip in 2 s. The default-on `SNX_ARCEUS_WAZA_CIRCLE_FIX` counts `+690` once per 30 Hz tick in those modes and,
-for the call, scales `+690` and `+680` by 1024 so the game's blend runs at the count plus the part of a tick since.
-Both words are put back after the call, and other modes are untouched. A step longer than a tick adds its ticks, at
-most a second. The end comes on the 121st tick, as at 30 FPS. In a 60 FPS fight (report 20261116-230639-report-ef8d90)
-the trip ended at 3.98 s against 3.97 s at 30 FPS and 1.98 s at 60 FPS without the fix, and the player saw the
-circle hit on time. `SNX_ARCEUS_WAZA_CIRCLE_PROBE=1` logs the counters of four field attack classes the object
-fix misses (`4157570`, `4157BF0`, `4157F30` and `4156BA8`), at most 4000 lines.
+The blue ground circle of a field attack is class `4156BA8`. Its update at `main+1D8A454` (slot `+158`) adds 1 to
+`+690` per call and, in modes 8, 9 and 12, places the circle at the game's own blend of `+670` and `+660` by `+690 /
++680`. The object fix's wrapper on `main+1D91DF4` never sees it, so at 60 FPS the circle made its 4 s trip in 2 s.
+The default-on `SNX_ARCEUS_WAZA_CIRCLE_FIX` counts `+690` once per 30 Hz tick in those modes and, for the call,
+scales `+690` and `+680` by 1024 so the game's blend runs at the count plus the part of a tick since. Both words are
+put back after the call, and other modes are untouched. A step longer than a tick adds its ticks, at most 4 (the
+clock caps a step at 100 ms). The end comes on the 121st tick, as at 30 FPS. In a 60 FPS fight (report
+20261116-230639-report-ef8d90) the trip ended at 3.98 s against 3.97 s at 30 FPS and 1.98 s at 60 FPS without the
+fix, and the player saw the circle hit on time. `SNX_ARCEUS_WAZA_CIRCLE_PROBE=1` logs the counters of four field
+attack classes the object fix misses (`4157570`, `4157BF0`, `4157F30` and `4156BA8`), at most 4000 lines.
 
 ## Script tick
 
