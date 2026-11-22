@@ -4448,7 +4448,7 @@ static void waza_circle_probe_init(void) {
     LOG("arceus-waza-circle: read-only field attack probe installed on %u of %u kinds\n", installed, CIRCLE_KINDS);
 }
 
-/* SNX_ARCEUS_WAZA_CIRCLE_FIX=1: class 4156BA8's slot +158 1D8A454 adds 1 to +690 per call, and in modes
+/* SNX_ARCEUS_WAZA_CIRCLE_FIX, on by default: class 4156BA8's slot +158 1D8A454 adds 1 to +690 per call, and in modes
    8, 9 and 12 (one code path) places the object at lerp(+670, +660, +690 / +680). In those modes +690 now
    rises once per 30 Hz tick, and for the call +690 and +680 are scaled by CIRCLE_SCALE so the game's own
    lerp runs at the count plus the tick fraction. Both words are put back. Other modes are untouched. */
@@ -4491,8 +4491,10 @@ static void waza_circle_fix_update(CPU* c, u64 entry) {
     if (gr32(object + 0x690) == (u32)entered + 1) gw32(object + 0x690, (u32)count + step);
     else if (entered != count && gr32(object + 0x690) == (u32)entered) gw32(object + 0x690, (u32)count);
 }
+/* On by default, =0 turns it off. */
+static int waza_circle_fix_wanted(void) { return arceus_switch_enabled("SNX_ARCEUS_WAZA_CIRCLE_FIX", 1); }
 static void waza_circle_fix_init(void) {
-    if (!main_base || !arceus_switch_enabled("SNX_ARCEUS_WAZA_CIRCLE_FIX", 0)) return;
+    if (!main_base || !waza_circle_fix_wanted()) return;
     if (!clocks_installed) {
         WARN("arceus-waza-circle: fix refused without elapsed-time clocks\n");
         return;
@@ -4527,7 +4529,7 @@ static void waza_circle_fix_init(void) {
         __atomic_store_n(&g_disp[(pc - g_code_lo) / 4], waza_circle_fix_update, __ATOMIC_RELEASE);
     }
     waza_circle_fix = 1;
-    LOG("arceus-waza-circle: EXPERIMENT: class 4156ba8 counts +690 at 30 Hz and places between ticks\n");
+    LOG("arceus-waza-circle: class 4156ba8 counts +690 at 30 Hz and places between ticks\n");
 }
 
 void arceus_clock_post_jit(void) {

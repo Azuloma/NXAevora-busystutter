@@ -337,7 +337,8 @@ static void test_defaults_on(void) {
         "SNX_ARCEUS_LIST_SCROLL_FIX", "SNX_ARCEUS_WALL_JUMP_FIX", "SNX_ARCEUS_LEDGE_FIX",
         "SNX_ARCEUS_MOVEMENT_FIX", "SNX_ARCEUS_CAPPED_FALL_FIX", "SNX_ARCEUS_AIR_STEERING_FIX",
         "SNX_ARCEUS_RIDE_SWAP_FIX", "SNX_ARCEUS_RIDE_RAMP_FIX",
-        "SNX_ARCEUS_DIRECT_MOVE_FIX", "SNX_ARCEUS_FIELD_WAZA_FIX", "SNX_ARCEUS_WAZA_OBJECT_FIX"
+        "SNX_ARCEUS_DIRECT_MOVE_FIX", "SNX_ARCEUS_FIELD_WAZA_FIX", "SNX_ARCEUS_WAZA_OBJECT_FIX",
+        "SNX_ARCEUS_WAZA_CIRCLE_FIX"
     };
     for (unsigned i = 0; i < sizeof enabled / sizeof enabled[0]; i++)
         assert(arceus_switch_enabled(enabled[i], 1));
@@ -1480,6 +1481,16 @@ static void waza_circle_game(CPU* c, u64 entry) {
    (0 = uneven steps, 1 = 60 FPS with 100 ms stalls, one across the end), 30 FPS places exactly as the
    game and the end comes on the 121st tick. Modes 4 and 14 stay per call, as the game runs them. */
 static void test_waza_circle_fix(void) {
+    /* On by default: unset and 1 want it, 0 and any other value do not. */
+    unset_flag("SNX_ARCEUS_WAZA_CIRCLE_FIX");
+    assert(waza_circle_fix_wanted());
+    flag("SNX_ARCEUS_WAZA_CIRCLE_FIX", "1");
+    assert(waza_circle_fix_wanted());
+    flag("SNX_ARCEUS_WAZA_CIRCLE_FIX", "0");
+    assert(!waza_circle_fix_wanted());
+    flag("SNX_ARCEUS_WAZA_CIRCLE_FIX", "on");
+    assert(!waza_circle_fix_wanted());
+    unset_flag("SNX_ARCEUS_WAZA_CIRCLE_FIX");
     static const unsigned rates[] = {30, 60, 120, 144, 240, 0, 1};
     static const unsigned modes[] = {9, 4, 14};
     for (unsigned m = 0; m < 3; m++)
@@ -1527,6 +1538,19 @@ static void test_waza_circle_fix(void) {
             if (rates[r] > 1) assert(moved >= rates[r] * 4 * 9 / 10);
             else assert(moved >= 200);
         }
+    /* Modes 8 and 12 take the same path as 9, mode 5 none: two ticks add two, and the total is put back. A step of
+       45 ticks adds at most a second (30). */
+    static const struct { u32 mode, ticks, want; } step[] = {
+        {8, 2, 12}, {12, 2, 12}, {9, 2, 12}, {5, 2, 11}, {9, 45, 40}};
+    for (unsigned i = 0; i < sizeof step / sizeof step[0]; i++) {
+        memset(memory, 0, sizeof memory);
+        waza_circle_fix = 1, waza_circle_fix_original = waza_circle_game;
+        gw32(object + 0x648, step[i].mode), gw32(object + 0x680, 120), gw32(object + 0x690, 10);
+        blink_ticks = step[i].ticks, blink_remainder = 0;
+        CPU c = {.x = {[0] = object, [30] = return_pc}};
+        waza_circle_fix_update(&c, entry_pc);
+        assert(gr32(object + 0x690) == step[i].want && gr32(object + 0x680) == 120);
+    }
     waza_circle_fix = 0, waza_circle_fix_original = NULL, blink_ticks = 0, blink_remainder = 0;
 }
 

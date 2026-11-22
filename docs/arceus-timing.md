@@ -51,6 +51,7 @@ Unset timing switches use the defaults below. `SNX_ARCEUS_TIMING_FIXES=0` turns 
 | `SNX_ARCEUS_FIELD_WAZA_FIX` | on | Leaves field-move countdowns and turn input at their authored rates. |
 | `SNX_ARCEUS_WAZA_OBJECT_FIX` | on | Leaves attack-object timers at their authored rates; if shot fix stays on, logs one warning. |
 | `SNX_ARCEUS_WAZA_SHOT_FIX` | 2 | Disables shot timing/blending. `1` runs at tick rate; `2` also blends between ticks. |
+| `SNX_ARCEUS_WAZA_CIRCLE_FIX` | on | Leaves the travel of the blue ground circle (class `4156BA8`) at one count per frame. |
 | `SNX_ARCEUS_SCRIPT_TICK` | `0x4` | Not a boolean: a mask of state script classes that run 30 times a second. `0` leaves every script on every frame. Explicit masks are used as provided. |
 | `SNX_ARCEUS_SCRIPT_WINDOWS` | `0x1` | Not a boolean: a mask of script windows. Bit 0 is the throw window. `0` turns it off. |
 | `SNX_ARCEUS_CLOCK_TRACE` | off | `=0` keeps the trace off; set to `1` to log clock calls. |
@@ -59,6 +60,7 @@ Unset timing switches use the defaults below. `SNX_ARCEUS_TIMING_FIXES=0` turns 
 | `SNX_ARCEUS_TIMING_RESEARCH` | off | `=0` keeps read-only timing counters off. |
 | `SNX_ARCEUS_CADENCE_CENSUS` | off | `=0` keeps the read-only census off. |
 | `SNX_ARCEUS_GRAVITY_PROBE` | off | `=0` keeps the read-only probe off. |
+| `SNX_ARCEUS_WAZA_CIRCLE_PROBE` | off | `=0` keeps the read-only field attack probe off. |
 | `SNX_ARCEUS_FIXED_RESOLUTION` | off | `=0` leaves the game's automatic 3D resolution governor enabled. |
 
 The default movement mask selects bits 2 through 8, the seven player movement sites, and bit 10, the player's horizontal position step. Bits 0 and 1 remain off. An explicit mask such as `7fc` adds bit 9's capped-fall selection while preserving the same sites. `1fc` leaves bit 10 out.
@@ -407,6 +409,17 @@ leaves both settings as requested. Value `1` produced the expected speed but vis
 Value `2` flew smoothly and left Luxio cleanly in the test session. Measured against a 30 FPS session, the shot turned
 1.60 (value `1`) and 1.68 (value `2`) times the change in bearing to the player, against 1.58 at 30 FPS. That is within
 the spread of 5 to 6 shots per session, so a difference under about 15 percent would not show.
+
+The blue ground circle of a field attack is class `4156BA8`. Its update at `main+1D8A454` (slot
+`+158`) adds 1 to `+690` per call and, in modes 8, 9 and 12, places the circle at the game's own blend of `+670` and
+`+660` by `+690 / +680`. The object fix's wrapper on `main+1D91DF4` never sees it, so at 60 FPS the circle made its
+4 s trip in 2 s. The default-on `SNX_ARCEUS_WAZA_CIRCLE_FIX` counts `+690` once per 30 Hz tick in those modes and,
+for the call, scales `+690` and `+680` by 1024 so the game's blend runs at the count plus the part of a tick since.
+Both words are put back after the call, and other modes are untouched. A step longer than a tick adds its ticks, at
+most a second. The end comes on the 121st tick, as at 30 FPS. In a 60 FPS fight (report 20261116-230639-report-ef8d90)
+the trip ended at 3.98 s against 3.97 s at 30 FPS and 1.98 s at 60 FPS without the fix, and the player saw the
+circle hit on time. `SNX_ARCEUS_WAZA_CIRCLE_PROBE=1` logs the counters of four field attack classes the object
+fix misses (`4157570`, `4157BF0`, `4157F30` and `4156BA8`), at most 4000 lines.
 
 ## Script tick
 
