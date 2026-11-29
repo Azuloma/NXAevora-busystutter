@@ -54,6 +54,8 @@ EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float fx, float fy
 
 /* The main thread: opens, closes or reopens the engine menu. */
 void engine_menu_toggle(void);
+/* The main thread: closes the engine menu, which stays closed once the close starts. */
+void engine_menu_close(void);
 /* The main thread: 1 while the menu is open or closing, for the input gate and the refresh. */
 int engine_menu_active(void);
 /* The GPU thread: the panel alpha of the last frame, for the offscreen composite. */

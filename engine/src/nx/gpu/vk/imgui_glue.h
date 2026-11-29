@@ -68,6 +68,15 @@ int imgui_glue_overlay_count(void); /* the overlay lists of this frame */
 void imgui_glue_record_overlays(VkCommandBuffer cb);
 void imgui_glue_record_rest(VkCommandBuffer cb);
 
+/* The save states' thumbnails (imgui.c owns the atlas image). The image's descriptor set is made here, where the
+   backend's C++ header is: VK_NULL_HANDLE when it cannot be made, and removed before the backend goes. */
+VkDescriptorSet imgui_glue_thumb_register(VkImageView view);
+void imgui_glue_thumb_unregister(VkDescriptorSet set);
+/* The page's calls: the atlas made at its first call, its texture for ImGui's Image (0 for none), and the cells that
+   changed. imgui.c records the copies of the dirty cells into the frame before the draw data. */
+unsigned long long imgui_state_thumbs_texture(void);
+void imgui_state_thumbs_dirty(int cell, const unsigned char* rgba);
+
 #ifdef __cplusplus
 }
 #endif
