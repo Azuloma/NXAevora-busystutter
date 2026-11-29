@@ -161,6 +161,8 @@ typedef struct {
 u32 mem_blocks(MemBlock* out, u32 max);
 u32 mem_spans(MemSpan* out, u32 max);
 int mem_pool_read(u64 off, void* dst, u64 size); /* 0, or -1 */
+/* whether this host can load a save state at all: 0 without the alias pool, before anything changes */
+int mem_restore_supported(void);
 /* A load's new address space, from a state's blocks and spans. mem_restore_begin takes the renderer's lock and the
    memory lock, lets go of what the GPU holds, and unmaps every block but the modules' code (MS_CODE, which a state
    keeps as the game loaded it) and every span but the services' host views (a load reconciles those with their

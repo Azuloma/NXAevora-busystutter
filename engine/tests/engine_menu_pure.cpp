@@ -7,7 +7,9 @@
 // positions (south = activate, east = back), and only the first finger driving the pointer.
 // The key capture rule (src/nx/gpu/vk/engine_menu_input.cpp): a capture stays while the Keyboard page draws in each
 // frame and the menu is open, stops in the first frame after a frame without the page or when the menu is not open, a
-// reset stops it, and a new start clears the note that the last key has no name.
+// reset stops it, and a new start clears the note that the last key has no name. The save states' rules
+// (src/nx/gpu/vk/engine_menu_game.cpp): the slot names, the buttons of a slot from its copy, the dialogs' texts with
+// and without the auto backup, and the cells of the thumbnail atlas.
 
 #include <cmath>
 #include <cstdio>
@@ -61,6 +63,14 @@ void CheckTrigger(int axis, int value, int key, bool down, const char* what) {
     EngineMenuPadEvent out[2];
     const int count = engine_menu_pad_events(ENGINE_MENU_PAD_AXIS, axis, value, out);
     Check(count == 1 && out[0].key == key && out[0].down == (down ? 1 : 0), what);
+}
+
+void CheckCellUv(int cell, float u0, float v0, float u1, float v1, const char* what) {
+    float c0, c1, c2, c3;
+    EngineMenuGameCellUv(cell, &c0, &c1, &c2, &c3);
+    Check(std::fabs(c0 - u0) <= kTolerance && std::fabs(c1 - v0) <= kTolerance &&
+              std::fabs(c2 - u1) <= kTolerance && std::fabs(c3 - v1) <= kTolerance,
+          what);
 }
 
 void CheckKeyCapture() {
@@ -230,6 +240,79 @@ void CheckGamePage() {
           "a row outside the list has no label");
 }
 
+// The save states' card (src/nx/gpu/vk/engine_menu_game.cpp): the names of the Auto slot and of a numbered slot, the
+// buttons that its copy allows, the load dialog's auto backup sentence, and the cells of the 6 by 6 atlas.
+void CheckSaveStates() {
+    char name[16];
+    EngineMenuGameSlotName(0, name, sizeof name);
+    Check(std::strcmp(name, "Auto") == 0, "the auto slot's name");
+    EngineMenuGameSlotName(1, name, sizeof name);
+    Check(std::strcmp(name, "Slot 1") == 0, "slot 1's name");
+    EngineMenuGameSlotName(32, name, sizeof name);
+    Check(std::strcmp(name, "Slot 32") == 0, "slot 32's name");
+    EngineMenuGameSlotName(-1, name, sizeof name);
+    Check(name[0] == '\0', "a slot below 0 has no name");
+    EngineMenuGameSlotName(33, name, sizeof name);
+    Check(name[0] == '\0', "a slot past 32 has no name");
+
+    // An empty slot has Save only; the Auto slot has no Save even when it holds a state.
+    static StateSlotCopy slot{};
+    Check(EngineMenuGameSlotActions(0, &slot, true) == 0, "the auto slot has no Save");
+    Check(EngineMenuGameSlotActions(3, &slot, true) == ENGINE_MENU_SLOT_SAVE, "an empty slot has Save only");
+
+    // A used slot with an empty why has Save, Load and Delete; with a why it has no Load.
+    slot.used = 1;
+    Check(EngineMenuGameSlotActions(3, &slot, true) ==
+              (ENGINE_MENU_SLOT_SAVE | ENGINE_MENU_SLOT_LOAD | ENGINE_MENU_SLOT_DELETE),
+          "a used slot has Save, Load and Delete");
+    Check(EngineMenuGameSlotActions(0, &slot, true) == (ENGINE_MENU_SLOT_LOAD | ENGINE_MENU_SLOT_DELETE),
+          "the auto slot has no Save, used");
+
+    // A host that cannot load a save state has no Load, and keeps Save and Delete.
+    const int no_load = EngineMenuGameSlotActions(3, &slot, false);
+    Check((no_load & ENGINE_MENU_SLOT_LOAD) == 0, "a host without load has no Load");
+    Check((no_load & (ENGINE_MENU_SLOT_SAVE | ENGINE_MENU_SLOT_DELETE)) ==
+              (ENGINE_MENU_SLOT_SAVE | ENGINE_MENU_SLOT_DELETE),
+          "a host without load keeps Save and Delete");
+    Check(EngineMenuGameSlotActions(0, &slot, false) == ENGINE_MENU_SLOT_DELETE,
+          "a host without load keeps Delete on the auto slot");
+    std::snprintf(slot.why, sizeof slot.why, "%s", "It can't load: another update.");
+    const int locked = EngineMenuGameSlotActions(3, &slot, true);
+    Check((locked & ENGINE_MENU_SLOT_LOAD) == 0, "a used slot that cannot load has no Load");
+    Check((locked & (ENGINE_MENU_SLOT_SAVE | ENGINE_MENU_SLOT_DELETE)) ==
+              (ENGINE_MENU_SLOT_SAVE | ENGINE_MENU_SLOT_DELETE),
+          "a used slot that cannot load keeps Save and Delete");
+    Check(EngineMenuGameSlotActions(3, nullptr, true) == ENGINE_MENU_SLOT_SAVE, "no copy has Save only");
+    Check(EngineMenuGameSlotActions(3, nullptr, false) == ENGINE_MENU_SLOT_SAVE,
+          "no copy has Save only without load");
+
+    char title[40];
+    EngineMenuGameLoadTitle(7, title, sizeof title);
+    Check(std::strcmp(title, "Load Slot 7?") == 0, "the load dialog's title");
+    EngineMenuGameDeleteTitle(0, title, sizeof title);
+    Check(std::strcmp(title, "Delete Auto?") == 0, "the delete dialog's title of the auto slot");
+
+    // The Auto slot first keeps the current game: only for another slot, and only with auto backup on.
+    char body[192];
+    EngineMenuGameLoadBody(4, 1, body, sizeof body);
+    Check(std::strstr(body, "The game goes back to that point.") != nullptr, "the load dialog's first line");
+    Check(std::strstr(body, "The Auto slot first keeps the current game.") != nullptr,
+          "the auto backup sentence with the setting on");
+    EngineMenuGameLoadBody(4, 0, body, sizeof body);
+    Check(std::strstr(body, "The Auto slot first keeps the current game.") == nullptr,
+          "no auto backup sentence with the setting off");
+    EngineMenuGameLoadBody(0, 1, body, sizeof body);
+    Check(std::strstr(body, "The Auto slot first keeps the current game.") == nullptr,
+          "no auto backup sentence for the auto slot");
+
+    // Cells of 6 columns by 6 rows: cell 0, cell 7 (column 1, row 1) and cell 32 (column 2, row 5).
+    CheckCellUv(0, 0.0f, 0.0f, 1.0f / 6.0f, 1.0f / 6.0f, "cell 0 is the first cell");
+    CheckCellUv(7, 1.0f / 6.0f, 1.0f / 6.0f, 2.0f / 6.0f, 2.0f / 6.0f, "cell 7 is column 1, row 1");
+    CheckCellUv(32, 2.0f / 6.0f, 5.0f / 6.0f, 3.0f / 6.0f, 6.0f / 6.0f, "cell 32 is column 2, row 5");
+    CheckCellUv(36, 0.0f, 0.0f, 0.0f, 0.0f, "a cell past the grid has no UVs");
+    EngineMenuGameCellUv(0, nullptr, nullptr, nullptr, nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -310,6 +393,7 @@ int main() {
     CheckKeyCapture();
     CheckDebugPage();
     CheckGamePage();
+    CheckSaveStates();
 
     std::puts("engine_menu: ok");
     return 0;

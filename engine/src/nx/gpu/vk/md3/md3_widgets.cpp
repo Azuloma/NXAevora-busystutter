@@ -229,6 +229,18 @@ struct ItemState {
     bool focus_visible;
 };
 
+// Marks the row that the page's nav scroll follows: its whole box, its id and its ordinal among the rows with a
+// right part (-1 without one).
+void MarkFocusedRow(const ImRect& box, ImGuiID id, int index) {
+    ImGuiWindow* page = PageWindow();
+    if (page == nullptr) return;
+    g_focused_row.valid = true;
+    g_focused_row.nav_id = id;
+    g_focused_row.top = box.Min.y - page->DC.CursorStartPos.y;
+    g_focused_row.bottom = box.Max.y - page->DC.CursorStartPos.y;
+    g_focused_row.index = index;
+}
+
 ItemState RunItem(const ImRect& box, ImGuiID id) {
     ImGui::ItemSize(box.GetSize());
     ImGui::ItemAdd(box, id);
@@ -245,16 +257,8 @@ ItemState RunItem(const ImRect& box, ImGuiID id) {
     state.focus_visible = state.focused && NavCursorVisible();
     // The nav scroll needs the whole row box, not the right part that ItemAdd
     // registered. A popup item is in another window than the row.
-    if (state.focused && g_row.active && ImGui::GetCurrentWindow() == g_row.window) {
-        ImGuiWindow* page = PageWindow();
-        if (page != nullptr) {
-            g_focused_row.valid = true;
-            g_focused_row.nav_id = id;
-            g_focused_row.top = g_row.min.y - page->DC.CursorStartPos.y;
-            g_focused_row.bottom = g_row.max.y - page->DC.CursorStartPos.y;
-            g_focused_row.index = g_row.index;
-        }
-    }
+    if (state.focused && g_row.active && ImGui::GetCurrentWindow() == g_row.window)
+        MarkFocusedRow(ImRect(g_row.min, g_row.max), id, g_row.index);
     return state;
 }
 
@@ -344,6 +348,57 @@ bool IconButton(const char* id, uint32_t icon_code) {
     }
     DrawIcon(icon_code, box, kIconSizePx * s, ToImU32(theme.scheme.on_surface_variant));
     DrawFocusRing(box, rounding, theme, state.focus_visible);
+    return state.pressed;
+}
+
+bool StateSlotRow(const char* id, const char* name, const char* detail, bool used, bool error, bool selected,
+                  ImTextureRef thumbnail, const ImVec2& uv0, const ImVec2& uv1) {
+    const Theme& theme = CurrentTheme();
+    const float s = theme.scale;
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float height = kSlotRowHeightPx * s;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImRect box(origin, ImVec2(origin.x + width, origin.y + height));
+    const ImGuiID item_id = ImGui::GetID(id);
+    const ItemState state = RunItem(box, item_id);
+    // The page draws these rows without RowBegin, so nothing else marks the focused one for its scroll.
+    if (state.focused) MarkFocusedRow(box, item_id, -1);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+
+    const ImU32 on = selected ? ToImU32(theme.scheme.on_secondary_container) : ToImU32(theme.scheme.on_surface);
+    if (selected) {
+        draw->AddRectFilled(box.Min, box.Max, FadeColor(ToImU32(theme.scheme.secondary_container)),
+                            theme.corner_small);
+    }
+    const float layer = TweenLayerAlpha(item_id, state);
+    if (layer > 0.0f) {
+        draw->AddRectFilled(box.Min, box.Max, FadeColor(StateLayerOver(on, layer)), theme.corner_small);
+    }
+
+    const float thumb_width = kSlotThumbnailWidthPx * s;
+    const float thumb_height = thumb_width * 9.0f / 16.0f;
+    const ImVec2 thumb_min(box.Min.x + kSlotPaddingPx * s, box.Min.y + (height - thumb_height) * 0.5f);
+    const ImVec2 thumb_max(thumb_min.x + thumb_width, thumb_min.y + thumb_height);
+    const float rounding = kSlotThumbnailCornerPx * s;
+    if (used && thumbnail.GetTexID() != ImTextureID_Invalid) {
+        draw->AddImageRounded(thumbnail, thumb_min, thumb_max, uv0, uv1, IM_COL32_WHITE, rounding);
+    } else {
+        draw->AddRect(thumb_min, thumb_max, FadeColor(ToImU32(theme.scheme.outline)), rounding, 1.0f * s);
+    }
+
+    const ImU32 name_color =
+        selected ? ToImU32(theme.scheme.on_secondary_container) : ToImU32(theme.scheme.on_surface);
+    const ImU32 detail_color = error ? ToImU32(theme.scheme.error)
+                              : selected ? ToImU32(theme.scheme.on_secondary_container)
+                                         : ToImU32(theme.scheme.on_surface_variant);
+    const ImVec2 name_size = TextSize(name, theme.body_large);
+    const ImVec2 detail_size = TextSize(detail, theme.body_medium);
+    const float text_x = thumb_max.x + kSlotTextGapPx * s;
+    const float block = name_size.y + kTwoLineGapPx * s + detail_size.y;
+    const float top = box.Min.y + (height - block) * 0.5f;
+    DrawTextAt(name, ImVec2(text_x, top), theme.body_large, name_color);
+    DrawTextAt(detail, ImVec2(text_x, top + name_size.y + kTwoLineGapPx * s), theme.body_medium, detail_color);
+    DrawFocusRing(box, theme.corner_small, theme, state.focus_visible);
     return state.pressed;
 }
 

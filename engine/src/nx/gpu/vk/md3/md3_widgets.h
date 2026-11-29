@@ -75,6 +75,13 @@ inline constexpr float kTwoLineGapPx = 2.0f;
 // list item gap), 16 px at 1080p.
 inline constexpr float kRowTextGapPx = 16.0f;
 
+// A save state slot row: its height, its inner padding, the 16:9 thumbnail and its corner, and the gap to the text.
+inline constexpr float kSlotRowHeightPx = 70.0f;
+inline constexpr float kSlotPaddingPx = 8.0f;
+inline constexpr float kSlotThumbnailWidthPx = 96.0f;
+inline constexpr float kSlotThumbnailCornerPx = 4.0f;
+inline constexpr float kSlotTextGapPx = 12.0f;
+
 // Exposed dropdown menu (decision 5 of the UI brief).
 inline constexpr float kDropdownHeightPx = 44.0f;
 inline constexpr float kDropdownCornerPx = 4.0f;
@@ -119,6 +126,12 @@ bool Button(const char* id, const char* label, ButtonKind kind);
 
 // Draws a round icon button of 36x36 at 1080p.
 bool IconButton(const char* id, uint32_t icon_code);
+
+// A row of the save state list: the slot's thumbnail at the left and its name and detail at the right. A used slot
+// draws its atlas cell through thumbnail and the cell's uv0/uv1; a used slot with no texture, and an empty slot,
+// draw an outline in place of the picture. error draws the detail in the error color. Returns true on activate.
+bool StateSlotRow(const char* id, const char* name, const char* detail, bool used, bool error, bool selected,
+                  ImTextureRef thumbnail, const ImVec2& uv0, const ImVec2& uv1);
 
 // Draws a switch of 44x26 at 1080p and toggles the value when it is pressed.
 bool Switch(const char* id, bool* value);

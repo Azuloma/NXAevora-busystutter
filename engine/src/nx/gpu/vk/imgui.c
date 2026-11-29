@@ -3,10 +3,12 @@
 /* Dear ImGui's windows over the presented image (docs/records/ui/imgui-plan.md). ImGui's backend calls Vulkan directly, so the
    recording ring is drained first (vk_rec_sync, under vk_lock), and ImGui records into the frame's command buffer in
    order with the commands queued after it. A frame is drawn only while a window shows. */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "nx/gpu/vk/vk.h"
 #include "nx/gpu/vk/engine_menu.h"
+#include "nx/gpu/vk/engine_menu_game.h"
 #include "nx/gpu/vk/imgui_glue.h"
 #include "nx/runtime/main.h"
 #include "nx/runtime/options.h"
@@ -361,9 +363,137 @@ static void menu_record(VkCommandBuffer cb, VkImage sc, VkImageView view) {
                   VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
 
+/* ---- the save states' thumbnails: one RGBA8 atlas, a cell per slot (engine_menu_game.h), written when the runtime
+   publishes a new list. The page marks a cell, and the frame records the copies before the draw data samples them.
+   The cells of a slot without a used copy are never sampled: the page draws its outline box ---- */
+static VkImage g_thumb_img;
+static VmaAllocation g_thumb_mem;
+static VkImageView g_thumb_view;
+static VkDescriptorSet g_thumb_set;
+static const unsigned char* g_thumb_cells[ENGINE_MENU_THUMB_CELLS];
+static unsigned long long g_thumb_dirty; /* one bit per cell: its copy waits for this frame */
+static int g_thumb_uploaded;   /* the atlas has been in SHADER_READ_ONLY at least once */
+static int g_thumb_failed;     /* the atlas cannot be made: the page draws outlines only */
+
+/* the atlas image, its view and its descriptor set, made at the page's first row */
+static int thumb_atlas_ready(void) {
+    VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                            .imageType = VK_IMAGE_TYPE_2D,
+                            .format = VK_FORMAT_R8G8B8A8_UNORM,
+                            .extent = {ENGINE_MENU_THUMB_COLUMNS * STATE_THUMB_W,
+                                       ENGINE_MENU_THUMB_ROWS * STATE_THUMB_H, 1},
+                            .mipLevels = 1,
+                            .arrayLayers = 1,
+                            .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VkImageViewCreateInfo vci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                                 .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                 .format = VK_FORMAT_R8G8B8A8_UNORM,
+                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (g_thumb_img) return 1;
+    if (g_thumb_failed) return 0;
+    if (!vk_image_create(&ii, &g_thumb_img, &g_thumb_mem)) {
+        g_thumb_img = VK_NULL_HANDLE;
+        g_thumb_failed = 1;
+        LOG("engine menu: the save states' thumbnail atlas could not be made\n");
+        return 0;
+    }
+    vci.image = g_thumb_img;
+    if (!VK_OK(vkCreateImageView(g_vk.dev, &vci, NULL, &g_thumb_view))) {
+        vk_image_destroy(g_thumb_img, g_thumb_mem);
+        g_thumb_img = VK_NULL_HANDLE;
+        g_thumb_failed = 1;
+        LOG("engine menu: the save states' thumbnail view could not be made\n");
+        return 0;
+    }
+    g_thumb_set = imgui_glue_thumb_register(g_thumb_view);
+    if (!g_thumb_set) {
+        vkDestroyImageView(g_vk.dev, g_thumb_view, NULL);
+        g_thumb_view = VK_NULL_HANDLE;
+        vk_image_destroy(g_thumb_img, g_thumb_mem);
+        g_thumb_img = VK_NULL_HANDLE;
+        g_thumb_failed = 1;
+        LOG("engine menu: the save states' thumbnail texture could not be registered\n");
+        return 0;
+    }
+    return 1;
+}
+
+unsigned long long imgui_state_thumbs_texture(void) {
+    if (!thumb_atlas_ready()) return 0;
+    return (unsigned long long)(uintptr_t)g_thumb_set;
+}
+
+void imgui_state_thumbs_dirty(int cell, const unsigned char* rgba) {
+    if (rgba == NULL || cell < 0 || cell >= ENGINE_MENU_THUMB_CELLS) return;
+    if (!thumb_atlas_ready()) return;
+    g_thumb_cells[cell] = rgba;
+    g_thumb_dirty |= 1ull << cell;
+}
+
+/* the dirty cells' copies into the frame, before the draw data; a cell that the frame's staging cannot hold waits */
+static void thumb_upload(VkCommandBuffer cb) {
+    const VkDeviceSize cell_bytes = (VkDeviceSize)STATE_THUMB_W * STATE_THUMB_H * 4;
+    const VkImageLayout from = g_thumb_uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    const VkAccessFlags2 from_access = g_thumb_uploaded ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0;
+    int cell;
+    if (!g_thumb_img) return;
+    if (g_thumb_uploaded && !g_thumb_dirty) return;
+    vk_barrier(cb, g_thumb_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, from_access, from,
+               VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    for (cell = 0; cell < ENGINE_MENU_THUMB_CELLS; ++cell) {
+        VkBufferImageCopy copy = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                  .imageOffset = {(int32_t)(cell % ENGINE_MENU_THUMB_COLUMNS * STATE_THUMB_W),
+                                                  (int32_t)(cell / ENGINE_MENU_THUMB_COLUMNS * STATE_THUMB_H), 0},
+                                  .imageExtent = {STATE_THUMB_W, STATE_THUMB_H, 1}};
+        VkBuffer buf;
+        u64 off;
+        u8* to;
+        if (!(g_thumb_dirty & (1ull << cell))) continue;
+        if (g_thumb_cells[cell] == NULL) {
+            g_thumb_dirty &= ~(1ull << cell);
+            continue;
+        }
+        to = vk_stage(cell_bytes, 4, &buf, &off);
+        if (!to) break; /* the frame's staging is full: this cell and the later ones wait for the next frame */
+        memcpy(to, g_thumb_cells[cell], (size_t)cell_bytes);
+        copy.bufferOffset = off;
+        rec_CmdCopyBufferToImage(cb, buf, g_thumb_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        g_thumb_dirty &= ~(1ull << cell);
+    }
+    vk_barrier(cb, g_thumb_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+               VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    g_thumb_uploaded = 1;
+}
+
+/* the atlas removed before the backend's descriptor pool goes. The page's buffers live on, so the cells that it
+   filled are copied again into the next atlas (a new swapchain makes one) */
+static void thumbs_gone(void) {
+    int cell;
+    if (g_thumb_set) {
+        imgui_glue_thumb_unregister(g_thumb_set);
+        g_thumb_set = VK_NULL_HANDLE;
+    }
+    if (g_thumb_img) vk_defer_image(g_thumb_img, g_thumb_mem, g_thumb_view, VK_NULL_HANDLE);
+    g_thumb_img = VK_NULL_HANDLE;
+    g_thumb_mem = VK_NULL_HANDLE;
+    g_thumb_view = VK_NULL_HANDLE;
+    g_thumb_dirty = 0;
+    for (cell = 0; cell < ENGINE_MENU_THUMB_CELLS; ++cell)
+        if (g_thumb_cells[cell] != NULL) g_thumb_dirty |= 1ull << cell;
+    g_thumb_uploaded = 0;
+    g_thumb_failed = 0;
+}
+
 void vk_imgui_swapchain_gone(void) {
     ImguiWants none = {0};
     menu_image_gone();
+    thumbs_gone();
     imgui_input_running_set(0);
     imgui_input_publish(&none);
     imgui_glue_shutdown();
@@ -411,6 +541,9 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
     }
     keyboard_answer(&frame.kb);
     if (!drawn) return; /* nothing shows: no drain, no pass */
+    /* the thumbnails' copies go through the recording ring: before the drain, so they are recorded ahead of ImGui's
+       direct commands */
+    thumb_upload(cb);
     vk_rec_sync();
     if (engine_menu_active() && menu_image_ready()) { /* the panel fades as one picture through the offscreen layer */
         if (imgui_glue_overlay_count() > 0) {

@@ -670,7 +670,7 @@ type, range and help, tab-separated. Every setting, the recompiler's too, is des
 | --- | --- | --- |
 | `source` | none | Deprecated: the dump an older version's game was made from. The run names it in the log only when the data folder has no `exefs/`, and then stops: recompile the game from its decrypted folder with `-r` |
 | `romfs` | none | The folder of the game's RomFS, which the recompile of a game folder writes. The game reads its RomFS from it with no copy. Empty or left out: the RomFS in the data folder |
-| `state_slots` | `10` | The save state slots the menu's Save states page lists and F9 steps through, 1 to 32 |
+| `state_slots` | `10` | The save state slots that the Save states card on the Game page of the engine menu lists, and that F9 steps through, 1 to 32 |
 | `state_auto_backup` | `1` | `1` saves the game to the auto slot before a save state is loaded over it, so the load can be undone |
 | `fullscreen` | `0` | `1` starts fullscreen, except in timed test runs (`--seconds`, `--frames`). `-f` or `--fullscreen=0` sets it for one run. F11 or Alt+Enter switches without changing it |
 | `language` | `1` | The game's language, English (US). The `.ini` lists the others, `0` to `17`. One the runtime doesn't know is English (US) |
@@ -788,18 +788,24 @@ Escape quit. A window shows at most one image per refresh and drops the rest unl
 the pace `fps_limit` sets.
 
 A save state is the whole game at one moment, kept in `states/` in the game's folder, one file a slot. F7 saves to
-the selected slot and F8 loads it, and F9 selects the next slot and says what it holds. The menu's **Save states**
-page lists the slots with the date, the play time and a picture of each, and saves, loads and deletes them. A load
-and a delete ask first. The game waits while the page is open. Before a load the game is saved to the auto slot,
-listed first, so a load can be undone (`state_auto_backup`). The game's own save files are never part of a state,
+the selected slot and F8 loads it, and F9 selects the next slot and says what it holds. The **Save states** card on the
+Game page of the engine menu lists the slots with the date, the play time and a picture of each. Its Save, Load and
+Delete buttons act on the selected slot: a save runs at once, and a load and a delete ask first. The card's Slots row
+sets `state_slots`, and its Auto backup row sets `state_auto_backup`. While the card is open the game keeps running,
+and the Pause switch on the Game page freezes it. Before a load, when `state_auto_backup` is on (the default), the game
+is saved to the auto slot, listed first, so a load can be undone. The game's own save files are never part of a state,
 and loading one leaves them as they are. A state loads only into the game, update and mods it was saved with. A newer
 NXAevora Engine loads it too, unless it changed the recompiled code (`SNX_ABI`) or the layout of what a state holds, and
 then it says so.
 
+On Windows a save state cannot be loaded yet, because the load needs memory views that share pages, which the Windows
+build does not have yet. Saves work. The refusal comes before anything in the game changes: F8 shows a message that
+loading save states isn't available on Windows yet, the game goes on, and the card's Load button is disabled.
+
 In the launcher, S on Games lists the save states of the game in focus, the newest first, with the picture of the one
 in focus beside them. Enter plays the game from that state, and Del deletes it after asking. A state this version
 can't load is shown in the failure colour, and Enter on it says why. `--state_load=0:FILE` plays a game from the
-state FILE the same way.
+state FILE the same way. On Windows a load is refused here too, as the paragraph above says.
 
 In the game's menu the arrows, Enter and Escape move, select and go back; a gamepad's D-pad or left stick, A and
 B do the same, the on-screen controls' too, and a direction held goes on after a moment.

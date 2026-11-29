@@ -957,6 +957,8 @@ extern "C" void engine_menu_toggle(void) {
     g_state.store(state == MENU_OPEN ? MENU_CLOSING : MENU_OPEN, std::memory_order_release);
 }
 
+extern "C" void engine_menu_close(void) { StateMove(MENU_OPEN, MENU_CLOSING); }
+
 extern "C" int engine_menu_active(void) { return g_state.load(std::memory_order_acquire) != MENU_CLOSED; }
 
 extern "C" float engine_menu_panel_alpha(void) { return g_panel_alpha; }
