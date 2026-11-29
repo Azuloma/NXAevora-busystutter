@@ -15,7 +15,7 @@ The engine menu holds all current ImGui screens and the functions of the legacy 
 - the on-screen controls setup,
 - the save states,
 - the stats and the showcase on and off,
-- the exit.
+- the exit, on the Game page.
 
 The legacy overlay menu is deleted. The menu has one shell for all these functions.
 
@@ -23,9 +23,9 @@ These parts stay as they are for now, and the user decides them later:
 - the toasts,
 - the shader prepare screen,
 - the fatal screen,
-- the stats and showcase drawing,
-- the HUD,
 - the on-screen controls drawing.
+
+The performance overlay (the setting `stats`), the input display (the setting `showcase`) and the HUD are not parts of the menu. They are ImGui windows in the MD3 style of the menu, and `engine/src/nx/gpu/vk/debug_overlays.cpp` draws them. They take no input, and they fade out while the menu is open.
 
 The start GUI in `engine/src/gui/` is out of scope. The menu has no UI sounds.
 
@@ -91,9 +91,13 @@ Each rail item has an icon and a label. A selected item has a pill indicator beh
 
 The game software keyboard is its own centered dialog. It is not a rail page.
 
+### Game page
+
+The Game page is the first page of the rail. The Game card has six rows: Title, Version, Title ID, Content, Play time and Build. The title is the module's title, or the program's name. The title ID has 16 upper-case hexadecimal digits. Content lists the update and the DLCs, or "Base game". Play time is the guest time since the start, as `H:MM:SS`. Build is the engine build line. A value that is not known shows "Unknown". Below the card, the Pause switch does what the Pause key does, with the paused mark in the window title. The Exit button opens a confirm dialog with the focus on Cancel. Exit ends the game, as the legacy menu's Exit did. Pause and Exit are requests to the frontend's loop. The save states card comes in a later change, between the Game card and the Pause switch.
+
 ### Display, Graphics and Performance pages
 
-The Display, Graphics and Performance pages show the rows of the settings model. The model is generated from `engine/src/nx/runtime/settings.txt`, and the Controller&Keyboard window and the command line read the same model. The Display page shows the rows of its table in their order. The Graphics page shows all rows of the model page Graphics in model order, with no title below the page title, the same as the Display page. The Performance page shows the rows of its table, in the groups that this part describes below. A page reads at most 64 rows of its table.
+The Display, Graphics and Performance pages show the rows of the settings model. The model is generated from `engine/src/nx/runtime/settings.txt`, and the engine menu and the command line read the same model. The Display page shows the rows of its table in their order. The Graphics page shows all rows of the model page Graphics in model order, with no title below the page title, the same as the Display page. The Performance page shows the rows of its table, in the groups that this part describes below. A page reads at most 64 rows of its table.
 
 Each row takes its widget from the model alone. The first rule that matches picks the widget:
 
@@ -102,7 +106,7 @@ Each row takes its widget from the model alone. The first rule that matches pick
 3. An int from 0 to 1 without words is a switch.
 4. An int whose range has at most 64 steps (`kSliderMaxSteps`) is a slider.
 5. Any other int is a number field.
-6. A text row without words shows only its supporting text, "Edit it in the .ini file".
+6. A text row without words is a text field. A text field starts, commits and cancels an edit as a number field does, but it takes any text and has no arrow-key steps. A value of 64 bytes or more is refused with a log line when the menu sets it. A text row whose buffer is larger than 1024 bytes (`kTextFieldMax`) has no field and shows only its supporting text, "Edit it in the .ini file".
 7. A float row without presets is not drawn. No row of these two pages is a float row.
 
 The model gives `heap_max_mb`, a text setting, as an int row, so it gets a number field (`NUMBER_TEXT` in `imgui_settings.c`).
@@ -125,6 +129,40 @@ A number field edits as follows:
 - A page change ends an open edit the same way as a loss of focus.
 - A menu close cancels an open edit.
 - With the nav focus on the field and no edit open, the arrow keys or the D-pad change the value by the step of the row, within the range, at once.
+
+### Mouse, Keyboard and Controllers pages
+
+The Mouse page shows all rows of the model page Mouse in model order, with no title below the page title, the same as the Display page.
+
+The Keyboard page has no rows of the model. Its only setting, `keyboard_map`, is not drawn as a row, and the page shows the key bindings instead. The page has a section title, a help text and one row for each of the 24 buttons, with the keys that send the button. A key that is the default of its button has the mark (default) after it. Each row has the buttons Bind, None and Default. The Bind button shows Cancel during the capture of its row. The Default button is enabled only for a custom bind. A button "Reset all to the defaults" ends the list. When the command line sets `keyboard_map`, the list is disabled, and a line on the page says so.
+
+Bind starts a wait for one key. The backend reads the key before ImGui does, so Esc cancels the wait and does not close the menu. F1 to F12, Pause and Alt cannot be bound. A key without a name that `keyboard_map` can hold is refused, and the page shows a note. The wait ends in the first frame after a frame in which the Keyboard page did not draw, for example after a page change or the close of the menu. A reset of the ImGui windows ends it too. The wait also ends when the menu starts to close, by any path, and Bind is disabled until the menu is open again. The backend also cancels the wait when the window loses the focus.
+
+The Controllers page first shows the rows of the model page Controllers, in model order. Then it shows the button map: a section title, a help text and one row for each of the 16 controls. Each row has a dropdown of the Switch button that the control sends. A button "Reset to the console's layout" ends the list. The button is enabled only when the map is custom. When the command line sets `gamepad_map`, the map is disabled, and a line on the page says so. This page has no button capture.
+
+The Keyboard and Controllers pages are drawn in `engine/src/nx/gpu/vk/engine_menu_input.cpp`, which also owns the capture state of the Keyboard page. The capture rule is a pure part, `EngineMenuKeyCapture`, with the host test `engine_menu`. The backend part of the capture is in `engine/src/nx/runtime/platform/backend/sdl3.c`.
+
+### Debug page
+
+The Debug page shows its cards in this order:
+
+1. Overlays: the rows of the performance overlay and the input display, and the corner of each.
+2. Hardware: the GPU load, temperature and power, the video memory, the processor, the memory of the machine and the memory that the game takes. This card has no settings row.
+3. Frame: the frames a second, the last frame's time, the longest frame time, a graph of the recent frame times and the costs of a frame. This card has no settings row.
+4. Display: the window size, the game resolution, the scaling filter, the anti-aliasing, the frame limit and the V-sync mode. This card has no settings row.
+5. Logs and IPC: the rows `log`, `log_max` and `auto_stub_ipc`.
+6. Textures: the rows `native_astc`, `native_bc` and `native_etc2`.
+7. Developer: a full-width row with the `expand_more` icon (Material Symbols Rounded, U+E5CF). The row starts closed, and it opens and closes the five cards below it: Recompiler and memory, Vulkan, NVN diagnostics, Macros, and Profilers and captures.
+
+The labels of the rows come from the table in `engine/src/nx/gpu/vk/engine_menu_debug.cpp`. The table gives each row its card, and the page shows its label in place of the name in `settings.txt`. The rows of a card follow the order of the table.
+
+The settings `imgui` and `legacy_menu` have no row, because the engine menu reads them at the start of the run. The showcase and the stats overlay rows are on this page and not on the Display page.
+
+The Tracy rows (`tracy_profiler`, `tracy_sampling`, `tracy_port`, `tracy_capture_tool` and `tracy_open_trace`) show only in a build with `SNX_TRACY`. In another build the page skips them and logs nothing.
+
+The rows use the same widget rules as the other settings pages (section 4).
+
+The hardware values (the GPU, the video memory, the processor and the memory) are read only while the Debug page is on screen, or while the performance overlay (the setting `stats`) is at level Standard or Detailed. In other cases, no hardware read is requested.
 
 ## 5. Theme
 
@@ -255,7 +293,7 @@ These parts of the old overlay share data or input with the engine menu. Check e
 - The keyboard box: `overlay_keyboard_*` in `overlay.c`.
 - The open rule of the old menu: `overlay_menu_opens` in `overlay.c` and `overlay.h`, with the `legacy_menu` setting in `settings.txt`.
 - `gamepad_map`: the old GUI and the ImGui settings both edit it (`gamepad.c`, `imgui_settings.c`, `sdl3.c`, `settings.txt`).
-- `stats` and `showcase`: the F12 and F6 hotkeys in `sdl3.c` and the legacy menu set them.
+- `stats` and `showcase`: the F12 and F6 hotkeys in `sdl3.c`, the legacy menu and the rows of the Debug page set them.
 - The input gate `owned`: `imgui_sdl_event` in `imgui_sdl.c` and `imgui_sdl.h`.
 - The `imgui` setting in `settings.txt`: no menu is left with `imgui=0`. This is an open decision.
 
@@ -267,6 +305,6 @@ The base and the move of the functions are units 4 to 6 of phase 7.5 in `ROADMAP
 2. Unit 5, the move of the functions: one screen or one group per pull request. The old screen is deleted in the same pull request. The game never switches between the old and the new UI.
 3. Unit 6, the removal of the rest of the old UI, and the finish of the docs.
 
-The first move of unit 5 moves the Display and Performance pages to the engine menu. These two pages leave the old Display window in the same pull request, so the old window keeps only its Graphics tab. The second move of unit 5 moves the Graphics page to the engine menu, and the old Display window is deleted in the same pull request.
+The first move of unit 5 moves the Display and Performance pages to the engine menu. These two pages leave the old Display window in the same pull request, so the old window keeps only its Graphics tab. The second move of unit 5 moves the Graphics page to the engine menu, and the old Display window is deleted in the same pull request. The third move of unit 5 moves the Mouse, Keyboard and Controllers pages to the engine menu, and the old Controller&Keyboard window and its Settings menu are deleted in the same pull request. The fourth move of unit 5 moves the Debug window to the Debug page of the engine menu, and the old Debug window, the Test window and the Debug menu of the menu bar are deleted in the same pull request.
 
 The third-party parts go into `docs/CREDITS.md` in unit 4. These parts are the HCT port and the fonts.

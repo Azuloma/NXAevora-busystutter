@@ -129,6 +129,10 @@ extern "C" EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float f
 #include <cstdio>
 
 #include "imgui_internal.h"
+#include "nx/gpu/vk/debug_stats.h"
+#include "nx/gpu/vk/engine_menu_debug.h"
+#include "nx/gpu/vk/engine_menu_game.h"
+#include "nx/gpu/vk/engine_menu_input.h"
 #include "nx/gpu/vk/imgui_events.h"
 #include "nx/gpu/vk/imgui_input.h"
 #include "nx/gpu/vk/imgui_settings.h"
@@ -139,6 +143,10 @@ extern "C" EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float f
 #include "nx/gpu/vk/md3/md3_theme.h"
 #include "nx/gpu/vk/md3/md3_widgets.h"
 #include "nx/gpu/vk/menu_settings.h"
+// log.h holds C functions and has no extern "C" guard: a C++ unit needs the block.
+extern "C" {
+#include "nx/runtime/platform/log.h"
+}
 
 namespace {
 
@@ -147,6 +155,10 @@ constexpr int kPageGame = 0;
 constexpr int kPageDisplay = 1;
 constexpr int kPageGraphics = 2;
 constexpr int kPagePerformance = 3;
+constexpr int kPageMouse = 4;
+constexpr int kPageKeyboard = 5;
+constexpr int kPageControllers = 6;
+constexpr int kPageDebug = 8;
 
 constexpr float kTopBarHeightPx = 64.0f;
 constexpr float kRailWidthPx = 112.0f;
@@ -183,6 +195,8 @@ const char* const kRestartMark = "\xEE\x97\x95";
 constexpr const char* kDisplayPageName = "Display";
 constexpr const char* kGraphicsPageName = "Graphics";
 constexpr const char* kPerformancePageName = "Performance";
+constexpr const char* kMousePageName = "Mouse";
+constexpr const char* kControllersPageName = "Controllers";
 constexpr const char* kRestartSupporting = "Saved. Applies after a restart.";
 constexpr const char* kTextOnlySupporting = "Edit it in the .ini file";
 constexpr double kPresetEpsilon = 1e-6;
@@ -193,6 +207,7 @@ constexpr double kPresetEpsilon = 1e-6;
 constexpr int kMenuRowMax = 64;
 constexpr int kMenuComboMax = 40;
 constexpr int kMenuValueMax = 96;
+constexpr int kTextFieldLogMax = 1;
 constexpr float kRightWidthComboPx = 240.0f;
 constexpr float kRightWidthNumberPx = 240.0f;
 constexpr float kRightWidthSliderPx = 280.0f;
@@ -251,6 +266,7 @@ std::atomic<int> g_state{MENU_CLOSED};
 // its write wins, so a reopen during the close is not lost.
 bool StateMove(int from, int to) { return g_state.compare_exchange_strong(from, to, std::memory_order_acq_rel); }
 float g_panel_alpha; /* the compositor's alpha of the last frame, on the GPU thread */
+bool g_debug_page_shown; /* the Debug page drew in the last frame: the hardware poll needs it */
 MenuState g_ui{};
 
 constexpr const char* PAGE_PLACEHOLDER = "This page moves here in a later change.";
@@ -524,6 +540,10 @@ void DrawNumberRow(const ImguiSettingRow& row) {
         SetSettingInt(row, value);
 }
 
+void DrawTextFieldRow(const ImguiSettingRow& row, char* text) {
+    if (md3::TextField("##value", text, row.text_size)) imgui_settings_set(row.key, text);
+}
+
 void DrawIntWordsRow(const ImguiSettingRow& row) {
     const int step = row.step > 0 ? row.step : 1;
     const int lo = static_cast<int>(row.lo);
@@ -630,8 +650,15 @@ void DrawPresetRow(const ImguiSettingRow& row) {
 }
 
 void DrawSettingRow(const ImguiSettingRow& row) {
-    const int widget = menu_settings_widget(&row);
+    int widget = menu_settings_widget(&row);
     if (widget == MENU_WIDGET_UNSUPPORTED) return; // no FLOAT row of these pages today
+    char field_text[md3::kTextFieldMax] = {};
+    if (widget == MENU_WIDGET_TEXT_FIELD &&
+        (row.text_size == 0 || row.text_size > md3::kTextFieldMax ||
+         !imgui_settings_text(row.key, field_text, sizeof field_text))) {
+        LOG_LIMIT(kTextFieldLogMax, "engine menu: %s has no text field of size %zu\n", row.key, row.text_size);
+        widget = MENU_WIDGET_TEXT_ONLY;
+    }
     const md3::Theme& theme = md3::CurrentTheme();
     const float s = theme.scale;
     const bool locked = (row.flags & IMGUI_SETTING_LOCKED) != 0;
@@ -645,6 +672,7 @@ void DrawSettingRow(const ImguiSettingRow& row) {
             right_height = md3::kDropdownHeightPx * s;
             break;
         case MENU_WIDGET_NUMBER:
+        case MENU_WIDGET_TEXT_FIELD:
             right_width = kRightWidthNumberPx * s;
             right_height = md3::kDropdownHeightPx * s;
             break;
@@ -681,6 +709,9 @@ void DrawSettingRow(const ImguiSettingRow& row) {
             break;
         case MENU_WIDGET_NUMBER:
             DrawNumberRow(row);
+            break;
+        case MENU_WIDGET_TEXT_FIELD:
+            DrawTextFieldRow(row, field_text);
             break;
         case MENU_WIDGET_SLIDER:
             DrawSliderRow(row);
@@ -720,7 +751,15 @@ void DrawPerformanceSettings() {
     for (int i = 0; i < advanced_count; ++i) DrawSettingRow(rows[advanced[i]]);
 }
 
-void DrawPage(int page) {
+bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
+    if (page == kPageDebug) {
+        EngineMenuDrawDebugPage(frame);
+        return true;
+    }
+    if (page == kPageGame) {
+        EngineMenuDrawGamePage();
+        return false;
+    }
     md3::CardBegin("##page_card");
     md3::SectionTitle(kRailLabels[page]);
     if (page == kPageDisplay) {
@@ -734,13 +773,20 @@ void DrawPage(int page) {
         DrawSettingsPage(kGraphicsPageName);
     } else if (page == kPagePerformance) {
         DrawPerformanceSettings();
+    } else if (page == kPageMouse) {
+        DrawSettingsPage(kMousePageName);
+    } else if (page == kPageKeyboard) {
+        EngineMenuDrawKeyboardPage(menu_open);
+    } else if (page == kPageControllers) {
+        EngineMenuDrawControllersPage(kControllersPageName);
     } else {
         md3::BodyText(PAGE_PLACEHOLDER);
     }
     md3::CardEnd();
+    return false;
 }
 
-void DrawPanel() {
+bool DrawPanel(bool menu_open, const ImguiFrame* frame) {
     const md3::Theme& theme = md3::CurrentTheme();
     const float s = theme.scale;
     ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -827,7 +873,7 @@ void DrawPanel() {
         g_ui.page_scroll_animating = false;
     }
     md3::BeginNavAnchorCapture();
-    DrawPage(g_ui.page);
+    const bool debug_page = DrawPage(g_ui.page, menu_open, frame);
     g_ui.page_anchor = md3::EndNavAnchorCapture();
     g_ui.page_anchor_page = g_ui.page;
 
@@ -854,6 +900,7 @@ void DrawPanel() {
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
+    return debug_page;
 }
 
 bool HandlePageKeys() {
@@ -914,9 +961,16 @@ extern "C" int engine_menu_active(void) { return g_state.load(std::memory_order_
 
 extern "C" float engine_menu_panel_alpha(void) { return g_panel_alpha; }
 
+uint32_t engine_menu_scheme_seed(void) { return kSeed; }
+
+bool engine_menu_reduce_motion(void) { return g_ui.reduce_motion; }
+
+bool engine_menu_debug_shown(void) { return g_debug_page_shown; }
+
 extern "C" void engine_menu_reset(void) {
     g_state.store(MENU_CLOSED, std::memory_order_release);
     g_panel_alpha = 0.0f;
+    g_debug_page_shown = false;
     ResetUiState();
 }
 
@@ -982,12 +1036,21 @@ bool engine_menu_draw(ImguiFrame* f) {
     g_ui.panel_offset = md3::Tween(kPanelOffsetTweenId, closing ? kPanelSlidePx : 0.0f, duration, curve);
 
     const bool show_panel = g_ui.panel_alpha > 0.0f;
-    if (show_panel) DrawPanel();
+    bool debug_page = false;
+    if (show_panel) debug_page = DrawPanel(state == MENU_OPEN, f);
+    g_debug_page_shown = debug_page;
     g_panel_alpha = g_ui.panel_alpha;
     if (closing && g_ui.panel_alpha <= 0.0f && StateMove(MENU_CLOSING, MENU_CLOSED)) g_ui.was_visible = false;
 
     ImGui::GetStyle() = saved;
     return show_panel;
 }
+
+// The input pages of engine_menu_input.cpp draw the rows of a settings model
+// page with this menu's widget code, so the helper keeps one copy here.
+
+void EngineMenuDrawSettingsPage(const char* model_page_name) { DrawSettingsPage(model_page_name); }
+
+void EngineMenuDrawDebugSettingRow(const ImguiSettingRow& row) { DrawSettingRow(row); }
 
 #endif // ENGINE_MENU_PURE_TEST

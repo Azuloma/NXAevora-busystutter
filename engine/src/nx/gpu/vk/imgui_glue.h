@@ -31,7 +31,7 @@ int imgui_glue_init(const ImguiGlueInit* in); /* 1 when ready */
 void imgui_glue_shutdown(void);               /* the device is idle */
 int imgui_glue_ready(void);
 int imgui_glue_vk_failed(void); /* the backend got a Vulkan error since init: the caller shuts it down */
-/* one frame for a picture w x h, dt seconds after the last one. open_test is the test window's first state. Returns 1
+/* one frame for a picture w x h, dt seconds after the last one. Returns 1
    when there is something to draw */
 /* the game's keyboard box, as the window shows it (overlay.h's OverlayKeyboardView) and what the window answers. The
    sizes are those of the box's texts */
@@ -48,8 +48,7 @@ typedef struct {
 } ImguiKeyboard;
 typedef struct {
     float w, h, dt;
-    int open_test;
-    /* what the Debug window reports of the display and the game */
+    /* what the Debug page reports of the display and the game */
     int window_w, window_h;
     int game_w, game_h;     /* the game's picture, as the renderer makes it: the console's size times the render scale */
     float display_scale;    /* the display's scale, 1.0 for none: the engine menu's UI scale (overlay_display_percent) */
@@ -62,9 +61,12 @@ typedef struct {
 } ImguiFrame;
 int imgui_glue_frame(ImguiFrame* f); /* the keyboard's answer goes in f->kb */
 void imgui_glue_unwanted(void); /* the windows are off: they want no input */
-/* the frame's draw data into cb, inside a rendering scope on the picture. A new texture is uploaded first, on the
+/* The frame's draw data into cb, inside a rendering scope on the picture, in two parts: the overlay windows first,
+   then every other window. Only the first recorded part updates the textures. A new texture is uploaded first, on the
    queue, which the caller keeps idle for it (vk_rec_sync) */
-void imgui_glue_record(VkCommandBuffer cb);
+int imgui_glue_overlay_count(void); /* the overlay lists of this frame */
+void imgui_glue_record_overlays(VkCommandBuffer cb);
+void imgui_glue_record_rest(VkCommandBuffer cb);
 
 #ifdef __cplusplus
 }
