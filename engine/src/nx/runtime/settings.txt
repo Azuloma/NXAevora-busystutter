@@ -187,12 +187,15 @@ setting Vsync
     help without it uses FIFO. 0 = images show at once and can tear, else Mailbox, else FIFO
 setting Anti-aliasing
     key anti_aliasing
-    int 0 2
+    int 0 3
     default 0
-    words Off|FXAA|SMAA
-    help The frame is smoothed along its edges after the game has drawn it, before the on-screen controls and the
-    help menus. FXAA is one pass and costs little. SMAA finds the edges and their shapes, so it keeps thin lines and
-    help corners better, in three passes. The game's own frame, the render targets and the guest memory are not changed
+    startup
+    words Off|FXAA|SMAA|TAA
+    help FXAA smooths the frame along its edges after the game has drawn it, before the on-screen controls and the
+    help menus, in one pass. SMAA finds the edges and their shapes, in three passes. TAA is the engine's temporal
+    help anti-aliasing: it moves the scene camera and resolves the scene with a history, and it runs when the scene is
+    help the whole target. TAA is exclusive with FXAA and SMAA. A change applies at the next start. FXAA and SMAA do
+    help not change the game's own frame, the render targets or the guest memory.
 setting Ambient occlusion
     key ambient_occlusion
     int 0 1

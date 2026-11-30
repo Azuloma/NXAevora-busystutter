@@ -384,7 +384,10 @@ ImDrawList* DrawPerformanceWindow(const OverlayRect& rect, const ImVec2& viewpor
             y += row_height + kPerfRowGapPx * s;
 
             const char* anti_aliasing =
-                frame.anti_aliasing == 2 ? "SMAA" : frame.anti_aliasing == 1 ? "FXAA" : "Off";
+                frame.anti_aliasing == 3   ? "TAA"
+                : frame.anti_aliasing == 2 ? "SMAA"
+                : frame.anti_aliasing == 1 ? "FXAA"
+                                           : "Off";
             DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "Anti-aliasing", nullptr, anti_aliasing);
             y += row_height + kPerfRowGapPx * s;
 
