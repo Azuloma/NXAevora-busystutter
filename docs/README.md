@@ -24,6 +24,7 @@ These documents tell how the engine works now. They come from the code. The stat
 - [motion-vector.md](dev/engine/motion-vector.md): the base motion-vector stage: the scene and camera matrices, the camera and object vectors, the links, the scene rectangle, the projection and the GPU time.
 - [temporal-anti-aliasing.md](dev/engine/temporal-anti-aliasing.md): the temporal anti-aliasing pass (`taa`), with the jitter, the resolve, the options, the views and the viewport gate.
 - [ai-upscaling.md](dev/engine/ai-upscaling.md): the upscaler step (FSR, XeSS and DLSS), with the contract, the hand-over, the device needs and the self-test.
+- [ambient-occlusion.md](dev/engine/ambient-occlusion.md): the ambient occlusion pass (XeGTAO), with the settings, the passes, the fog fade and the G-buffer normal.
 - [arceus-pass-census.md](dev/engine/arceus-pass-census.md): the read-only frame pass census and its log lines.
 
 ### ui

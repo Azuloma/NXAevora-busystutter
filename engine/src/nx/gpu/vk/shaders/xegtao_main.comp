@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the NXAevora contributors
+// Copyright (C) 2016-2021, Intel Corporation
+// Ported from XeGTAO (MIT), commit a5b1686c7ea37788eeb3576b5be47f7c03db532c,
+// Source/Rendering/Shaders/XeGTAO.hlsli: XeGTAO_MainPass with XE_GTAO_GENERATE_NORMALS_INPLACE.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D u_mips; // the prefilter's 5 levels
+layout(set = 0, binding = 1, r8) uniform image2D u_ao;
+layout(set = 0, binding = 2, r8) uniform image2D u_edges;
+layout(set = 0, binding = 3) uniform sampler2D u_normal; // the lit draw's G-buffer 0x2C surface
+layout(set = 0, binding = 4) uniform AoNormalUbo {
+    mat3 View; // world to view, column-major (ao_normal_view_matrix)
+    vec4 Info; // x: the scale S, y, z: the normal size, w: 1 when the capture is known
+} nrm;
+layout(push_constant) uniform AoPush {
+    ivec2 ViewportSize;
+    vec2 ViewportPixelSize;
+    vec2 DepthUnpackConsts;
+    vec2 CameraTanHalfFOV;
+    vec2 NDCToViewMul;
+    vec2 NDCToViewAdd;
+    vec2 NDCToViewMul_x_PixelSize;
+    float EffectRadius;
+    float EffectFalloffRange;
+    float RadiusMultiplier;
+    float Padding0;
+    float FinalValuePower;
+    float DenoiseBlurBeta;
+    float SampleDistributionPower;
+    float ThinOccluderCompensation;
+    float DepthMIPSamplingOffset;
+    int NoiseIndex;
+    ivec4 Size;    // x: 0 full, 1 half; y: scene width; z: scene height
+    ivec4 Quality; // x: slices; y: steps; z, w: the AO area's origin x and y
+} pc;
+#include "xegtao_common.glsl"
+
+// The XeGTAO sample's SpatioTemporalNoise (MIT, Intel GameTechDev): one Hilbert index in the 64 x 64 tile plus 288 a
+// frame, then the R2 sequence. The constants are ao_math.h's named constants.
+const uint AO_HILBERT_LEVEL = 6u;
+const uint AO_HILBERT_WIDTH = 1u << AO_HILBERT_LEVEL;
+const uint AO_NOISE_FRAME_STRIDE = 288u;
+const float AO_NOISE_R2_X = 0.75487766624669276005;
+const float AO_NOISE_R2_Y = 0.5698402909980532659114;
+const float AO_OCCLUSION_TERM_SCALE = 1.5;
+
+// XeGTAO.h's HilbertIndex (XE_HILBERT_LEVEL 6) in GLSL; the tile repeats, so the position is taken modulo the width.
+uint ao_hilbert_index(uint x, uint y) {
+    x &= AO_HILBERT_WIDTH - 1u;
+    y &= AO_HILBERT_WIDTH - 1u;
+    uint index = 0u;
+    for (uint level = AO_HILBERT_WIDTH / 2u; level > 0u; level /= 2u) {
+        uint region_x = (x & level) > 0u ? 1u : 0u;
+        uint region_y = (y & level) > 0u ? 1u : 0u;
+        index += level * level * ((3u * region_x) ^ region_y);
+        if (region_y == 0u) {
+            if (region_x == 1u) {
+                x = (AO_HILBERT_WIDTH - 1u) - x;
+                y = (AO_HILBERT_WIDTH - 1u) - y;
+            }
+            uint temp = x;
+            x = y;
+            y = temp;
+        }
+    }
+    return index;
+}
+
+vec2 local_noise(ivec2 pix) {
+    uint index = ao_hilbert_index(uint(pix.x), uint(pix.y)) + AO_NOISE_FRAME_STRIDE * uint(pc.NoiseIndex);
+    return fract(vec2(0.5) + vec2(float(index)) * vec2(AO_NOISE_R2_X, AO_NOISE_R2_Y));
+}
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    if (pix.x >= pc.ViewportSize.x || pix.y >= pc.ViewportSize.y) return;
+    vec2 uv = (vec2(pix) + 0.5) * pc.ViewportPixelSize;
+    vec2 texel = pc.ViewportPixelSize;
+    float z_center = textureLod(u_mips, uv, 0.0).r;
+    if (!(z_center > 0.0)) { // the far plane: no geometry, no occlusion
+        imageStore(u_ao, pix, vec4(1.0));
+        imageStore(u_edges, pix, vec4(1.0));
+        return;
+    }
+    float z_left = textureLod(u_mips, uv + vec2(-texel.x, 0.0), 0.0).r;
+    float z_right = textureLod(u_mips, uv + vec2(texel.x, 0.0), 0.0).r;
+    float z_top = textureLod(u_mips, uv + vec2(0.0, -texel.y), 0.0).r;
+    float z_bottom = textureLod(u_mips, uv + vec2(0.0, texel.y), 0.0).r;
+    vec4 edges = xe_edges(z_center, z_left, z_right, z_top, z_bottom);
+    imageStore(u_edges, pix, vec4(xe_pack_edges(edges)));
+    vec3 normal;
+    if (nrm.Info.w != 0.0) {
+        float stride = pc.Size.x != 0 ? 2.0 : 1.0;
+        vec2 scene_size = vec2(pc.Size.y, pc.Size.z);
+        vec2 scene_pix = vec2(pc.Quality.z, pc.Quality.w) + (vec2(pix) + 0.5) * stride;
+        vec3 sum = vec3(0.0);
+        float weight = 0.0;
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                vec2 tap = uv + vec2(float(dx), float(dy)) * pc.ViewportPixelSize;
+                float tz = textureLod(u_mips, tap, 0.0).r;
+                float w = xe_normal_blur_weight(z_center, tz);
+                vec2 nuv = (scene_pix + vec2(float(dx), float(dy)) * stride) / scene_size;
+                sum += w * xe_gbuffer_normal(textureLod(u_normal, nuv, 0.0).rgb, nrm.Info.x);
+                weight += w;
+            }
+        }
+        vec3 world_normal =
+            weight > 0.0 ? sum / weight : xe_gbuffer_normal(textureLod(u_normal, scene_pix / scene_size, 0.0).rgb, nrm.Info.x);
+        vec3 nv = nrm.View * world_normal;
+        normal = normalize(vec3(nv.xy, -nv.z));
+    } else {
+        normal = xe_normal(edges, xe_view_position(uv, z_center), xe_view_position(uv + vec2(-texel.x, 0.0), z_left),
+                                  xe_view_position(uv + vec2(texel.x, 0.0), z_right),
+                                  xe_view_position(uv + vec2(0.0, -texel.y), z_top),
+                                  xe_view_position(uv + vec2(0.0, texel.y), z_bottom));
+    }
+    // FP16 depths in the prefilter: the center moves towards the camera as XeGTAO does for a non-FP32 buffer.
+    float view_z = z_center * 0.99920;
+    vec3 center_pos = xe_view_position(uv, view_z);
+    vec3 view_vec = normalize(-center_pos);
+    float effect_radius = pc.EffectRadius * pc.RadiusMultiplier;
+    float falloff_range = pc.EffectFalloffRange * effect_radius;
+    float falloff_from = effect_radius * (1.0 - pc.EffectFalloffRange);
+    float falloff_mul = -1.0 / falloff_range;
+    float falloff_add = falloff_from / falloff_range + 1.0;
+    float pixel_too_close = 1.3;
+    vec2 pixel_dir = z_center * pc.NDCToViewMul_x_PixelSize;
+    float screenspace_radius = effect_radius / pixel_dir.x;
+    float visibility = saturate((10.0 - screenspace_radius) / 100.0) * 0.5;
+    float min_s = pixel_too_close / screenspace_radius;
+    vec2 noise = local_noise(pix);
+    for (float slice = 0.0; slice < float(pc.Quality.x); slice += 1.0) {
+        float slice_k = (slice + noise.x) / float(pc.Quality.x);
+        float phi = slice_k * XE_GTAO_PI;
+        float cos_phi = cos(phi);
+        float sin_phi = sin(phi);
+        vec2 omega = vec2(cos_phi, -sin_phi) * screenspace_radius;
+        vec3 direction_vec = vec3(cos_phi, sin_phi, 0.0);
+        vec3 ortho_direction_vec = direction_vec - dot(direction_vec, view_vec) * view_vec;
+        vec3 axis_vec = normalize(cross(ortho_direction_vec, view_vec));
+        vec3 projected_normal_vec = normal - axis_vec * dot(normal, axis_vec);
+        float sign_norm = sign(dot(ortho_direction_vec, projected_normal_vec));
+        float projected_normal_length = length(projected_normal_vec);
+        float cos_norm = saturate(dot(projected_normal_vec, view_vec) / projected_normal_length);
+        float n = sign_norm * xe_fast_acos(cos_norm);
+        float low_horizon_cos0 = cos(n + XE_GTAO_PI_HALF);
+        float low_horizon_cos1 = cos(n - XE_GTAO_PI_HALF);
+        float horizon_cos0 = low_horizon_cos0;
+        float horizon_cos1 = low_horizon_cos1;
+        for (float stepi = 0.0; stepi < float(pc.Quality.y); stepi += 1.0) {
+            float step_base_noise = (slice + stepi * float(pc.Quality.y)) * 0.6180339887498948482;
+            float step_noise = fract(noise.y + step_base_noise);
+            float ss = (stepi + step_noise) / float(pc.Quality.y);
+            ss = pow(ss, pc.SampleDistributionPower);
+            ss += min_s;
+            vec2 offset = ss * omega;
+            float offset_length = length(offset);
+            float mip = clamp(log2(offset_length) - pc.DepthMIPSamplingOffset, 0.0, 4.0);
+            offset = round(offset) * texel;
+            vec2 pos0 = uv + offset;
+            vec2 pos1 = uv - offset;
+            vec3 sample0 = xe_view_position(pos0, textureLod(u_mips, pos0, mip).r);
+            vec3 sample1 = xe_view_position(pos1, textureLod(u_mips, pos1, mip).r);
+            vec3 delta0 = sample0 - center_pos;
+            vec3 delta1 = sample1 - center_pos;
+            float dist0 = length(delta0);
+            float dist1 = length(delta1);
+            vec3 horizon_vec0 = delta0 / max(dist0, 1e-6);
+            vec3 horizon_vec1 = delta1 / max(dist1, 1e-6);
+            float falloff0 = length(vec3(delta0.xy, delta0.z * (1.0 + pc.ThinOccluderCompensation)));
+            float falloff1 = length(vec3(delta1.xy, delta1.z * (1.0 + pc.ThinOccluderCompensation)));
+            float weight0 = saturate(falloff0 * falloff_mul + falloff_add);
+            float weight1 = saturate(falloff1 * falloff_mul + falloff_add);
+            horizon_cos0 = max(horizon_cos0, mix(low_horizon_cos0, dot(horizon_vec0, view_vec), weight0));
+            horizon_cos1 = max(horizon_cos1, mix(low_horizon_cos1, dot(horizon_vec1, view_vec), weight1));
+        }
+        projected_normal_length = mix(projected_normal_length, 1.0, 0.05);
+        float h0 = -xe_fast_acos(horizon_cos1);
+        float h1 = xe_fast_acos(horizon_cos0);
+        float iarc0 = (cos_norm + 2.0 * h0 * sin(n) - cos(2.0 * h0 - n)) / 4.0;
+        float iarc1 = (cos_norm + 2.0 * h1 * sin(n) - cos(2.0 * h1 - n)) / 4.0;
+        visibility += projected_normal_length * (iarc0 + iarc1);
+    }
+    visibility = max(visibility / float(pc.Quality.x), 0.03);
+    // The apply pass raises the value to FinalValuePower, so the strength is applied there one time. XeGTAO stores
+    // the term 1.5 smaller so the R8 target does not clip it (XeGTAO.hlsli:200).
+    imageStore(u_ao, pix, vec4(clamp(visibility / AO_OCCLUSION_TERM_SCALE, 0.0, 1.0)));
+}

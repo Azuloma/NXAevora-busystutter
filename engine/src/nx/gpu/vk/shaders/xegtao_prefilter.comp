@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the NXAevora contributors
+// Copyright (C) 2016-2021, Intel Corporation
+// Ported from XeGTAO (MIT), commit a5b1686c7ea37788eeb3576b5be47f7c03db532c,
+// Source/Rendering/Shaders/XeGTAO.hlsli: XeGTAO_PrefilterDepths16x16. Scene depth to view depth at 5 levels.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D u_depth;
+layout(set = 0, binding = 1, r32f) uniform image2D u_mip0;
+layout(set = 0, binding = 2, r32f) uniform image2D u_mip1;
+layout(set = 0, binding = 3, r32f) uniform image2D u_mip2;
+layout(set = 0, binding = 4, r32f) uniform image2D u_mip3;
+layout(set = 0, binding = 5, r32f) uniform image2D u_mip4;
+layout(push_constant) uniform AoPush {
+    ivec2 ViewportSize;            // the AO size
+    vec2 ViewportPixelSize;
+    vec2 DepthUnpackConsts;
+    vec2 CameraTanHalfFOV;
+    vec2 NDCToViewMul;
+    vec2 NDCToViewAdd;
+    vec2 NDCToViewMul_x_PixelSize;
+    float EffectRadius;
+    float EffectFalloffRange;
+    float RadiusMultiplier;
+    float Padding0;
+    float FinalValuePower;
+    float DenoiseBlurBeta;
+    float SampleDistributionPower;
+    float ThinOccluderCompensation;
+    float DepthMIPSamplingOffset;
+    int NoiseIndex;
+    ivec4 Size;    // x: 0 full, 1 half; y: scene width; z: scene height
+    ivec4 Quality; // x: slices; y: steps; z, w: the AO area's origin x and y
+} pc;
+#include "xegtao_common.glsl"
+
+// One thread one MIP 0 texel of the group's 16 x 16 region; the four lower levels come from shared memory.
+shared float s[16][16];
+
+void store_level(int level, ivec2 dst, float value) {
+    ivec2 limit = max(pc.ViewportSize >> level, ivec2(1));
+    if (dst.x >= limit.x || dst.y >= limit.y) return;
+    if (level == 1) imageStore(u_mip1, dst, vec4(value));
+    else if (level == 2) imageStore(u_mip2, dst, vec4(value));
+    else if (level == 3) imageStore(u_mip3, dst, vec4(value));
+    else imageStore(u_mip4, dst, vec4(value));
+}
+
+float half_depth(ivec2 base, ivec2 scene) {
+    float nearest = 3.402823466e+38;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            ivec2 at = min(base + ivec2(i, j), scene - ivec2(1));
+            nearest = min(nearest, xe_clamp_depth(xe_screen_to_view_depth(texelFetch(u_depth, at, 0).r)));
+        }
+    return nearest;
+}
+
+void main() {
+    ivec2 local = ivec2(gl_LocalInvocationID.xy);
+    ivec2 global = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 scene = ivec2(pc.Size.yz);
+    ivec2 origin = pc.Quality.zw;
+    float depth;
+    if (pc.Size.x != 0) depth = half_depth(origin + global * 2, scene);
+    else
+        depth = xe_clamp_depth(
+            xe_screen_to_view_depth(texelFetch(u_depth, min(origin + global, scene - ivec2(1)), 0).r));
+    s[local.x][local.y] = depth;
+    if (global.x < pc.ViewportSize.x && global.y < pc.ViewportSize.y) imageStore(u_mip0, global, vec4(depth));
+    barrier();
+    for (int level = 1; level < 5; ++level) {
+        int step = 1 << (level - 1);
+        int span = 1 << level;
+        if ((local.x & (span - 1)) == 0 && (local.y & (span - 1)) == 0) {
+            float value = xe_depth_mip_filter(s[local.x][local.y], s[local.x + step][local.y],
+                                              s[local.x][local.y + step], s[local.x + step][local.y + step]);
+            s[local.x][local.y] = value;
+            store_level(level, global >> level, value);
+        }
+        barrier();
+    }
+}
