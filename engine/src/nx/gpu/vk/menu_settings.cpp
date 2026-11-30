@@ -7,6 +7,7 @@
 #include "nx/gpu/vk/menu_settings.h"
 
 #include <climits>
+#include <cmath>
 #include <cstring>
 
 namespace {
@@ -36,7 +37,11 @@ extern "C" int menu_settings_widget(const ImguiSettingRow* row) {
     if (row->has_words && (row->type == IMGUI_SETTING_INT || row->type == IMGUI_SETTING_TEXT))
         return MENU_WIDGET_COMBO;
     if (row->type == IMGUI_SETTING_INT && row->lo == 0.0 && row->hi == 1.0) return MENU_WIDGET_SWITCH;
-    if (row->type == IMGUI_SETTING_FLOAT) return MENU_WIDGET_UNSUPPORTED;
+    if (row->type == IMGUI_SETTING_FLOAT) {
+        // A float whose range is real takes the float slider; presets and a single value have their own widget above.
+        if (std::isfinite(row->lo) && std::isfinite(row->hi) && row->lo < row->hi) return MENU_WIDGET_SLIDER_FLOAT;
+        return MENU_WIDGET_UNSUPPORTED;
+    }
     if (row->type == IMGUI_SETTING_INT) {
         // A step of 0 or less has no slider: the number field takes the value.
         if (row->lo <= row->hi && row->step > 0) {

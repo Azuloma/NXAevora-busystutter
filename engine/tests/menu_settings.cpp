@@ -7,6 +7,7 @@
 // number field, 64 slider steps and not 65, the five main keys in their order
 // and the other rows in model order, and a whole number in range alone.
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -56,10 +57,23 @@ int main() {
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 1, 1, 0, 0), MENU_WIDGET_SWITCH, "an int from 0 to 1 is a switch");
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 10, 1, 0, 0), MENU_WIDGET_SLIDER, "a short int range is a slider");
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 100, 1, 0, 0), MENU_WIDGET_NUMBER, "a long int range is a number field");
-    CheckWidget(Row(IMGUI_SETTING_FLOAT, 0, 1, 1, 0, 0), MENU_WIDGET_UNSUPPORTED, "a float has no widget");
+    CheckWidget(Row(IMGUI_SETTING_FLOAT, 0, 1, 1, 0, 0), MENU_WIDGET_SLIDER_FLOAT, "a float with a range is a slider");
     CheckWidget(Row(IMGUI_SETTING_TEXT, 0, 0, 1, 0, 0), MENU_WIDGET_TEXT_FIELD, "a text with no words is a text field");
     CheckWidget(Row(IMGUI_SETTING_TEXT, 0, 0, 1, 1, 0), MENU_WIDGET_COMBO, "a text with words stays a combo");
     Check(menu_settings_widget(nullptr) == MENU_WIDGET_UNSUPPORTED, "a null row has no widget");
+
+    // A float row: a real range is the slider, presets keep the combo, and no range has no widget.
+    CheckWidget(Row(IMGUI_SETTING_FLOAT, 0.0, 2.0, 1, 0, 0), MENU_WIDGET_SLIDER_FLOAT, "a float 0 to 2 is a slider");
+    CheckWidget(Row(IMGUI_SETTING_FLOAT, 0.1, 5.0, 1, 0, 0), MENU_WIDGET_SLIDER_FLOAT, "a float 0.1 to 5 is a slider");
+    CheckWidget(Row(IMGUI_SETTING_FLOAT, 0, 2, 1, 0, 3), MENU_WIDGET_COMBO, "a float with presets is a combo");
+    CheckWidget(Row(IMGUI_SETTING_FLOAT, 1, 1, 1, 0, 0), MENU_WIDGET_UNSUPPORTED,
+                "a float without a range has no widget");
+    CheckWidget(Row(IMGUI_SETTING_FLOAT, 2, 1, 1, 0, 0), MENU_WIDGET_UNSUPPORTED,
+                "a turned float range has no widget");
+    CheckWidget(Row(IMGUI_SETTING_FLOAT, 0, HUGE_VAL, 1, 0, 0), MENU_WIDGET_UNSUPPORTED,
+                "an endless float range has no widget");
+    CheckWidget(Row(IMGUI_SETTING_FLOAT, -HUGE_VAL, 1, 1, 0, 0), MENU_WIDGET_UNSUPPORTED,
+                "a float from -inf has no widget");
 
     // The edge of the slider: 64 steps is a slider, 65 is a number field. A step of 0 does not divide.
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 640, 10, 0, 0), MENU_WIDGET_SLIDER, "64 steps is a slider");

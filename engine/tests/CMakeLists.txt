@@ -665,6 +665,13 @@ snx_test_target(snx-test-temporal-math 11)
 target_link_libraries(snx-test-temporal-math PRIVATE m)
 add_test(NAME temporal_math COMMAND snx-test-temporal-math)
 
+# The rules of the ambient occlusion pass (src/nx/gpu/vk/ao_math.h): the XeGTAO constants of a frame, the quality
+# table, the AO size, the active test, the draw that runs the pass and the history reset.
+add_executable(snx-test-ao-math ao_math.c)
+snx_test_target(snx-test-ao-math 11)
+target_link_libraries(snx-test-ao-math PRIVATE m)
+add_test(NAME ao_math COMMAND snx-test-ao-math)
+
 # The boundary to an upscaler's module (src/nx/gpu/vk/upscaler.h), no SDK, no GPU: five stand-ins, loaded through the
 # runtime's own loader by a host that sends sentinels through every call. The stand-ins use nothing of the C++
 # library, so they depend on system files only. The host is named in the temporal family, which the PC's tests run.

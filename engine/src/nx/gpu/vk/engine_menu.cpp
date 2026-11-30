@@ -532,6 +532,21 @@ void DrawSliderRow(const ImguiSettingRow& row) {
     if (md3::SliderInt("##value", &value, lo, hi, row.step, "%d") && value != row.ivalue) SetSettingInt(row, value);
 }
 
+// The float row's slider: its own range, two decimals, the same setter and clamp as the int slider.
+void DrawFloatSliderRow(const ImguiSettingRow& row, float width) {
+    float value = row.fvalue;
+    const float lo = static_cast<float>(row.lo);
+    const float hi = static_cast<float>(row.hi);
+    ImGui::SetNextItemWidth(width);
+    if (!ImGui::SliderFloat("##value", &value, lo, hi, "%.2f")) return;
+    if (value < lo) value = lo;
+    if (value > hi) value = hi;
+    if (value == row.fvalue) return;
+    char text[16];
+    std::snprintf(text, sizeof text, "%.6g", static_cast<double>(value));
+    imgui_settings_set(row.key, text);
+}
+
 void DrawNumberRow(const ImguiSettingRow& row) {
     int value = row.ivalue;
     const int step = row.step > 0 ? row.step : 1;
@@ -651,7 +666,7 @@ void DrawPresetRow(const ImguiSettingRow& row) {
 
 void DrawSettingRow(const ImguiSettingRow& row) {
     int widget = menu_settings_widget(&row);
-    if (widget == MENU_WIDGET_UNSUPPORTED) return; // no FLOAT row of these pages today
+    if (widget == MENU_WIDGET_UNSUPPORTED) return; // no widget of these pages draws the row
     char field_text[md3::kTextFieldMax] = {};
     if (widget == MENU_WIDGET_TEXT_FIELD &&
         (row.text_size == 0 || row.text_size > md3::kTextFieldMax ||
@@ -677,6 +692,7 @@ void DrawSettingRow(const ImguiSettingRow& row) {
             right_height = md3::kDropdownHeightPx * s;
             break;
         case MENU_WIDGET_SLIDER:
+        case MENU_WIDGET_SLIDER_FLOAT:
             right_width = kRightWidthSliderPx * s;
             right_height = md3::kSliderItemHeightPx * s;
             break;
@@ -715,6 +731,9 @@ void DrawSettingRow(const ImguiSettingRow& row) {
             break;
         case MENU_WIDGET_SLIDER:
             DrawSliderRow(row);
+            break;
+        case MENU_WIDGET_SLIDER_FLOAT:
+            DrawFloatSliderRow(row, right_width);
             break;
         case MENU_WIDGET_SWITCH:
             DrawSwitchRow(row);

@@ -193,6 +193,45 @@ setting Anti-aliasing
     help The frame is smoothed along its edges after the game has drawn it, before the on-screen controls and the
     help menus. FXAA is one pass and costs little. SMAA finds the edges and their shapes, so it keeps thin lines and
     help corners better, in three passes. The game's own frame, the render targets and the guest memory are not changed
+setting Ambient occlusion
+    key ambient_occlusion
+    int 0 1
+    default 0
+    words Off|XeGTAO
+    help XeGTAO darkens the corners, the creases and the places where two surfaces meet, before the effects, the
+    help water and the menus are drawn. It reads the scene depth and adds one pass.
+setting AO quality
+    key ao_quality
+    int 0 3
+    default 2
+    words Low|Medium|High|Ultra
+    help How many rays each pixel takes. Low is the fastest and Ultra the most exact. The temporal pass removes
+    help the noise of the lower levels over a few frames.
+setting AO resolution
+    key ao_resolution
+    int 0 1
+    default 0
+    words Full|Half
+    help The size of the AO image. Half costs about a quarter of the work and is faster, but it is less exact at
+    help thin objects such as grass.
+setting AO strength
+    key ao_strength
+    float 0.0 1.0
+    default 0.5
+    help How dark the occlusion is. 0 = no AO, 1 = the full amount that XeGTAO gives.
+setting AO radius
+    key ao_radius
+    float 0.1 10.0
+    default 5.0
+    help The distance, in the game's world units, over which the occlusion reaches. Larger values darken more of
+    help the open space.
+setting AO debug view
+    key ao_debug_view
+    int 0 1
+    default 0
+    words Off|AO mask
+    help AO mask shows the AO value as grey in place of the scene (white = no occlusion), the effects, the water and
+    help the menus are still drawn over it, and the strength still applies.
 setting Scaling filter
     key scaling_filter
     int 0 1
