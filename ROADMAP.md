@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright 2026 the NXAevora contributors -->
+
 # NXAevora roadmap
 
 NXAevora aims to run Pokemon Legends Arceus natively on the PC. The code of the game is recompiled ahead of time with
@@ -10,7 +13,7 @@ ScarletNX runtime compiles the code at that moment (the JIT). A fully static bui
 ## Phase 0: Foundation (done)
 
 - The repository, the vendored ScarletNX and the folder layout are in place.
-- ScarletNX builds on Windows with MSYS2 CLANG64. The steps are in `docs/build/ENGINE_BUILD-NOTES.md`.
+- ScarletNX builds on Windows with MSYS2 CLANG64. The steps are in `docs/build/engine-build.md`.
 - A portable copy of the recompiler runs without MSYS2.
 - The base game and update 1.1.1 recompile in a few minutes.
 - The recompiled game boots to the language selection screen and runs without a crash for 45 seconds.
@@ -20,7 +23,7 @@ ScarletNX runtime compiles the code at that moment (the JIT). A fully static bui
 The update program had 17 different misses in a run of 84 seconds, and the base program had 19 in the boot. Most
 are inside functions. A few are PLT stubs.
 
-- Done: read how ScarletNX decides where a miss can happen (`docs/analysis/jit-analysis.md`).
+- Done: read how ScarletNX decides where a miss can happen (`docs/records/analysis/jit-analysis.md`).
 - Done: verify one miss as a jump-table target. The recompiler does not read the entries of a jump table.
 - Done: scan the jump tables of all modules. 49 of the 51 pcs that are not PLT stubs are targets of a table.
 - Open: 2 pcs are not explained (0x8cbe780 in main and 0xd92f310 in sdk), and the cause of the PLT-stub misses is not
@@ -42,8 +45,9 @@ at sea ran for 252 seconds with 0 misses. Before, the same scene had 114 misses.
   each, so a hints file is valid only for the program that wrote it. For the update, the user starts the update
   program.
 - Done: the scan of the jump tables is part of the recompile procedure (the skill `nx-recompile`). It makes the
-  hints from the game files, so the list is not in git. Other game-specific settings and patches go to
-  `recomp/config`.
+  hints from the game files, so the list is not in git. `recomp/config` is empty and no code reads it. The game
+  settings are in `engine/src/nx/runtime/settings.txt` and the game's `.ini`, and the game patches are in
+  `recomp/patches/`.
 - Open: the cause is a rule of the recompiler (it does not read the entries of a jump table). The hints are a
   workaround that needs no change in ScarletNX. Decide whether to fix `explore()` in ScarletNX and report it to the
   upstream project.
@@ -66,7 +70,7 @@ appears in a scene that is not tested yet.
   the Obsidian Fieldlands. Not tested yet: long play in the open areas, the other wild areas, and battles against wild
   Pokemon of the later areas.
 - The number of misses for each scene is the measure. It is written down after each round.
-- Findings about the game (crashes, wrong rendering, missing services) go to `docs/`.
+- Findings about the game (crashes, wrong rendering, missing services) go to `docs/records/`.
 
 Exit condition: a long play session in each scene ends with 0 misses.
 
@@ -103,7 +107,7 @@ Exit condition: the decision above is recorded. The optional check can be done a
   2`, one change at about 2 s). The setting `fps_limit=game` makes the runtime hold each frame for 2 refreshes of 60 Hz,
   which is 30 frames each second. The GPU needs about 6 ms of the 33 ms, so the hardware is not the limit. A higher
   rate is a game enhancement (later work) and needs the game's own timing to change with it.
-- Shaders: by hash, 11 of the 1379 programs that the game ships fail (see `docs/graphics/shader-analysis.md`). The old figure of
+- Shaders: by hash, 11 of the 1379 programs that the game ships fail (see `docs/records/graphics/shader-analysis.md`). The old figure of
   80 counted the same program once for each archive. Six wait for their first draw, because their translation reads a
   constant buffer. Four hit the data of a jump table that follows the program (checked in the files). The last one has the instruction `RED`, and the
   count of skipped draws grew by one in each frame. Patch `0002` adds the form, and a run of 157 s then showed 0
@@ -115,12 +119,12 @@ Exit condition: the decision above is recorded. The optional check can be done a
 - Stutter: the only visible problem so far is a stutter when a pipeline is made for the first time. A run of 420 s
   made 100 pipelines (3.8 s making, 2.5 s of waiting). The runtime keeps its pipelines in `shader_cache/` and makes
   them again in the background at the next start. A run of 794 s made 67 new pipelines (2.1 s of waiting). The
-  analysis is in `docs/analysis/stutter-analysis.md`: ScarletNX already prepares the shaders ahead of time, and the pipelines
+  analysis is in `docs/records/analysis/stutter-analysis.md`: ScarletNX already prepares the shaders ahead of time, and the pipelines
   for new draw states cannot be made before the game uses them. Most slow frames are not from pipelines. The setting
   `async_pipelines=1` removed the wait for pipelines (0 ms in 375 s, with an empty cache), and the user reports clearly
   less stutter. The stop of about 1.2 s to 1.4 s at the start is the game's own loading loop: its main thread starts 39
   pooled objects one after the other and waits for each with a sleep of 16 ms, with no other thread busy and no slow file
-  read (see `docs/analysis/stutter-analysis.md`, the hitch runs). The runtime's sleeps are exact, so no fix is planned. The cause of
+  read (see `docs/records/analysis/stutter-analysis.md`, the hitch runs). The runtime's sleeps are exact, so no fix is planned. The cause of
   the other slow frames is not known.
 - Audio and save data.
 - Services of the console that Arceus needs and ScarletNX does not have yet (`engine/src/nx/hle`).
@@ -155,7 +159,7 @@ stream, interpretation by ScarletNX, Vulkan.
 Goal: game, NVN implementation on the host, Vulkan. The NVN calls of the game go to code on the PC that calls Vulkan
 directly, and the command stream is gone.
 
-The plan is in `docs/graphics/nvn-plan.md`. It has five stages:
+The plan is in `docs/records/graphics/nvn-plan.md`. It has five stages:
 1. Survey the paths of Arceus (the NVN API, inline work, extra queue commands). Exit: the paths that the hook does not catch are known.
 2. Choose the way: replace NVN completely, or replace the existing Maxwell layer in part. Exit: the range and the remaining work are explained.
 3. Smallest drawing path: initialization, clear, one simple draw and present. Exit: the result matches the old path.
@@ -195,11 +199,11 @@ ScarletNX, and in the game it has two UIs: the old menu of ScarletNX and the win
 
 Goal: the base derived from ScarletNX becomes the NXAevora Engine in `engine/`. The Engine starts from its CLI, which
 recompiles the game and runs it, and the game window stays. SDL stays for the window and the input. The in-game UI
-uses one new UI base with the look of Material Design 3. Dear ImGui is replaced completely and does not stay for
-debug. The start GUI, the old menu and the old UI drawing base of ScarletNX are removed after their needed functions
-move. The external launcher calls the CLI and is finished in phase 11.
+uses one new UI base with the look of Material Design 3: Dear ImGui 1.93.0 with its own MD3-style widgets. Dear ImGui
+stays as the base and is not removed. The start GUI and the old menu of ScarletNX are removed after their needed
+functions move. The external launcher calls the CLI and is finished in phase 11.
 
-The work has five reviewable units:
+The work has six reviewable units:
 1. Move to the Engine: the new folder and the shown name, the references in the build, CI, the tools and the docs,
    the program name and its callers. The copyright lines, the license and the upstream commit stay recorded. A bulk
    rename of internal identifiers is not required.
@@ -209,35 +213,39 @@ The work has five reviewable units:
 3. CLI: the commands, the settings file, the paths, the exit codes, and a progress and error stream that the launcher
    reads. A normal run needs no dialog. An error before the window shows on stderr and in the log. One settings
    definition serves the CLI, the launcher and the in-game UI.
-4. New UI base: a small prototype with RmlUi and with Flutter in the game decides the base. Then the needed in-game
-   functions move to it, with shared MD3 design values.
-5. Removal of Dear ImGui and the old UIs, with their code, settings and build dependencies.
+4. New UI base: Dear ImGui 1.93.0 with its own MD3-style widgets (user decision 2026-11-26). The theme, the fonts,
+   the widgets, the shell and the host tests go into the Engine. The design is in
+   [engine-menu.md](docs/dev/ui/engine-menu.md).
+5. Move of the functions: one screen or one group per pull request, and the old screen is deleted in the same pull
+   request. The game never switches between the old and the new UI.
+6. Removal of the rest of the old UI, with its code, settings and build dependencies, and the finish of the docs.
 
 A unit 1.5, after unit 1 and before unit 3, removes the drivers for the GBA, the 3DS, the Vita and the Linux AArch64
 programs, and the Android, iOS and macOS frontends, in two pull requests. The Linux host build stays as a later
 target.
 
 The old and the new UI can both exist during the work, but not at the end of the phase. The details, the first
-inventory and the selection checks are in `docs/ui/engine-ui-plan.md`.
+inventory and the selection checks are in `docs/records/ui/engine-ui-plan.md`. The design of the menu is in
+[engine-menu.md](docs/dev/ui/engine-menu.md).
 
 Exit condition: from the new layout the CLI recompiles and runs the game, the Engine does not depend on the old start
-GUI, the needed in-game UI works on the new base, Dear ImGui and the old UI code and dependencies are gone, the
-removed drivers and frontends are gone from the build, CI and the docs, no function was lost in the move, the tests,
-CI and runs of the target scenes pass, and the Japanese input, the switch of the input between the UI and the game,
-and the load of the new UI are checked.
+GUI, the needed in-game UI works on the new base, the old UI code and its build dependencies are gone, the removed
+drivers and frontends are gone from the build, CI and the docs, no function was lost in the move, the tests, CI and
+runs of the target scenes pass, and the Japanese input, the switch of the input between the UI and the game, and the
+load of the new UI are checked.
 
 ## Phase 8: Shaders and pipelines
 
 Use the existing preparation (shaders made ahead of time, `shader_cache/`, `async_pipelines`, see
-`docs/analysis/stutter-analysis.md`) and build it into the new graphics layer of phase 6. Pipelines for new draw states cannot be
+`docs/records/analysis/stutter-analysis.md`) and build it into the new graphics layer of phase 6. Pipelines for new draw states cannot be
 made before the game uses them, so the aim is to prepare as many as possible before play and to hide the rest.
 
 Exit condition: the stutter at the first use of a pipeline is gone in the covered scenes, and the shaders that fail
-now (11 of 1379, see `docs/graphics/shader-analysis.md`) are handled.
+now (11 of 1379, see `docs/records/graphics/shader-analysis.md`) are handled.
 
 ## Phase 9: Input and camera
 
-Facts are in `docs/input/input-analysis.md` and `docs/input/camera-analysis.md`.
+Facts are in `docs/records/input/input-analysis.md` and `docs/records/input/camera-analysis.md`.
 
 - Finish the direct mouse look (the mod `native-mouse-look`). Test it in cutscenes, dialogs, menus, battles and the
   other camera modes. If a scene whose camera the player does not control moves, gate the stub on a game state.
@@ -257,7 +265,7 @@ Replace SDK functions of the game with code on the host. Use the preparation tha
 `recomp/patches/`, the analysis of the SDK code from the disassembly, and the HLE services in `engine/src/nx/hle`). Make the
 new graphics layer of phase 6 part of it, so that the SDK calls that touch graphics go to the host too.
 
-Exit condition: the replaced functions are listed in `docs/`, each has a test run, and the game runs with 0 misses.
+Exit condition: the replaced functions are listed in `docs/records/`, each has a test run, and the game runs with 0 misses.
 
 ## Phase 11: Launcher
 

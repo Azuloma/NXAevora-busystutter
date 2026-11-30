@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
-/* Dear ImGui's windows over the presented image (docs/ui/imgui-plan.md). ImGui's backend calls Vulkan directly, so the
+/* Dear ImGui's windows over the presented image (docs/records/ui/imgui-plan.md). ImGui's backend calls Vulkan directly, so the
    recording ring is drained first (vk_rec_sync, under vk_lock), and ImGui records into the frame's command buffer in
    order with the commands queued after it. A frame is drawn only while a window shows. */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "nx/gpu/vk/vk.h"
+#include "nx/gpu/vk/engine_menu.h"
+#include "nx/gpu/vk/engine_menu_game.h"
 #include "nx/gpu/vk/imgui_glue.h"
 #include "nx/runtime/main.h"
 #include "nx/runtime/options.h"
@@ -13,11 +16,13 @@
 #include "nx/runtime/platform/overlay.h"
 #include "nx/runtime/platform/ui.h"
 #include "nx/gpu/vk/imgui_input.h"
+#include "nx/gpu/vk/menu_spv.h"
 #include "nx/runtime/platform/plat.h"
 
 enum { FONT_PX = 18, FONT_PATH_MAX = 1100 };
 static const char LATIN_FONT[] = "fonts/Roboto-Variable.ttf";
 static const char JAPANESE_FONT[] = "fonts/NotoSansJP-Regular.otf";
+static const char ICON_FONT[] = "fonts/MaterialSymbolsRounded-Subset.ttf";
 
 static u64 g_last_ns;
 /* the box's texts are the sizes that ImguiKeyboard holds */
@@ -53,8 +58,8 @@ static const unsigned char* gpu_uuid(void) {
 }
 
 static int ready(void) {
-    char latin[FONT_PATH_MAX], japanese[FONT_PATH_MAX];
-    int have_latin, have_jp;
+    char latin[FONT_PATH_MAX], japanese[FONT_PATH_MAX], icons[FONT_PATH_MAX];
+    int have_latin, have_jp, have_icons;
     ImguiGlueInit in;
     if (!g_hook_set) { /* the hook is the same for the whole run: set once, before the first window frame */
         overlay_keyboard_external_set(windows_running);
@@ -67,6 +72,7 @@ static int ready(void) {
     }
     have_latin = font_path(latin, LATIN_FONT);
     have_jp = have_latin && font_path(japanese, JAPANESE_FONT);
+    have_icons = have_latin && font_path(icons, ICON_FONT);
     in = (ImguiGlueInit){.instance = g_vk.instance,
                          .phys = g_vk.phys,
                          .dev = g_vk.dev,
@@ -76,8 +82,10 @@ static int ready(void) {
                          .format = g_vk.sc_format,
                          .latin_font = have_latin ? latin : NULL,
                          .japanese_font = have_jp ? japanese : NULL,
+                         .icon_font = have_icons ? icons : NULL,
                          .font_px = FONT_PX};
     if (!have_latin) LOG("imgui: %s is missing in the data folder, the built-in font is used\n", LATIN_FONT);
+    else if (!have_icons) LOG("imgui: %s is missing in the data folder, the icons use the text font\n", ICON_FONT);
     g_failed = !imgui_glue_init(&in);
     if (g_failed) LOG("imgui: the Vulkan backend did not start\n");
     imgui_input_running_set(!g_failed);
@@ -135,8 +143,357 @@ static void keyboard_answer(const ImguiKeyboard* k) {
     ui_unlock();
 }
 
+/* ---- the engine menu's offscreen layer: the panel fades as one picture (docs/dev/ui/engine-menu.md) ---- */
+static VkImage g_menu_img;
+static VmaAllocation g_menu_mem;
+static VkImageView g_menu_view;
+static VkExtent2D g_menu_extent;
+static VkDescriptorSetLayout g_menu_dsl;
+static VkPipelineLayout g_menu_layout;
+static VkPipeline g_menu_pipe;
+static VkFormat g_menu_pipe_format;
+static VkSampler g_menu_sampler;
+
+static void menu_image_gone(void) {
+    if (g_menu_img) vk_defer_image(g_menu_img, g_menu_mem, g_menu_view, VK_NULL_HANDLE);
+    g_menu_img = VK_NULL_HANDLE;
+    g_menu_mem = VK_NULL_HANDLE;
+    g_menu_view = VK_NULL_HANDLE;
+    g_menu_extent = (VkExtent2D){0, 0};
+}
+
+/* one color image of the swapchain's format and size, made again after an extent change */
+static int menu_image_ready(void) {
+    VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                            .imageType = VK_IMAGE_TYPE_2D,
+                            .format = g_vk.sc_format,
+                            .extent = {g_vk.sc_extent.width, g_vk.sc_extent.height, 1},
+                            .mipLevels = 1,
+                            .arrayLayers = 1,
+                            .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VkImageViewCreateInfo vci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                                 .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                 .format = g_vk.sc_format,
+                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (g_menu_img && g_menu_extent.width == g_vk.sc_extent.width &&
+        g_menu_extent.height == g_vk.sc_extent.height)
+        return 1;
+    menu_image_gone();
+    if (!vk_image_create(&ii, &g_menu_img, &g_menu_mem)) {
+        g_menu_img = VK_NULL_HANDLE;
+        return 0;
+    }
+    vci.image = g_menu_img;
+    if (!VK_OK(vkCreateImageView(g_vk.dev, &vci, NULL, &g_menu_view))) {
+        vk_image_destroy(g_menu_img, g_menu_mem);
+        g_menu_img = VK_NULL_HANDLE;
+        return 0;
+    }
+    g_menu_extent = g_vk.sc_extent;
+    return 1;
+}
+
+static int menu_objects_ready(void) {
+    VkDescriptorSetLayoutBinding binding = {.binding = 0,
+                                            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                            .descriptorCount = 1,
+                                            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT};
+    VkDescriptorSetLayoutCreateInfo dci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding};
+    VkPushConstantRange push = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
+    VkPipelineLayoutCreateInfo lci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                      .setLayoutCount = 1,
+                                      .pSetLayouts = &g_menu_dsl,
+                                      .pushConstantRangeCount = 1,
+                                      .pPushConstantRanges = &push};
+    VkSamplerCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+                               .magFilter = VK_FILTER_NEAREST,
+                               .minFilter = VK_FILTER_NEAREST,
+                               .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                               .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    if (g_menu_layout) return 1;
+    if (!g_menu_dsl && !VK_OK(vkCreateDescriptorSetLayout(g_vk.dev, &dci, NULL, &g_menu_dsl))) return 0;
+    if (!VK_OK(vkCreatePipelineLayout(g_vk.dev, &lci, NULL, &g_menu_layout))) return 0;
+    if (!g_menu_sampler && !VK_OK(vkCreateSampler(g_vk.dev, &sci, NULL, &g_menu_sampler))) return 0;
+    return 1;
+}
+
+static int menu_pipeline_ready(VkFormat format) {
+    VkShaderModule vs, fs;
+    VkPipelineShaderStageCreateInfo st[2] = {{.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                              .stage = VK_SHADER_STAGE_VERTEX_BIT,
+                                              .pName = "main"},
+                                             {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                              .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+                                              .pName = "main"}};
+    VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                                                 .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    VkPipelineViewportStateCreateInfo vp = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+    VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                                                 .polygonMode = VK_POLYGON_MODE_FILL,
+                                                 .cullMode = VK_CULL_MODE_NONE,
+                                                 .lineWidth = 1};
+    VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                                               .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    /* the image holds premultiplied color (ImGui's blend), so the panel alpha premultiplies it too */
+    VkPipelineColorBlendAttachmentState ba = {.blendEnable = VK_TRUE,
+                                              .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+                                              .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                              .colorBlendOp = VK_BLEND_OP_ADD,
+                                              .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+                                              .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                              .alphaBlendOp = VK_BLEND_OP_ADD,
+                                              .colorWriteMask = 0xF};
+    VkPipelineColorBlendStateCreateInfo cb = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &ba};
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo ds = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn};
+    VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+                                        .colorAttachmentCount = 1,
+                                        .pColorAttachmentFormats = &format};
+    VkGraphicsPipelineCreateInfo gci = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                                        .pNext = &ri,
+                                        .stageCount = 2,
+                                        .pStages = st,
+                                        .pVertexInputState = &vi,
+                                        .pInputAssemblyState = &ia,
+                                        .pViewportState = &vp,
+                                        .pRasterizationState = &rs,
+                                        .pMultisampleState = &ms,
+                                        .pColorBlendState = &cb,
+                                        .pDynamicState = &ds};
+    if (g_menu_pipe && g_menu_pipe_format == format) return 1;
+    if (!menu_objects_ready()) return 0;
+    gci.layout = g_menu_layout; /* made by menu_objects_ready on the first call */
+    if (g_menu_pipe) vkDestroyPipeline(g_vk.dev, g_menu_pipe, NULL); /* the swapchain changed format and waited */
+    g_menu_pipe = VK_NULL_HANDLE;
+    vs = vk_module_spv(menu_composite_vs_spv, (size_t)(menu_composite_vs_spv_size / 4));
+    fs = vk_module_spv(menu_composite_fs_spv, (size_t)(menu_composite_fs_spv_size / 4));
+    st[0].module = vs;
+    st[1].module = fs;
+    if (vs && fs && VK_OK(vkCreateGraphicsPipelines(g_vk.dev, vk_pipeline_cache(), 1, &gci, NULL, &g_menu_pipe)))
+        g_menu_pipe_format = format;
+    else
+        g_menu_pipe = VK_NULL_HANDLE;
+    if (vs) vkDestroyShaderModule(g_vk.dev, vs, NULL);
+    if (fs) vkDestroyShaderModule(g_vk.dev, fs, NULL);
+    return g_menu_pipe != VK_NULL_HANDLE;
+}
+
+/* the ImGui draw into the offscreen image, then the image over the swapchain image with the panel alpha */
+static void menu_record(VkCommandBuffer cb, VkImage sc, VkImageView view) {
+    const float alpha = engine_menu_panel_alpha();
+    VkDescriptorSet set;
+    if (!menu_pipeline_ready(g_vk.sc_format)) return; /* the frame stays as it was drawn */
+    /* the previous frame sampled the image: wait for that, and discard its contents (they are cleared) */
+    image_barrier(cb, g_menu_img, VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                  VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    {
+        VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                        .imageView = g_menu_view,
+                                        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                                        .clearValue = {.color = {.float32 = {0.0f, 0.0f, 0.0f, 0.0f}}}};
+        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                              .renderArea = {{0, 0}, g_vk.sc_extent},
+                              .layerCount = 1,
+                              .colorAttachmentCount = 1,
+                              .pColorAttachments = &at};
+        vkCmdBeginRendering(cb, &ri);
+        imgui_glue_record_rest(cb);
+        vkCmdEndRendering(cb);
+    }
+    vk_render_forget_state();
+    image_barrier(cb, g_menu_img, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    set = vk_desc_alloc(g_menu_dsl);
+    if (!set) return;
+    {
+        VkDescriptorImageInfo di = {g_menu_sampler, g_menu_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                                   .dstSet = set,
+                                   .descriptorCount = 1,
+                                   .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                   .pImageInfo = &di};
+        vkUpdateDescriptorSets(g_vk.dev, 1, &wr, 0, NULL);
+    }
+    image_barrier(cb, sc, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    {
+        VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                        .imageView = view,
+                                        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                                        .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                              .renderArea = {{0, 0}, g_vk.sc_extent},
+                              .layerCount = 1,
+                              .colorAttachmentCount = 1,
+                              .pColorAttachments = &at};
+        VkViewport vport = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
+        VkRect2D sci = {{0, 0}, g_vk.sc_extent};
+        vkCmdBeginRendering(cb, &ri);
+        vk_render_forget_state();
+        rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_menu_pipe);
+        rec_CmdSetViewport(cb, 0, 1, &vport);
+        rec_CmdSetScissor(cb, 0, 1, &sci);
+        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_menu_layout, 0, 1, &set, 0, NULL);
+        rec_CmdPushConstants(cb, g_menu_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof alpha, &alpha);
+        rec_CmdDraw(cb, 3, 1, 0, 0);
+        vkCmdEndRendering(cb);
+    }
+    vk_render_forget_state();
+    image_barrier(cb, sc, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT,
+                  VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+}
+
+/* ---- the save states' thumbnails: one RGBA8 atlas, a cell per slot (engine_menu_game.h), written when the runtime
+   publishes a new list. The page marks a cell, and the frame records the copies before the draw data samples them.
+   The cells of a slot without a used copy are never sampled: the page draws its outline box ---- */
+static VkImage g_thumb_img;
+static VmaAllocation g_thumb_mem;
+static VkImageView g_thumb_view;
+static VkDescriptorSet g_thumb_set;
+static const unsigned char* g_thumb_cells[ENGINE_MENU_THUMB_CELLS];
+static unsigned long long g_thumb_dirty; /* one bit per cell: its copy waits for this frame */
+static int g_thumb_uploaded;   /* the atlas has been in SHADER_READ_ONLY at least once */
+static int g_thumb_failed;     /* the atlas cannot be made: the page draws outlines only */
+
+/* the atlas image, its view and its descriptor set, made at the page's first row */
+static int thumb_atlas_ready(void) {
+    VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                            .imageType = VK_IMAGE_TYPE_2D,
+                            .format = VK_FORMAT_R8G8B8A8_UNORM,
+                            .extent = {ENGINE_MENU_THUMB_COLUMNS * STATE_THUMB_W,
+                                       ENGINE_MENU_THUMB_ROWS * STATE_THUMB_H, 1},
+                            .mipLevels = 1,
+                            .arrayLayers = 1,
+                            .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VkImageViewCreateInfo vci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                                 .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                 .format = VK_FORMAT_R8G8B8A8_UNORM,
+                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (g_thumb_img) return 1;
+    if (g_thumb_failed) return 0;
+    if (!vk_image_create(&ii, &g_thumb_img, &g_thumb_mem)) {
+        g_thumb_img = VK_NULL_HANDLE;
+        g_thumb_failed = 1;
+        LOG("engine menu: the save states' thumbnail atlas could not be made\n");
+        return 0;
+    }
+    vci.image = g_thumb_img;
+    if (!VK_OK(vkCreateImageView(g_vk.dev, &vci, NULL, &g_thumb_view))) {
+        vk_image_destroy(g_thumb_img, g_thumb_mem);
+        g_thumb_img = VK_NULL_HANDLE;
+        g_thumb_failed = 1;
+        LOG("engine menu: the save states' thumbnail view could not be made\n");
+        return 0;
+    }
+    g_thumb_set = imgui_glue_thumb_register(g_thumb_view);
+    if (!g_thumb_set) {
+        vkDestroyImageView(g_vk.dev, g_thumb_view, NULL);
+        g_thumb_view = VK_NULL_HANDLE;
+        vk_image_destroy(g_thumb_img, g_thumb_mem);
+        g_thumb_img = VK_NULL_HANDLE;
+        g_thumb_failed = 1;
+        LOG("engine menu: the save states' thumbnail texture could not be registered\n");
+        return 0;
+    }
+    return 1;
+}
+
+unsigned long long imgui_state_thumbs_texture(void) {
+    if (!thumb_atlas_ready()) return 0;
+    return (unsigned long long)(uintptr_t)g_thumb_set;
+}
+
+void imgui_state_thumbs_dirty(int cell, const unsigned char* rgba) {
+    if (rgba == NULL || cell < 0 || cell >= ENGINE_MENU_THUMB_CELLS) return;
+    if (!thumb_atlas_ready()) return;
+    g_thumb_cells[cell] = rgba;
+    g_thumb_dirty |= 1ull << cell;
+}
+
+/* the dirty cells' copies into the frame, before the draw data; a cell that the frame's staging cannot hold waits */
+static void thumb_upload(VkCommandBuffer cb) {
+    const VkDeviceSize cell_bytes = (VkDeviceSize)STATE_THUMB_W * STATE_THUMB_H * 4;
+    const VkImageLayout from = g_thumb_uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    const VkAccessFlags2 from_access = g_thumb_uploaded ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0;
+    int cell;
+    if (!g_thumb_img) return;
+    if (g_thumb_uploaded && !g_thumb_dirty) return;
+    vk_barrier(cb, g_thumb_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, from_access, from,
+               VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    for (cell = 0; cell < ENGINE_MENU_THUMB_CELLS; ++cell) {
+        VkBufferImageCopy copy = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                  .imageOffset = {(int32_t)(cell % ENGINE_MENU_THUMB_COLUMNS * STATE_THUMB_W),
+                                                  (int32_t)(cell / ENGINE_MENU_THUMB_COLUMNS * STATE_THUMB_H), 0},
+                                  .imageExtent = {STATE_THUMB_W, STATE_THUMB_H, 1}};
+        VkBuffer buf;
+        u64 off;
+        u8* to;
+        if (!(g_thumb_dirty & (1ull << cell))) continue;
+        if (g_thumb_cells[cell] == NULL) {
+            g_thumb_dirty &= ~(1ull << cell);
+            continue;
+        }
+        to = vk_stage(cell_bytes, 4, &buf, &off);
+        if (!to) break; /* the frame's staging is full: this cell and the later ones wait for the next frame */
+        memcpy(to, g_thumb_cells[cell], (size_t)cell_bytes);
+        copy.bufferOffset = off;
+        rec_CmdCopyBufferToImage(cb, buf, g_thumb_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        g_thumb_dirty &= ~(1ull << cell);
+    }
+    vk_barrier(cb, g_thumb_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+               VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    g_thumb_uploaded = 1;
+}
+
+/* the atlas removed before the backend's descriptor pool goes. The page's buffers live on, so the cells that it
+   filled are copied again into the next atlas (a new swapchain makes one) */
+static void thumbs_gone(void) {
+    int cell;
+    if (g_thumb_set) {
+        imgui_glue_thumb_unregister(g_thumb_set);
+        g_thumb_set = VK_NULL_HANDLE;
+    }
+    if (g_thumb_img) vk_defer_image(g_thumb_img, g_thumb_mem, g_thumb_view, VK_NULL_HANDLE);
+    g_thumb_img = VK_NULL_HANDLE;
+    g_thumb_mem = VK_NULL_HANDLE;
+    g_thumb_view = VK_NULL_HANDLE;
+    g_thumb_dirty = 0;
+    for (cell = 0; cell < ENGINE_MENU_THUMB_CELLS; ++cell)
+        if (g_thumb_cells[cell] != NULL) g_thumb_dirty |= 1ull << cell;
+    g_thumb_uploaded = 0;
+    g_thumb_failed = 0;
+}
+
 void vk_imgui_swapchain_gone(void) {
     ImguiWants none = {0};
+    menu_image_gone();
+    thumbs_gone();
     imgui_input_running_set(0);
     imgui_input_publish(&none);
     imgui_glue_shutdown();
@@ -164,9 +521,9 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
     frame.w = (float)g_vk.sc_extent.width;
     frame.h = (float)g_vk.sc_extent.height;
     frame.dt = dt;
-    frame.open_test = __atomic_load_n(&g_settings.imgui_test, __ATOMIC_RELAXED);
     frame.window_w = g_vk.sc_win_w;
     frame.window_h = g_vk.sc_win_h;
+    frame.display_scale = (float)overlay_display_percent() / 100.0f;
     frame.game_w = (int)game_w;
     frame.game_h = (int)game_h;
     frame.vsync = __atomic_load_n(&g_settings.vsync, __ATOMIC_RELAXED);
@@ -184,7 +541,41 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
     }
     keyboard_answer(&frame.kb);
     if (!drawn) return; /* nothing shows: no drain, no pass */
+    /* the thumbnails' copies go through the recording ring: before the drain, so they are recorded ahead of ImGui's
+       direct commands */
+    thumb_upload(cb);
     vk_rec_sync();
+    if (engine_menu_active() && menu_image_ready()) { /* the panel fades as one picture through the offscreen layer */
+        if (imgui_glue_overlay_count() > 0) {
+            /* the overlays first, straight to the swapchain image, so the panel covers them while they fade out */
+            image_barrier(cb, sc, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            {
+                VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                                .imageView = view,
+                                                .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                                .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                                                .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+                VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                                      .renderArea = {{0, 0}, g_vk.sc_extent},
+                                      .layerCount = 1,
+                                      .colorAttachmentCount = 1,
+                                      .pColorAttachments = &at};
+                vkCmdBeginRendering(cb, &ri);
+                imgui_glue_record_overlays(cb);
+                vkCmdEndRendering(cb);
+            }
+            vk_render_forget_state();
+            image_barrier(cb, sc, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                          VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
+        menu_record(cb, sc, view);
+        return;
+    }
     image_barrier(cb, sc, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                   VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -201,7 +592,8 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
                               .colorAttachmentCount = 1,
                               .pColorAttachments = &at};
         vkCmdBeginRendering(cb, &ri);
-        imgui_glue_record(cb);
+        imgui_glue_record_overlays(cb); /* first, so that it updates the textures and the rest does not repeat them */
+        imgui_glue_record_rest(cb);
         vkCmdEndRendering(cb);
     }
     vk_render_forget_state(); /* ImGui bound its own pipeline and buffers */

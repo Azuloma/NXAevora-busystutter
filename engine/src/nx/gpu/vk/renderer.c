@@ -21,8 +21,13 @@
 #include "nx/runtime/platform/plat.h"
 #include "nx/runtime/platform/stats.h"
 #include "nx/gpu/vk/vk.h"
+#include "nx/gpu/perf_times.h"
+#include "nx/gpu/frame_log.h"
+#include "nx/gpu/vk/ao.h"
 #include "nx/gpu/vk/scale.h"
+#include "nx/gpu/vk/shot.h"
 #include "nx/gpu/vk/debug_stats.h"
+#include "nx/gpu/vk/pass_guest.h"
 #include "nx/gpu/nvn/diag/nvn_measure.h"
 #include "nx/memory/mem.h"
 #include "nx/memory/own.h"
@@ -37,8 +42,22 @@ static u32 g_last_x, g_last_y, g_last_w, g_last_h;
 static u32 g_last_transform;
 /* vk_lock once around the hooks: each takes it again only as a depth count. Each took and dropped it on its own, and
    every drop let the lock go (vk_let_go) on the GPU thread's writes, the constant buffer uploads before most draws */
+/* PERF-37 (research 2026-11-22 14:39, PERF_PROBES): what the hook finds pending over the bytes by kind, before it
+   acts, so a run can tell whether it could answer "nothing pending" without vk_lock */
+static void before_write_note(u64 gva, u64 size) {
+    unsigned k = 0;
+    if (size) {
+        if (vk_release_pages_hit(gva, size)) k |= 1u << PBW_RELEASE;
+        if (vk_buf_pages_hit(gva, size)) k |= 1u << PBW_RESULT;
+        if (vk_compute_pages_hit(gva, size)) k |= 1u << PBW_COMPUTE;
+        if (vk_gfx_image_pending(gva, size)) k |= 1u << PBW_IMAGE;
+        if (vk_rt_pages_hit(gva, size)) k |= 1u << PBW_TARGET;
+    }
+    perf_bw_note(&g_perf_bw, !size, k, g_gfx_img_any != 0);
+}
 static void vkr_before_write(u64 gva, u64 size) {
     vk_lock();
+    if (g_perf_probes) before_write_note(gva, size);
     if (size) vk_release_need(gva, size);
     vk_buf_before_write(gva, size);
     if (size)
@@ -351,6 +370,107 @@ static void flip_src(VkImageBlit* b, u32 transform) {
     }
 }
 
+/* SNX_ARCEUS_LATENCY_PROBE (gpu/frame_log.h): each game frame's picture blitted to LAT_W x LAT_H and copied for the
+   host, read once its submission is done, in present order and never waited for. A ring entry is busy until read */
+#define LAT_RING 4u
+typedef struct {
+    VkImage img;
+    VmaAllocation img_mem, buf_mem;
+    VkBuffer buf;
+    const u8* px;
+    u64 submit;
+    LatPresent p;
+} LatPicture;
+static LatPicture g_lat[LAT_RING];
+static u32 g_lat_head, g_lat_tail;
+static int g_lat_failed, g_lat_has_prev;
+static u8 g_lat_prev[LAT_W * LAT_H * 4];
+static void lat_put(const char* line) { LOG("%s\n", line); }
+static int lat_make(LatPicture* e) {
+    VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                            .imageType = VK_IMAGE_TYPE_2D,
+                            .format = VK_FORMAT_R8G8B8A8_UNORM,
+                            .extent = {LAT_W, LAT_H, 1},
+                            .mipLevels = 1,
+                            .arrayLayers = 1,
+                            .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (!VK_OK(vmaCreateImage(g_vk.vma, &ii, &ai, &e->img, &e->img_mem, NULL))) return 0;
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                             .size = LAT_W * LAT_H * 4,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                             .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VmaAllocationCreateInfo bai = {
+        .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+    VmaAllocationInfo info;
+    if (!VK_OK(vmaCreateBuffer(g_vk.vma, &bi, &bai, &e->buf, &e->buf_mem, &info))) {
+        vmaDestroyImage(g_vk.vma, e->img, e->img_mem);
+        e->img = VK_NULL_HANDLE;
+        return 0;
+    }
+    vk_mem_track(e->img_mem);
+    vk_mem_track(e->buf_mem);
+    e->px = info.pMappedData;
+    return 1;
+}
+/* the entries whose submission is done, oldest first: each one's difference to the picture before */
+static void lat_collect(void) {
+    const u64 done = vk_submit_done();
+    while (g_lat_tail != g_lat_head && g_lat[g_lat_tail % LAT_RING].submit <= done) {
+        LatPicture* e = &g_lat[g_lat_tail++ % LAT_RING];
+        vmaInvalidateAllocation(g_vk.vma, e->buf_mem, 0, VK_WHOLE_SIZE);
+        e->p.diff = g_lat_has_prev ? latency_picture_diff(e->px, g_lat_prev, LAT_W * LAT_H) : -1;
+        memcpy(g_lat_prev, e->px, sizeof g_lat_prev);
+        g_lat_has_prev = 1;
+        latency_result(&g_latency, &e->p, lat_put);
+    }
+}
+/* the game frame's shown rectangle of src, blitted and copied into the next entry: the entry, or NULL when none is
+   free or the probe could not make one. Outside a pass */
+static LatPicture* lat_picture(Surf* src, u32 transform) {
+    lat_collect();
+    if (g_lat_failed || !g_lat_next.no || !g_last_w || !g_last_h || g_lat_head - g_lat_tail >= LAT_RING) return NULL;
+    LatPicture* e = &g_lat[g_lat_head % LAT_RING];
+    if (!e->img && !lat_make(e)) {
+        g_lat_failed = 1;
+        WARN("arceus-latency: the probe's picture could not be made, no picture differences from here on\n");
+        return NULL;
+    }
+    VkCommandBuffer cb = vk_cmd();
+    vk_surf_use(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT,
+                VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk_barrier(cb, e->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+               VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit blit = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, src->base_layer, 1},
+                        .srcOffsets = {{(i32)g_last_x, (i32)g_last_y, 0},
+                                       {(i32)(g_last_x + g_last_w), (i32)(g_last_y + g_last_h), 1}},
+                        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                        .dstOffsets = {{0, 0, 0}, {(i32)LAT_W, (i32)LAT_H, 1}}};
+    flip_src(&blit, transform);
+    rec_CmdBlitImage(cb, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, e->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     1, &blit, VK_FILTER_LINEAR);
+    vk_barrier(cb, e->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {LAT_W, LAT_H, 1}};
+    rec_CmdCopyImageToBuffer(cb, e->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, e->buf, 1, &c);
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                           .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                           .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                           .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                           .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    rec_CmdPipelineBarrier2(cb, &di);
+    e->submit = vk_submit_number(); /* the copy goes with the next submission */
+    e->p = g_lat_next;
+    g_lat_head++;
+    return e;
+}
+
 #if defined(SNX_TRACY)
 /* The heap the caches manage, as vk_mem_use reads it for their own trimming, in bytes (the plot is a Memory one). */
 static void gpu_memory_plots(void) {
@@ -387,6 +507,8 @@ static void show(Surf* src, u32 fw, u32 fh, u32 transform, int game) {
         vk_swapchain_create(srgb);
         tried = 1;
     }
+    /* the picture the game made, whether or not the swapchain has an image for it */
+    LatPicture* lat = g_latency_probe && src && game ? lat_picture(src, transform) : NULL;
     VkSemaphore wait = VK_NULL_HANDLE, signal = VK_NULL_HANDLE;
     u32 idx = 0;
     int recreate = 0;
@@ -395,7 +517,11 @@ static void show(Surf* src, u32 fw, u32 fh, u32 transform, int game) {
         VkSemaphore acq = g_acquired[vk_frame_id() % VK_FRAMES];
         /* no wait: vk_lock is held (guest threads mapping memory take it too), and the game's pace is present_pace's.
            Every image still on the display or queued for it (FIFO behind) leaves this frame unshown */
-        VkResult r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 0, acq, VK_NULL_HANDLE, &idx);
+        VkResult r;
+        if (g_vk_wsi_lock) {
+            if (!vk_wsi_acquire_locked(game, acq, &idx, &r)) return;
+        } else
+            r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 0, acq, VK_NULL_HANDLE, &idx);
         if (r == VK_NOT_READY || r == VK_TIMEOUT) {
             /* the game faster than the display (vsync=1 with fps_limit over its refresh, or a 59.94 Hz one) */
             static u64 dropped;
@@ -407,6 +533,7 @@ static void show(Surf* src, u32 fw, u32 fh, u32 transform, int game) {
         else if (r == VK_ERROR_SURFACE_LOST_KHR)
             g_lost = 1;
         else if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+            if (lat) lat->p.shown = 1;
             wait = acq;
             signal = g_vk.sc_done[idx];
             VkImage sc = g_vk.sc_images[idx];
@@ -544,7 +671,7 @@ static void show(Surf* src, u32 fw, u32 fh, u32 transform, int game) {
         memcpy(was, is, sizeof was);
         last_present_ns = now_ns;
         g_vk_present++;
-        stats_frame(now_ns);
+        vk_temporal_gputime_present(); /* SNX_ARCEUS_TEMPORAL_GPUTIME: its window is counted in presents, here */
         debug_stats_frame(now_ns, now_ns - show_start_ns, is[3], is[6]);
         nvn_measure_present(now_ns);
         vk_mem_present();
@@ -631,6 +758,7 @@ static void show(Surf* src, u32 fw, u32 fh, u32 transform, int game) {
         }
     }
     /* Offscreen frames still submit and advance the frame ring. g_last remains available for readback. */
+    perf_submit_why(SW_PRESENT);
     vk_submit(wait, VK_PIPELINE_STAGE_2_CLEAR_BIT, signal);
     if (game) vk_renderdoc_present(g_vk_present);
     vk_frame_next(); /* every show used this frame's slot and acquire semaphore, the menu's own too */
@@ -660,6 +788,7 @@ static void vkr_present_buffer(u64 cpu_addr, u32 w, u32 h, u32 pitch, u32 layout
                                u32 transform) {
     SNX_ZONE(z_present, "present");
     vk_lock();
+    if (g_perf_probes) perf_handoff_frame_draws(&g_perf_handoff, g_vk_drawn); /* PERF-33: the frame's draws */
     vk_buf_writable_abort(); /* a draw abandoned during setup has no shader writes to land */
     vk_render_end();
     Surf* src = NULL;
@@ -685,6 +814,10 @@ static void vkr_present_buffer(u64 cpu_addr, u32 w, u32 h, u32 pitch, u32 layout
         }
     }
     if (src) { /* in its pixels: targets are scaled */
+        if (g_pass_guest > 0) { /* SNX_ARCEUS_PASS_GUEST's reduced passes are at most half this guest size */
+            g_pass_shown_w = x1 - x0;
+            g_pass_shown_h = y1 - y0;
+        }
         g_last = src;
         g_last_transform = transform;
         g_last_x = (u32)((u64)src->sw * x0 / src->w);
@@ -693,6 +826,7 @@ static void vkr_present_buffer(u64 cpu_addr, u32 w, u32 h, u32 pitch, u32 layout
         g_last_h = (u32)((u64)src->sh * y1 / src->h) - g_last_y;
     }
     show(src, x1 - x0, y1 - y0, transform, 1);
+    vk_pass_census_present(src);
     __atomic_store_n(&g_shown_ns, plat_ns(), __ATOMIC_RELAXED);
     vk_unlock();
 }
@@ -707,6 +841,11 @@ static void vkr_refresh(void) {
         now - last < 33000000ull)
         return;
     if (!vk_trylock()) return;
+    /* Ending the pass or recycling a slot can wait on queued work. A published present may need the window pump. */
+    if (g_vk_wsi_lock && vk_wsi_present_pending()) {
+        vk_unlock();
+        return;
+    }
     last = now;
     vk_render_end();
     show(g_last, g_last_w, g_last_h, g_last_transform, 0);
@@ -771,36 +910,44 @@ static const u8* surf_read(Surf* s, u32 x, u32 y, u32 w, u32 h, u32 transform, u
     vmaDestroyImage(g_vk.vma, tmp, tmem);
     return p;
 }
-/* a part of a surface, blitted to RGBA8 and read back: its hash, and a .ppm at path if given */
-static u64 surf_save(Surf* s, u32 x, u32 y, u32 w, u32 h, u32 transform, const char* path) {
-    u64 hash = 1469598103934665603ull;
-    const u8* px = surf_read(s, x, y, w, h, transform, w, h);
-    if (!px) return hash;
-    /* the pixels as the device wrote them, little-endian words: the hash is the same on every host */
-    for (u64 i = 0; i < (u64)w * h; i++) hash = snx_fnv_step(hash, snx_ld_le32(px + i * 4));
+/* a screenshot's pixels, read back: their hash, and a .ppm at path if given (shot.h) */
+static u64 shot_finish(const u8* px, u32 w, u32 h, const char* path) {
+    const u64 hash = shot_hash(px, w, h);
     if (path) {
         char fn[1100];
         snprintf(fn, sizeof fn, "%s.ppm", path);
         FILE* f = fopen(fn, "wb");
-        int ok = f != NULL;
-        if (f) {
-            fprintf(f, "P6\n%u %u\n255\n", w, h);
-            for (u64 i = 0; i < (u64)w * h && ok; i++) {
-                u8 rgb[3] = {px[i * 4], px[i * 4 + 1], px[i * 4 + 2]};
-                ok = fwrite(rgb, 1, 3, f) == 3;
-            }
-            ok = fclose(f) == 0 && ok;
-        }
+        int ok = f != NULL && shot_write_ppm(f, px, w, h);
+        if (f) ok = fclose(f) == 0 && ok;
         if (!ok) WARN_LIMIT(1, "vulkan: the screenshot %s couldn't be written\n", fn);
     }
     return hash;
 }
-/* the last presented frame as PPM (path.ppm), and a hash of its pixels */
+/* the last presented frame as PPM (path.ppm), and a hash of its pixels. Only the readback holds vk_lock: the pixels
+   are copied out of the reused readback memory, and the hash and the file are made after the lock is let go, so the
+   GPU thread is not held for them (STEP-120: about 165 ms every screenshot) */
 static u64 vkr_screenshot(const char* path) {
+    u64 hash = SHOT_HASH_BASIS;
+    u8* copy = NULL;
+    u32 w = 0, h = 0;
+    size_t bytes = 0;
     vk_lock();
-    u64 hash = g_last ? surf_save(g_last, g_last_x, g_last_y, g_last_w, g_last_h, g_last_transform, path)
-                      : 1469598103934665603ull;
+    if (g_last) {
+        w = g_last_w;
+        h = g_last_h;
+        const u8* px = surf_read(g_last, g_last_x, g_last_y, w, h, g_last_transform, w, h);
+        if (px && shot_bytes(w, h, &bytes) && (copy = malloc(bytes)) != NULL)
+            memcpy(copy, px, bytes);
+        else if (px) { /* no memory for the copy: made under the lock, as before */
+            WARN_LIMIT(1, "vulkan: no memory to copy a screenshot out: it is made under the renderer's lock\n");
+            hash = shot_finish(px, w, h, path);
+        }
+    }
     vk_unlock();
+    if (copy) {
+        hash = shot_finish(copy, w, h, path);
+        free(copy);
+    }
     return hash;
 }
 
@@ -866,6 +1013,7 @@ static void vkr_reset(void) {
     vk_surf_forget_all();
     vk_buf_forget_all();
     vk_query_forget_all();
+    vk_ao_free(); /* the AO's images are of the scene the state replaces */
     if (g_cpu_img) {
         vk_defer_image(g_cpu_img->img, g_cpu_img->mem, VK_NULL_HANDLE, g_cpu_img->att);
         free(g_cpu_img);

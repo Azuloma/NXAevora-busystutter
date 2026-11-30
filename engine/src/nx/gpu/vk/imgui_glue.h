@@ -23,6 +23,7 @@ typedef struct {
     VkFormat format;      /* of the images drawn on */
     const char* latin_font;    /* a TTF file, NULL for ImGui's own font */
     const char* japanese_font; /* merged into the first, NULL for none */
+    const char* icon_font;     /* merged into the first, NULL for none */
     float font_px;
 } ImguiGlueInit;
 
@@ -30,7 +31,7 @@ int imgui_glue_init(const ImguiGlueInit* in); /* 1 when ready */
 void imgui_glue_shutdown(void);               /* the device is idle */
 int imgui_glue_ready(void);
 int imgui_glue_vk_failed(void); /* the backend got a Vulkan error since init: the caller shuts it down */
-/* one frame for a picture w x h, dt seconds after the last one. open_test is the test window's first state. Returns 1
+/* one frame for a picture w x h, dt seconds after the last one. Returns 1
    when there is something to draw */
 /* the game's keyboard box, as the window shows it (overlay.h's OverlayKeyboardView) and what the window answers. The
    sizes are those of the box's texts */
@@ -47,12 +48,12 @@ typedef struct {
 } ImguiKeyboard;
 typedef struct {
     float w, h, dt;
-    int open_test;
-    /* what the Debug window reports of the display and the game */
+    /* what the Debug page reports of the display and the game */
     int window_w, window_h;
     int game_w, game_h;     /* the game's picture, as the renderer makes it: the console's size times the render scale */
+    float display_scale;    /* the display's scale, 1.0 for none: the engine menu's UI scale (overlay_display_percent) */
     int vsync;
-    int anti_aliasing; /* the setting: 0 off, 1 FXAA, 2 SMAA */
+    int anti_aliasing; /* the setting: 0 off, 1 FXAA, 2 SMAA, 3 TAA */
     int scaling_filter; /* the setting: 0 bilinear, 1 bicubic */
     const char* fps_limit;  /* the setting's text: game, 0 or a number */
     const unsigned char* gpu_uuid; /* the rendering device: 16 bytes */
@@ -60,9 +61,21 @@ typedef struct {
 } ImguiFrame;
 int imgui_glue_frame(ImguiFrame* f); /* the keyboard's answer goes in f->kb */
 void imgui_glue_unwanted(void); /* the windows are off: they want no input */
-/* the frame's draw data into cb, inside a rendering scope on the picture. A new texture is uploaded first, on the
+/* The frame's draw data into cb, inside a rendering scope on the picture, in two parts: the overlay windows first,
+   then every other window. Only the first recorded part updates the textures. A new texture is uploaded first, on the
    queue, which the caller keeps idle for it (vk_rec_sync) */
-void imgui_glue_record(VkCommandBuffer cb);
+int imgui_glue_overlay_count(void); /* the overlay lists of this frame */
+void imgui_glue_record_overlays(VkCommandBuffer cb);
+void imgui_glue_record_rest(VkCommandBuffer cb);
+
+/* The save states' thumbnails (imgui.c owns the atlas image). The image's descriptor set is made here, where the
+   backend's C++ header is: VK_NULL_HANDLE when it cannot be made, and removed before the backend goes. */
+VkDescriptorSet imgui_glue_thumb_register(VkImageView view);
+void imgui_glue_thumb_unregister(VkDescriptorSet set);
+/* The page's calls: the atlas made at its first call, its texture for ImGui's Image (0 for none), and the cells that
+   changed. imgui.c records the copies of the dirty cells into the frame before the draw data. */
+unsigned long long imgui_state_thumbs_texture(void);
+void imgui_state_thumbs_dirty(int cell, const unsigned char* rgba);
 
 #ifdef __cplusplus
 }

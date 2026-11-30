@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the ScarletNX contributors */
-/* The game's menu: Android's back button, a gamepad's Home, the on-screen Home or F2 opens it over the game, in the
+/* The game's menu: a gamepad's Home, the on-screen Home or F2 opens it over the game, in the
    menu's look (src/gui, the YoRHa theme), drawn by the renderer as quads (ui.h). The same on every platform: the
-   on-screen controls' options (vpad.h), the touch screen's, and Exit */
+   on-screen controls' options (vpad.h) and the touch screen's */
 #ifndef SNX_OVERLAY_H
 #define SNX_OVERLAY_H
 #include "nx/runtime/platform/ui.h"
@@ -10,19 +10,18 @@
 #define OVERLAY_COLS     40 /* the panel, in cells of the 8x16 font: the narrowest */
 #define OVERLAY_COLS_MAX 72 /* and the widest, as far as three quarters of the picture let it */
 #define OVERLAY_ROWS     16 /* the tallest page's: the others are as tall as their items */
-/* what a menu action leaves to its caller: the save state ones for the slot overlay_slot names; the keyboard's box
-   answered (overlay_keyboard_take), or a tap on its line, which asks for the system's keyboard again */
-enum {
-    OVERLAY_NONE,
-    OVERLAY_CLOSE,
-    OVERLAY_EXIT,
-    OVERLAY_EDIT,
-    OVERLAY_SAVE,
-    OVERLAY_LOAD,
-    OVERLAY_DELETE,
-    OVERLAY_KEYBOARD,
-    OVERLAY_TYPE
-};
+/* what a menu action leaves to its caller: the keyboard's box answered (overlay_keyboard_take), or a tap on its line,
+   which asks for the system's keyboard again */
+enum { OVERLAY_NONE, OVERLAY_CLOSE, OVERLAY_EDIT, OVERLAY_KEYBOARD, OVERLAY_TYPE };
+
+/* The engine menu's actions that the frontend's thread must do: its frame draws on the renderer's thread, where the
+   game's pause and g_quit do not belong. Each press waits here, and video_poll (the frontend's thread) does it with
+   the menu's other actions. Two presses of Pause are two toggles */
+enum { OVERLAY_ACTION_PAUSE, OVERLAY_ACTION_EXIT };
+void overlay_action_request(int action);
+/* the menu of the run closed on the frontend's thread, the engine menu's windows or the legacy overlay's: a load from
+   the Game page goes back to the game it restores */
+void overlay_menu_close(void);
 
 /* whether it is open, for the renderer's thread too */
 int overlay_shown(void);
@@ -68,20 +67,6 @@ void overlay_draw(SnxUiList* l, int sw, int sh, u64 now_ns);
 #define SNX_OVERLAY_TOAST_MS 3000
 void overlay_toast(const char* text, u64 now_ns);
 int overlay_toasting(u64 now_ns); /* one shows */
-/* The save states' pages: a row per slot, the focused one's thumbnail beside them, and Save, Load and Delete for one
-   (Load and Delete asked first). Slot 0 is the one a load saves over first, which only loads or goes */
-#define OVERLAY_SLOTS_MAX 33
-typedef struct {
-    char when[32]; /* when it was saved, and the play time then; "" for an empty slot */
-    char why[96];  /* why it can't be loaded, "" when it can */
-    u8* thumb;     /* SNX_UI_IMAGE_W x SNX_UI_IMAGE_H RGBA, NULL for none: allocated, the overlay's to free */
-} OverlaySlot;
-/* the slots listed, n of them from slot 0, taken over, under ui_lock: the frontend's as each page opens and after a
-   save or a delete */
-void overlay_slots_set(const OverlaySlot* slots, int n);
-int overlay_slot(void);        /* the slot the last OVERLAY_SAVE, _LOAD or _DELETE is for */
-int overlay_states_shown(void); /* one of the save states' pages shows: the game waits meanwhile */
-int overlay_states_stale(void); /* the slots page opened since the last overlay_slots_set: its list is read again */
 /* the columns the menu's pages and the stopped panel take at scale on a picture sw wide: as many as three quarters of it
    holds, within OVERLAY_COLS and OVERLAY_COLS_MAX */
 int overlay_cols(int sw, int scale);
@@ -160,8 +145,7 @@ void overlay_keyboard_external_set(int (*running)(void));
 /* 1 while the Dear ImGui windows run (the setting imgui is on and they have drawn lately) */
 int overlay_windows_run(void);
 /* 1 when this file's menu may be opened (F2, Back, Home, the on-screen controls' menu button): not while the windows
-   run, which replace it, unless the setting legacy_menu is on. Its pages for the gamepads' map and the save states
-   have no window yet */
+   run, which replace it, unless the setting legacy_menu is on. Its page for the gamepads' map has no window yet */
 int overlay_menu_opens(void);
 /* What the window answers, for the request that it showed (ticket): the line (NULL: unchanged), cut as typing it would
    be, then the key (OVERLAY_KEY_ENTER or OVERLAY_KEY_CANCEL, or -1 for none). 0, and nothing done, when that request

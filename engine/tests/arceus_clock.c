@@ -2,8 +2,22 @@
    Copyright 2026 the NXAevora contributors */
 /* Exercise the real wrappers with an asset-free guest sequence and host stubs. */
 #include "nx/runtime/arceus_clock.c"
+/* Discord presence's host half is not part of this test: its state and a start that starts only when a test says */
+SnxDrpState g_drp_state;
+int g_drp_packs;
+SnxDrpFiles g_drp_files;
+uint32_t g_drp_battle;
+static int discord_starts;
+static unsigned discord_start_calls;
+int snx_discord_start(const char* app) {
+    (void)app;
+    discord_start_calls++;
+    return discord_starts;
+}
 #include "arceus_steps_30.h"
 #include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 static u8 memory[4096];
 u8* g_mem = memory;
@@ -14,22 +28,66 @@ GuestFn* g_disp;
 u64 g_code_lo, g_code_hi;
 int g_opt_fps;
 void pm_lock(PMutex* m) { (void)m; }
-void pm_unlock(PMutex* m) { (void)m; }
+/* a test's step run once at the next unlock, as another thread that takes the lock then would */
+static void (*unlock_hook)(void);
+void pm_unlock(PMutex* m) {
+    (void)m;
+    void (*hook)(void) = unlock_hook;
+    unlock_hook = NULL;
+    if (hook) hook();
+}
 static unsigned waza_dependency_warnings;
-static unsigned low_fps_skip_logs;
+static unsigned low_fps_skip_logs, log_lines, drp_layer_notes, drp_bare_lines, drp_bare_warnings;
 static unsigned circle_refusals;
+static char drp_bare_line[512]; /* the last bare start line, formatted */
+static unsigned throw_guard_logged, throw_guard_warnings;
+static char throw_guard_last[512];
+static unsigned log_calls;
+/* Only the event probes', the event tick's and the demo probe's lines are kept. */
+static char logged[8][512];
+static unsigned logged_count;
 void logf_(int level, const char* fmt, ...) {
+    log_lines++;
+    if (level == 0 && strstr(fmt, "arceus-waza-circle: refused unsupported main build")) circle_refusals++;
+    if (strstr(fmt, "arceus-discord: presence off: without the timing layer")) drp_layer_notes++;
+    if (strstr(fmt, "arceus-discord: EXPERIMENT: without the timing layer")) {
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(drp_bare_line, sizeof drp_bare_line, fmt, args);
+        va_end(args);
+        drp_bare_lines++;
+    }
+    if (strstr(fmt, "arceus-discord: without the battle sequence count") ||
+        strstr(fmt, "arceus-discord: without the camera input count"))
+        drp_bare_warnings++;
+    if (strstr(fmt, "arceus-throw-guard:")) {
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(throw_guard_last, sizeof throw_guard_last, fmt, args);
+        va_end(args);
+        if (level == 0) throw_guard_warnings++;
+        else throw_guard_logged++;
+    }
+    log_calls++;
+    if ((!strncmp(fmt, "arceus-event-probe: ", 20) || !strncmp(fmt, "arceus-event-tick: calls", 24) ||
+         !strncmp(fmt, "arceus-demo-probe: s", 20) || !strncmp(fmt, "arceus-demo-probe: p", 20) ||
+         !strncmp(fmt, "arceus-demo-tick: s", 19) || !strncmp(fmt, "arceus-text-probe: ", 19)) &&
+        logged_count < 8) {
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(logged[logged_count++], sizeof logged[0], fmt, args);
+        va_end(args);
+    }
     if (level == 0 && strstr(fmt, "arceus-waza-shot: enabled without WAZA_OBJECT_FIX"))
         waza_dependency_warnings++;
     if (level == 1 && strstr(fmt, "arceus-clock: timing layer skipped at fps_limit="))
         low_fps_skip_logs++;
-    if (level == 0 && strstr(fmt, "arceus-waza-circle: refused unsupported main build")) circle_refusals++;
 }
 static u64 host_ns = 1000000000;
 u64 plat_ns(void) { return host_ns; }
 void mem_query(u64 address, MemBlock* out) {
     (void)address;
-    *out = (MemBlock){.addr = 1, .size = sizeof memory - 1, .perm = PERM_RW};
+    *out = (MemBlock){.addr = 1, .size = g_as_size - 1, .perm = PERM_RW};
 }
 u64 mem_find_free(u64 lo, u64 hi, u64 size, u64 align) {
     (void)lo; (void)hi; (void)size; (void)align;
@@ -39,8 +97,29 @@ int mem_map(u64 address, u64 size, u32 state, u32 perm) {
     (void)address; (void)size; (void)state; (void)perm;
     assert(0); return -1;
 }
-void jit_code_changed(u64 pc, u64 size) { (void)pc; (void)size; assert(0); }
-GuestFn jit_wait(u64 pc) { (void)pc; assert(0); return NULL; }
+/* The JIT is asked only by the throw guard's, the fixed resolution's and the bare presence path's install tests (jit_allowed: jit_wait
+   answers jit_answer for the last change) and by the text probe's (jit_stub_on: each jit_wait answers the next of
+   jit_bodies). Every change is noted both ways, and each test sets the counts it reads */
+static int jit_allowed, jit_stub_on;
+static void jit_compiled(CPU* c, u64 entry) { (void)c, (void)entry; } /* a body for jit_answer */
+static GuestFn jit_answer, jit_bodies[2];
+static unsigned jit_waits, jit_changes;
+static u64 jit_changed_at, jit_changed_size, jit_changed[4];
+void jit_code_changed(u64 pc, u64 size) {
+    assert(jit_allowed || (jit_stub_on && jit_changes < 4));
+    if (jit_changes < 4) jit_changed[jit_changes] = pc;
+    jit_changes++;
+    jit_changed_at = pc;
+    jit_changed_size = size;
+}
+GuestFn jit_wait(u64 pc) {
+    if (jit_allowed) {
+        assert(jit_changes && pc == jit_changed_at);
+        return jit_answer;
+    }
+    assert(jit_stub_on && jit_waits < 2);
+    return jit_bodies[jit_waits++];
+}
 
 static unsigned calls, boundaries, calls_this_render, entered_whole;
 /* A command's end check as the game makes it: only in an update entered with the frame on
@@ -255,6 +334,541 @@ static void unset_flag(const char* name) {
     assert(!unsetenv(name));
 #endif
 }
+/* The governor patch at CC35A4 (the user, 2026-11-20: fixed resolution by default): unset or 1 turns its range
+   check's SUB into MOV W9,#3, the governor's early return, 0 or any other value leaves it. */
+static void test_fixed_resolution(void) {
+    static u64 lo[1];
+    static const u32 len[1] = {0x2c8};
+    static u8 stale[1];
+    static GuestFn entry[1];
+    const u64 pc = 256;
+    SnxModInfo info = {.name = "main", .base = pc - 0xcc35a4};
+    memcpy(info.build_id, arceus_main_id, sizeof info.build_id < sizeof arceus_main_id ? sizeof info.build_id
+                                                                                        : sizeof arceus_main_id);
+    const SnxModule module = {.nmods = 1, .mods = &info, .nfns = 1, .fn_lo = lo, .fn_len = len, .stale = stale,
+                              .entry_fn = entry};
+    const SnxModule* const saved_mod = g_mod;
+    const u64 saved_base = main_base, saved_lo = g_code_lo, saved_hi = g_code_hi;
+    const int saved_timing = timing_enabled, saved_clocks = clocks_installed, saved_active = fixed_resolution_active;
+    const char* const values[] = {NULL, "1", "0", "2"};
+    g_mod = &module, main_base = 0, lo[0] = pc, g_code_lo = 0, g_code_hi = sizeof memory; /* main_base unused */
+    jit_answer = jit_compiled;
+    for (unsigned i = 0; i < sizeof values / sizeof values[0]; i++) {
+        memset(memory + pc, 0, 0x2c8);
+        gw32(pc, 0xd10103ff), gw32(pc + 0x20, 0x51000509), gw32(pc + 0x24, 0x7100093f);
+        gw32(pc + 0x28, 0x54000308), gw32(pc + 0x94, 0xd65f03c0);
+        if (values[i]) flag("SNX_ARCEUS_FIXED_RESOLUTION", values[i]);
+        else unset_flag("SNX_ARCEUS_FIXED_RESOLUTION");
+        const int on = i < 2;
+        jit_allowed = 1, jit_changes = 0, fixed_resolution_active = 0;
+        fixed_resolution_init();
+        jit_allowed = 0;
+        assert(gr32(pc + 0x20) == (on ? 0x52800069u : 0x51000509u) && jit_changes == (unsigned)on);
+        assert(gr32(pc) == 0xd10103ff && gr32(pc + 0x24) == 0x7100093f && gr32(pc + 0x94) == 0xd65f03c0);
+        /* the scene scale's guard reads this: set exactly when the patch went in */
+        assert(fixed_resolution_active == on);
+    }
+    /* At the game's own 30 FPS the timing layer is off and main_base stays 0, and with SNX_ARCEUS_TIMING_FIXES=0
+       post_jit returns before every timing fix: it still patches the governor first, and =0 still keeps it */
+    for (int master_off = 0; master_off < 2; master_off++)
+        for (int keep = 0; keep < 2; keep++) {
+            memset(memory + pc, 0, 0x2c8);
+            gw32(pc, 0xd10103ff), gw32(pc + 0x20, 0x51000509), gw32(pc + 0x24, 0x7100093f);
+            gw32(pc + 0x28, 0x54000308), gw32(pc + 0x94, 0xd65f03c0);
+            if (keep) flag("SNX_ARCEUS_FIXED_RESOLUTION", "0");
+            else unset_flag("SNX_ARCEUS_FIXED_RESOLUTION");
+            if (master_off) flag("SNX_ARCEUS_TIMING_FIXES", "0");
+            else unset_flag("SNX_ARCEUS_TIMING_FIXES");
+            timing_enabled = clocks_installed = 0, main_base = 0;
+            jit_allowed = 1, jit_changes = 0, fixed_resolution_active = 0;
+            arceus_clock_post_jit();
+            jit_allowed = 0;
+            assert(gr32(pc + 0x20) == (keep ? 0x51000509u : 0x52800069u) && jit_changes == (unsigned)!keep);
+            assert(fixed_resolution_active == !keep);
+        }
+    unset_flag("SNX_ARCEUS_TIMING_FIXES");
+    jit_answer = NULL;
+    /* Another main build is left alone */
+    gw32(pc + 0x20, 0x51000509);
+    unset_flag("SNX_ARCEUS_FIXED_RESOLUTION");
+    info.build_id[0] ^= 1;
+    fixed_resolution_init();
+    assert(gr32(pc + 0x20) == 0x51000509u);
+    info.build_id[0] ^= 1;
+    /* A changed function is refused with the switch on */
+    gw32(pc + 0x20, 0x51000509), gw32(pc + 0x24, 0);
+    fixed_resolution_init();
+    assert(gr32(pc + 0x20) == 0x51000509u);
+    memset(memory + pc, 0, 0x2c8);
+    g_mod = saved_mod, main_base = saved_base, g_code_lo = saved_lo, g_code_hi = saved_hi;
+    timing_enabled = saved_timing, clocks_installed = saved_clocks, fixed_resolution_active = saved_active;
+}
+
+/* Discord presence is on by default, needs an application id, and says why it is off only when asked for */
+static void test_discord_default(void) {
+    static GuestFn table[1];
+    const u64 saved_base = main_base;
+    GuestFn* const saved_disp = g_disp;
+    const struct {
+        const char *presence, *app;
+        int on;
+    } cases[] = {{NULL, NULL, 0}, {NULL, "", 0}, {NULL, "1234567890", 1}, {"1", NULL, 1}, {"0", "1234567890", 0},
+                 {"2", "1234567890", 0}};
+    main_base = 0, g_disp = NULL;
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        if (cases[i].presence) flag("SNX_ARCEUS_DISCORD", cases[i].presence);
+        else unset_flag("SNX_ARCEUS_DISCORD");
+        if (cases[i].app) flag("SNX_ARCEUS_DISCORD_APP", cases[i].app);
+        else unset_flag("SNX_ARCEUS_DISCORD_APP");
+        discord_presence_init(main_base);
+        assert(drp_presence == cases[i].on);
+    }
+    /* past the module check, a start that fails (the test's never starts) turns it off and says so */
+    main_base = 4096, g_disp = table;
+    flag("SNX_ARCEUS_DISCORD", "1");
+    unset_flag("SNX_ARCEUS_DISCORD_APP");
+    const unsigned lines = log_lines;
+    discord_presence_init(main_base);
+    assert(!drp_presence && log_lines == lines + 1);
+    unset_flag("SNX_ARCEUS_DISCORD"); /* unset with no id: off, nothing said */
+    discord_presence_init(main_base);
+    assert(!drp_presence && log_lines == lines + 1);
+    /* a start that starts: the readers and the tick at the layer's base, which is drp_base too */
+    const u64 saved_drp = drp_base;
+    flag("SNX_ARCEUS_DISCORD", "1");
+    discord_starts = 1, drp_base = 0;
+    discord_presence_init(main_base);
+    assert(drp_presence && drp_base == main_base && drp_ticking);
+    unset_flag("SNX_ARCEUS_DISCORD");
+    discord_starts = 0, drp_presence = 0, drp_ticking = 0, drp_base = saved_drp;
+    main_base = saved_base, g_disp = saved_disp;
+}
+static void test_probe_master_switch(void) {
+    static const char* const probes[] = {
+        "SNX_ARCEUS_EVENT_PROBE", "SNX_ARCEUS_DEMO_PROBE", "SNX_ARCEUS_TEXT_PROBE"
+    };
+    static const char* const disabled[] = {
+        "0", "invalid",
+#ifndef _WIN32
+        "", /* Windows _putenv_s removes empty values, restoring the default-on state. */
+#endif
+    };
+    static const int runtime_limits[] = {SNX_FPS_GAME, 30, 60, 120, 0};
+    const int saved_fps = g_opt_fps;
+    const SnxModule* saved_mod = g_mod;
+    const u64 saved_base = main_base;
+    const int saved_timing = timing_enabled, saved_clocks = clocks_installed;
+    u8 before[sizeof memory];
+    memcpy(before, memory, sizeof before);
+    main_base = 0;
+    g_mod = NULL;
+    for (unsigned i = 0; i < sizeof probes / sizeof probes[0]; i++) flag(probes[i], "1");
+    for (unsigned r = 0; r < sizeof runtime_limits / sizeof runtime_limits[0]; r++) {
+        g_opt_fps = runtime_limits[r];
+        for (unsigned d = 0; d < sizeof disabled / sizeof disabled[0]; d++) {
+            flag("SNX_ARCEUS_TIMING_FIXES", disabled[d]);
+            for (int installed = 0; installed <= 1; installed++) {
+                timing_enabled = clocks_installed = installed;
+                log_calls = 0;
+                arceus_clock_post_jit();
+                assert(!log_calls && g_opt_fps == runtime_limits[r] && !main_base);
+                assert(timing_enabled == installed && clocks_installed == installed);
+                assert(!event_probe && !demo_probe && !text_probe);
+                assert(!event_probe_original[0] && !event_probe_original[1] && !demo_probe_original);
+                assert(!text_probe_original[0] && !text_probe_original[1] && !text_probe_setup_original);
+                assert(!memcmp(before, memory, sizeof before));
+            }
+        }
+        /* Each enabled initializer refuses this missing module and logs once. Both master-on forms
+           must still reach all three probes when timing hooks are absent, including at game pace. */
+        timing_enabled = clocks_installed = 0;
+        for (unsigned explicit_on = 0; explicit_on < 2; explicit_on++) {
+            if (explicit_on) flag("SNX_ARCEUS_TIMING_FIXES", "1");
+            else unset_flag("SNX_ARCEUS_TIMING_FIXES");
+            for (unsigned p = 0; p < sizeof probes / sizeof probes[0]; p++) {
+                for (unsigned i = 0; i < sizeof probes / sizeof probes[0]; i++)
+                    flag(probes[i], i == p ? "1" : "0");
+                log_calls = 0;
+                arceus_clock_post_jit();
+                assert(log_calls == 1 && !main_base && g_opt_fps == runtime_limits[r]);
+            }
+        }
+        for (unsigned i = 0; i < sizeof probes / sizeof probes[0]; i++) flag(probes[i], "1");
+    }
+    for (unsigned i = 0; i < sizeof probes / sizeof probes[0]; i++) unset_flag(probes[i]);
+    unset_flag("SNX_ARCEUS_TIMING_FIXES");
+    g_opt_fps = saved_fps;
+    g_mod = saved_mod;
+    main_base = saved_base;
+    timing_enabled = saved_timing;
+    clocks_installed = saved_clocks;
+    logged_count = log_calls = 0;
+}
+static void test_tick_switch_defaults(void) {
+    unset_flag("SNX_ARCEUS_EVENT_TICK");
+    assert(event_tick_enabled() == 1);
+    flag("SNX_ARCEUS_EVENT_TICK", "0");
+    assert(event_tick_enabled() == 0);
+    flag("SNX_ARCEUS_EVENT_TICK", "1");
+    assert(event_tick_enabled() == 1);
+    unset_flag("SNX_ARCEUS_DEMO_TICK");
+    assert(demo_tick_enabled() == 1);
+    flag("SNX_ARCEUS_DEMO_TICK", "0");
+    assert(demo_tick_enabled() == 0);
+    flag("SNX_ARCEUS_DEMO_TICK", "1");
+    assert(demo_tick_enabled() == 1);
+    unset_flag("SNX_ARCEUS_TEXT_TICK");
+    assert(text_tick_enabled() == 1);
+    flag("SNX_ARCEUS_TEXT_TICK", "0");
+    assert(text_tick_enabled() == 0);
+    flag("SNX_ARCEUS_TEXT_TICK", "1");
+    assert(text_tick_enabled() == 1);
+    unset_flag("SNX_ARCEUS_EVENT_TICK");
+    unset_flag("SNX_ARCEUS_DEMO_TICK");
+    unset_flag("SNX_ARCEUS_TEXT_TICK");
+}
+
+/* Without the timing layer and with SNX_ARCEUS_DISCORD_BARE=0 presence is off, and says so only when it was wanted in
+   Arceus 1.1.1 (research 20:46, option c, the note rewritten for =0). With the layer on, no such line */
+static void test_discord_layer_off(void) {
+    SnxModInfo main_mod = {.name = "main", .base = 4096};
+    memcpy(main_mod.build_id, arceus_main_id, sizeof main_mod.build_id);
+    SnxModule module = {.nmods = 1, .mods = &main_mod};
+    const SnxModule* const saved_mod = g_mod;
+    const u64 saved_base = main_base;
+    g_mod = &module, main_base = 0;
+    flag("SNX_ARCEUS_DISCORD_BARE", "0");
+    const struct {
+        const char *presence, *app;
+        unsigned notes;
+    } cases[] = {{"1", NULL, 1}, {NULL, "1234567890", 1}, {"1", "1234567890", 1}, {"0", "1234567890", 0},
+                 {NULL, NULL, 0}, {NULL, "", 0}};
+    for (int on = 0; on < 2; on++)
+        for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            if (cases[i].presence) flag("SNX_ARCEUS_DISCORD", cases[i].presence);
+            else unset_flag("SNX_ARCEUS_DISCORD");
+            if (cases[i].app) flag("SNX_ARCEUS_DISCORD_APP", cases[i].app);
+            else unset_flag("SNX_ARCEUS_DISCORD_APP");
+            timing_enabled = clocks_installed = on;
+            drp_layer_notes = 0;
+            drp_ticking = 0;
+            arceus_clock_post_jit();
+            assert(drp_layer_notes == (on ? 0 : cases[i].notes));
+            assert(!__atomic_load_n(&drp_ticking, __ATOMIC_RELAXED)); /* nothing installed either way */
+        }
+    flag("SNX_ARCEUS_DISCORD", "1"); /* the layer only half up (its clock entries refused): off too, the line */
+    for (int half = 0; half < 2; half++) {
+        timing_enabled = half, clocks_installed = !half;
+        drp_layer_notes = 0;
+        arceus_clock_post_jit();
+        assert(drp_layer_notes == 1);
+    }
+    timing_enabled = clocks_installed = 0;
+    flag("SNX_ARCEUS_DISCORD", "1"); /* another main build: no Arceus line */
+    main_mod.build_id[0] ^= 1;
+    drp_layer_notes = 0;
+    arceus_clock_post_jit();
+    assert(drp_layer_notes == 0);
+    unset_flag("SNX_ARCEUS_DISCORD");
+    unset_flag("SNX_ARCEUS_DISCORD_APP");
+    unset_flag("SNX_ARCEUS_DISCORD_BARE");
+    g_mod = saved_mod, main_base = saved_base;
+}
+/* DISCORD-30 (research 23:29, the reviewer's D1 to D6): without the timing layer presence runs with
+   SNX_ARCEUS_DISCORD_BARE unset or 1. The clock read entry first, then the start, the counters and the tick. */
+static unsigned bare_clock_calls;
+static void bare_clock_original(CPU* c, u64 entry) { (void)c, (void)entry, bare_clock_calls++; }
+static void bare_returns(CPU* c, u64 entry) { (void)entry, c->pc = c->x[30]; }
+static void bare_diverts(CPU* c, u64 entry) { (void)entry, c->pc = c->x[30] + 4; }
+static void test_discord_bare(void) {
+    static GuestFn table[sizeof memory / 4];
+    static u64 lo[1];
+    static u32 len[1];
+    static u8 stale[1];
+    static GuestFn entry[1];
+    const u64 clock = 0x100, base = clock - 0x278303c;
+    SnxModInfo main_mod = {.name = "main", .base = base};
+    memcpy(main_mod.build_id, arceus_main_id, sizeof main_mod.build_id);
+    SnxModule module = {.nmods = 1, .mods = &main_mod, .nfns = 1, .fn_lo = lo, .fn_len = len, .stale = stale,
+                        .entry_fn = entry};
+    const SnxModule* const saved_mod = g_mod;
+    GuestFn* const saved_disp = g_disp;
+    const u64 saved_base = main_base, saved_lo = g_code_lo, saved_hi = g_code_hi, saved_drp = drp_base;
+    const u64 saved_camera = camera_input_calls, saved_sequence = battle_sequence_calls;
+    g_mod = &module, g_disp = table, main_base = 0, g_code_lo = 0, g_code_hi = sizeof memory;
+    timing_enabled = clocks_installed = 0;
+    flag("SNX_ARCEUS_DISCORD", "1");
+    flag("SNX_ARCEUS_DISCORD_APP", "1234567890");
+    /* on by default: unset or "1" turns it on. 0 or "on" give the note and touch nothing */
+    const char* const values[] = {NULL, "0", "on", "1"};
+    for (unsigned i = 0; i < sizeof values / sizeof values[0]; i++) {
+        const int on = i == 0 || i == 3;
+        memset(memory, 0, sizeof memory), memset(table, 0, sizeof table);
+        gw32(clock, 0x8b21d008), table[clock / 4] = bare_clock_original;
+        if (values[i]) flag("SNX_ARCEUS_DISCORD_BARE", values[i]);
+        else unset_flag("SNX_ARCEUS_DISCORD_BARE");
+        discord_starts = 1, discord_start_calls = 0, drp_ticking = 0, drp_presence = 0, drp_base = 0;
+        drp_layer_notes = drp_bare_lines = drp_bare_warnings = 0, drp_bare_line[0] = 0;
+        arceus_clock_post_jit();
+        assert(drp_layer_notes == (unsigned)!on && drp_bare_lines == (unsigned)on);
+        /* neither site is in this memory: both counters refused, said in the line and by a warning each */
+        const char* refused = strstr(drp_bare_line, "main+193c04c, refused)");
+        assert(on ? refused && strstr(refused, "main+9dbeac, refused)") && drp_bare_warnings == 2 : !drp_bare_warnings);
+        assert(discord_start_calls == (unsigned)on && drp_ticking == on && drp_presence == on);
+        assert(table[clock / 4] == (on ? drp_bare_read : bare_clock_original));
+        assert(main_base == 0 && drp_base == (on ? base : 0));
+    }
+    /* the play line (the reviewer's D4): with SNX_ARCEUS_TIMING_FIXES=0 post_jit returns early, and the bare path or
+       the note still comes ahead of that return */
+    flag("SNX_ARCEUS_TIMING_FIXES", "0");
+    for (int bare = 0; bare < 2; bare++) {
+        memset(memory, 0, sizeof memory), memset(table, 0, sizeof table);
+        gw32(clock, 0x8b21d008), table[clock / 4] = bare_clock_original;
+        if (bare) unset_flag("SNX_ARCEUS_DISCORD_BARE"); /* the default */
+        else flag("SNX_ARCEUS_DISCORD_BARE", "0");
+        discord_start_calls = 0, drp_ticking = 0, drp_presence = 0, drp_layer_notes = drp_bare_lines = 0;
+        arceus_clock_post_jit();
+        assert(drp_bare_lines == (unsigned)bare && drp_layer_notes == (unsigned)!bare && drp_ticking == bare);
+        assert(table[clock / 4] == (bare ? drp_bare_read : bare_clock_original));
+    }
+    unset_flag("SNX_ARCEUS_TIMING_FIXES");
+    /* the tick on the clock read, then the game's own read */
+    bare_clock_calls = 0, drp_next_tick = 0;
+    CPU cpu = {0};
+    table[clock / 4](&cpu, clock);
+    assert(bare_clock_calls == 1 && drp_next_tick == host_ns + 1000000000ull);
+    /* a changed clock entry: nothing starts and nothing is installed */
+    gw32(clock, 0x8b21d009), table[clock / 4] = bare_clock_original;
+    discord_start_calls = 0, drp_ticking = 0, drp_presence = 0, drp_bare_lines = 0;
+    arceus_clock_post_jit();
+    assert(!discord_start_calls && !drp_ticking && !drp_presence && !drp_bare_lines);
+    assert(table[clock / 4] == bare_clock_original);
+    /* the right word but an empty dispatch entry: the same, never a call through it */
+    gw32(clock, 0x8b21d008), table[clock / 4] = NULL;
+    arceus_clock_post_jit();
+    assert(!discord_start_calls && !drp_ticking && !drp_presence && !drp_bare_lines && !table[clock / 4]);
+    table[clock / 4] = bare_clock_original;
+    /* no id (the start fails): off, the counters and the tick left alone */
+    gw32(clock, 0x8b21d008), discord_starts = 0, discord_start_calls = 0, jit_changes = 0;
+    arceus_clock_post_jit();
+    assert(discord_start_calls == 1 && !drp_ticking && !drp_presence && !drp_bare_lines && !jit_changes);
+    assert(table[clock / 4] == bare_clock_original);
+    /* another main build: no line of either kind */
+    main_mod.build_id[0] ^= 1, discord_starts = 1, discord_start_calls = 0, drp_layer_notes = 0;
+    arceus_clock_post_jit();
+    assert(!discord_start_calls && !drp_layer_notes && !drp_bare_lines);
+    main_mod.build_id[0] ^= 1;
+    /* D3: the two sites' words as the fixes have used them, read by both inits from one table */
+    assert(body_sites[BODY_CAMERA_INPUT].offset == 0x193c04c && body_sites[BODY_CAMERA_INPUT].size == 0x278);
+    assert(body_sites[BODY_CAMERA_INPUT].guards == 3 && body_sites[BODY_CAMERA_INPUT].guard[0] == 0xfc1b0fec);
+    assert(body_sites[BODY_CAMERA_INPUT].guard_at[1] == 0x130 && body_sites[BODY_CAMERA_INPUT].guard[1] == 0x1e222862);
+    assert(body_sites[BODY_CAMERA_INPUT].guard_at[2] == 0x274 && body_sites[BODY_CAMERA_INPUT].guard[2] == 0x17ffffee);
+    assert(body_sites[BODY_CAMERA_INPUT].at == 0x274 && body_sites[BODY_CAMERA_INPUT].word == 0xb4fffddf);
+    assert(body_sites[BODY_BATTLE_SEQUENCE].offset == 0x9dbeac && body_sites[BODY_BATTLE_SEQUENCE].size == 0x598);
+    assert(body_sites[BODY_BATTLE_SEQUENCE].guards == 4 && body_sites[BODY_BATTLE_SEQUENCE].guard[0] == 0x6db923e9);
+    assert(body_sites[BODY_BATTLE_SEQUENCE].guard_at[1] == 0x2c &&
+           body_sites[BODY_BATTLE_SEQUENCE].guard[1] == 0xaa0003f3);
+    assert(body_sites[BODY_BATTLE_SEQUENCE].guard_at[2] == 0x534 &&
+           body_sites[BODY_BATTLE_SEQUENCE].guard[2] == 0xbd40f262);
+    assert(body_sites[BODY_BATTLE_SEQUENCE].guard_at[3] == 0x538 &&
+           body_sites[BODY_BATTLE_SEQUENCE].guard[3] == 0x1e222821);
+    assert(body_sites[BODY_BATTLE_SEQUENCE].at == 0x2c && body_sites[BODY_BATTLE_SEQUENCE].word == 0x91000013);
+    /* each counter on its fix's own body, with its guards: installed, and refused when a guard word changed */
+    for (unsigned k = 0; k < BODY_SITES; k++) {
+        const ArceusBodySite* site = &body_sites[k];
+        const u64 pc = 0x100, at = pc - site->offset;
+        for (int changed = 0; changed < 2; changed++) {
+            memset(memory, 0, sizeof memory), memset(table, 0, sizeof table);
+            for (unsigned g = 0; g < site->guards; g++) gw32(pc + site->guard_at[g], site->guard[g]);
+            if (changed) gw32(pc + site->guard_at[site->guards - 1], 0);
+            lo[0] = pc, len[0] = site->size, drp_bare_body[k] = NULL;
+            jit_allowed = 1, jit_changes = 0, jit_answer = jit_compiled;
+            const int installed = drp_bare_counter(k, at);
+            jit_allowed = 0, jit_answer = NULL;
+            assert(installed == !changed && jit_changes == (unsigned)!changed);
+            assert(drp_bare_body[k] == (changed ? NULL : jit_compiled));
+            if (!changed) assert(gr32(pc + site->at) == site->word);
+            else assert(gr32(pc + site->at) != site->word);
+            assert(table[pc / 4] == (changed ? NULL : (k == BODY_CAMERA_INPUT ? drp_bare_camera : drp_bare_sequence)));
+        }
+        len[0] = site->size + 4; /* the function the module lists is another one */
+        for (unsigned g = 0; g < site->guards; g++) gw32(pc + site->guard_at[g], site->guard[g]);
+        assert(!drp_bare_counter(k, at) && gr32(pc + site->at) != site->word);
+        /* no JIT function lists (the reviewer's M13): refused, no word written and no body asked for */
+        len[0] = site->size, module.fn_lo = NULL, jit_changes = 0;
+        assert(!drp_bare_counter(k, at) && gr32(pc + site->at) != site->word && !jit_changes);
+        module.fn_lo = lo;
+    }
+    /* the camera counts as its fix does: a readable object and a call that returned. The sequence counts each call */
+    camera_input_calls = battle_sequence_calls = 0;
+    CPU call = {.x = {[0] = 0x200, [30] = 0x40}};
+    drp_bare_body[BODY_CAMERA_INPUT] = bare_returns;
+    drp_bare_camera(&call, 0);
+    assert(camera_input_calls == 1);
+    call.x[0] = sizeof memory, call.x[30] = 0x40;
+    drp_bare_camera(&call, 0);
+    assert(camera_input_calls == 1);
+    call.x[0] = 0x200, call.x[30] = 0x40, drp_bare_body[BODY_CAMERA_INPUT] = bare_diverts;
+    drp_bare_camera(&call, 0);
+    assert(camera_input_calls == 1);
+    drp_bare_body[BODY_BATTLE_SEQUENCE] = bare_diverts;
+    drp_bare_sequence(&call, 0);
+    drp_bare_sequence(&call, 0);
+    assert(battle_sequence_calls == 2);
+    /* with the layer up the bare path never runs, the switch set or not */
+    flag("SNX_ARCEUS_DISCORD_BARE", "1");
+    timing_enabled = clocks_installed = 1, drp_bare_lines = drp_layer_notes = 0;
+    arceus_clock_post_jit();
+    assert(!drp_bare_lines && !drp_layer_notes);
+    timing_enabled = clocks_installed = 0;
+    memset(memory, 0, sizeof memory);
+    drp_bare_body[BODY_CAMERA_INPUT] = drp_bare_body[BODY_BATTLE_SEQUENCE] = NULL, drp_bare_clock = NULL;
+    unset_flag("SNX_ARCEUS_DISCORD_BARE");
+    unset_flag("SNX_ARCEUS_DISCORD");
+    unset_flag("SNX_ARCEUS_DISCORD_APP");
+    discord_starts = 0, drp_ticking = 0, drp_presence = 0, drp_next_tick = 0;
+    camera_input_calls = saved_camera, battle_sequence_calls = saved_sequence;
+    g_mod = saved_mod, g_disp = saved_disp, main_base = saved_base, g_code_lo = saved_lo, g_code_hi = saved_hi;
+    drp_base = saved_drp;
+}
+/* The reviewer's N1 and N3 (23:46): the two fixes and the bare counters check a site by one helper. Its outcomes,
+   then each fix's init installing on the site and refusing it with a guard word changed */
+static void fill_site(const ArceusBodySite* site, u64 pc, int changed) {
+    memset(memory, 0, sizeof memory);
+    for (unsigned g = 0; g < site->guards; g++) gw32(pc + site->guard_at[g], site->guard[g] ^ (changed == (int)g + 1));
+}
+static void test_body_sites(void) {
+    static GuestFn table[sizeof memory / 4];
+    static u64 lo[1];
+    static u32 len[1];
+    static u8 stale[1];
+    static GuestFn entry[1];
+    SnxModule module = {.nfns = 1, .fn_lo = lo, .fn_len = len, .stale = stale, .entry_fn = entry};
+    const SnxModule* const saved_mod = g_mod;
+    GuestFn* const saved_disp = g_disp;
+    const u64 saved_base = main_base, saved_lo = g_code_lo, saved_hi = g_code_hi;
+    const int saved_clocks = clocks_installed, saved_even = battle_sequence_even;
+    const u64 pc = 0x100;
+    g_mod = &module, g_disp = table, g_code_lo = 0, g_code_hi = sizeof memory;
+    for (unsigned k = 0; k < BODY_SITES; k++) {
+        const ArceusBodySite* site = &body_sites[k];
+        const u64 base = pc - site->offset;
+        lo[0] = pc, len[0] = site->size;
+        fill_site(site, pc, 0);
+        assert(body_site_check(site, base) == 1);
+        for (unsigned g = 0; g < site->guards; g++) {
+            fill_site(site, pc, (int)g + 1);
+            assert(body_site_check(site, base) == 0);
+        }
+        fill_site(site, pc, 0);
+        len[0] = site->size + 4; /* another function at the address */
+        assert(body_site_check(site, base) == 0);
+        len[0] = site->size, lo[0] = pc + 4;
+        assert(body_site_check(site, base) == 0);
+        lo[0] = pc, g_code_hi = pc + site->size - 4; /* past the code */
+        assert(body_site_check(site, base) == 0);
+        g_code_hi = sizeof memory, module.nfns = 0;
+        assert(body_site_check(site, base) == 0);
+        module.nfns = 1;
+        for (unsigned m = 0; m < 4; m++) { /* no JIT function lists */
+            SnxModule bare = module;
+            if (m == 0) bare.fn_lo = NULL;
+            if (m == 1) bare.fn_len = NULL;
+            if (m == 2) bare.stale = NULL;
+            if (m == 3) bare.entry_fn = NULL;
+            g_mod = &bare;
+            assert(body_site_check(site, base) == -1);
+            g_mod = &module;
+        }
+        assert(body_site_check(site, base) == 1);
+    }
+    /* the fixes' inits on the helper */
+    clocks_installed = 1;
+    for (unsigned k = 0; k < BODY_SITES; k++)
+        for (int changed = 0; changed < 2; changed++) {
+            const ArceusBodySite* site = &body_sites[k];
+            fill_site(site, pc, changed ? (int)site->guards : 0);
+            memset(table, 0, sizeof table);
+            lo[0] = pc, len[0] = site->size, main_base = pc - site->offset;
+            camera_input_original = battle_sequence_original = NULL;
+            jit_allowed = 1, jit_changes = 0, jit_answer = jit_compiled;
+            if (k == BODY_CAMERA_INPUT) camera_input_init();
+            else battle_sequence_fix_init();
+            jit_allowed = 0, jit_answer = NULL;
+            const GuestFn wrapper = k == BODY_CAMERA_INPUT ? camera_input_update : battle_sequence_update;
+            assert(table[pc / 4] == (changed ? NULL : wrapper) && jit_changes == (unsigned)!changed);
+            assert((gr32(pc + site->at) == site->word) == !changed);
+            assert((k == BODY_CAMERA_INPUT ? camera_input_original : battle_sequence_original) ==
+                   (changed ? NULL : jit_compiled));
+        }
+    camera_input_original = battle_sequence_original = NULL;
+    memset(memory, 0, sizeof memory);
+    g_mod = saved_mod, g_disp = saved_disp, main_base = saved_base, g_code_lo = saved_lo, g_code_hi = saved_hi;
+    clocks_installed = saved_clocks, battle_sequence_even = saved_even;
+}
+/* The bare path with every site at its real offset, in a guest memory that large: the three readers, both counters
+   and the tick installed, and the start line with nothing refused (the reviewer's N4) */
+static void test_discord_bare_sites(void) {
+    static const struct { u32 offset, word; } readers[DRPS_SITES] = {
+        {0x1eb2a7c, 0xf9403408}, {0x1dd7c68, 0xd103c3ff}, {0xfc20c8, 0xf81d0ff5}};
+    static const GuestFn wrappers[DRPS_SITES] = {drp_area_name, drp_battle_start, drp_text_set};
+    static u64 lo[BODY_SITES];
+    static u32 len[BODY_SITES];
+    static u8 stale[BODY_SITES];
+    static GuestFn entry[BODY_SITES];
+    const u64 base = 0x1000, clock = base + 0x278303c, code_lo = base + 0x9dbeac, size = clock + 0x100;
+    u8* const big = calloc(size, 1);
+    GuestFn* const table = calloc((clock + 4 - code_lo) / 4, sizeof *table);
+    assert(big && table);
+    SnxModInfo main_mod = {.name = "main", .base = base};
+    memcpy(main_mod.build_id, arceus_main_id, sizeof main_mod.build_id);
+    SnxModule module = {.nmods = 1, .mods = &main_mod, .nfns = BODY_SITES, .fn_lo = lo, .fn_len = len,
+                        .stale = stale, .entry_fn = entry};
+    u8* const saved_mem = g_mem;
+    const SnxModule* const saved_mod = g_mod;
+    GuestFn* const saved_disp = g_disp;
+    GuestFn saved_readers[DRPS_SITES];
+    memcpy(saved_readers, drp_original, sizeof saved_readers);
+    const u64 saved_size = g_as_size, saved_base = main_base, saved_lo = g_code_lo, saved_hi = g_code_hi;
+    const u64 saved_drp = drp_base;
+    g_mem = big, g_as_size = size, g_mod = &module, g_disp = table, g_code_lo = code_lo, g_code_hi = clock + 4;
+    main_base = 0, timing_enabled = clocks_installed = 0;
+    gw32(clock, 0x8b21d008), table[(clock - code_lo) / 4] = bare_clock_original;
+    for (unsigned k = 0; k < DRPS_SITES; k++)
+        gw32(base + readers[k].offset, readers[k].word), table[(base + readers[k].offset - code_lo) / 4] = jit_compiled;
+    for (unsigned k = 0; k < BODY_SITES; k++) {
+        const ArceusBodySite* site = &body_sites[k];
+        const u64 pc = base + site->offset;
+        for (unsigned g = 0; g < site->guards; g++) gw32(pc + site->guard_at[g], site->guard[g]);
+        lo[k] = pc, len[k] = site->size, table[(pc - code_lo) / 4] = jit_compiled;
+    }
+    flag("SNX_ARCEUS_DISCORD", "1");
+    flag("SNX_ARCEUS_DISCORD_APP", "1234567890");
+    flag("SNX_ARCEUS_DISCORD_BARE", "1");
+    discord_starts = 1, drp_ticking = 0, drp_presence = 0;
+    drp_bare_lines = drp_bare_warnings = drp_layer_notes = 0, drp_bare_line[0] = 0;
+    jit_allowed = 1, jit_changes = 0, jit_answer = jit_compiled;
+    arceus_clock_post_jit();
+    jit_allowed = 0, jit_answer = NULL;
+    assert(drp_bare_lines == 1 && !strstr(drp_bare_line, "refused") && !drp_bare_warnings && !drp_layer_notes);
+    assert(strstr(drp_bare_line, "(main+193c04c) and the battle sequence update (main+9dbeac)"));
+    assert(jit_changes == 2 && drp_ticking && drp_presence && drp_base == base && main_base == 0);
+    assert(table[(clock - code_lo) / 4] == drp_bare_read && drp_bare_clock == bare_clock_original);
+    for (unsigned k = 0; k < DRPS_SITES; k++)
+        assert(table[(base + readers[k].offset - code_lo) / 4] == wrappers[k] && drp_original[k] == jit_compiled);
+    assert(table[(base + 0x193c04c - code_lo) / 4] == drp_bare_camera && gr32(base + 0x193c04c + 0x274) == 0xb4fffddf);
+    assert(table[(base + 0x9dbeac - code_lo) / 4] == drp_bare_sequence && gr32(base + 0x9dbeac + 0x2c) == 0x91000013);
+    assert(drp_bare_body[BODY_CAMERA_INPUT] == jit_compiled && drp_bare_body[BODY_BATTLE_SEQUENCE] == jit_compiled);
+    unset_flag("SNX_ARCEUS_DISCORD_BARE");
+    unset_flag("SNX_ARCEUS_DISCORD");
+    unset_flag("SNX_ARCEUS_DISCORD_APP");
+    discord_starts = 0, drp_ticking = 0, drp_presence = 0;
+    drp_bare_body[BODY_CAMERA_INPUT] = drp_bare_body[BODY_BATTLE_SEQUENCE] = NULL, drp_bare_clock = NULL;
+    memcpy(drp_original, saved_readers, sizeof saved_readers);
+    g_mem = saved_mem, g_as_size = saved_size, g_mod = saved_mod, g_disp = saved_disp;
+    main_base = saved_base, g_code_lo = saved_lo, g_code_hi = saved_hi, drp_base = saved_drp;
+    free(table), free(big);
+}
 static void test_defaults_on(void) {
     static const char* const all[] = {
         "SNX_ARCEUS_TIMING_FIXES", "SNX_ARCEUS_TARGET_FPS", "SNX_ARCEUS_FPS60",
@@ -272,7 +886,7 @@ static void test_defaults_on(void) {
         "SNX_ARCEUS_TIMING_RESEARCH", "SNX_ARCEUS_CADENCE_CENSUS", "SNX_ARCEUS_GRAVITY_PROBE",
         "SNX_ARCEUS_FIXED_RESOLUTION", "SNX_ARCEUS_DIRECT_MOVE_FIX", "SNX_ARCEUS_FIELD_WAZA_FIX",
         "SNX_ARCEUS_WAZA_OBJECT_FIX", "SNX_ARCEUS_WAZA_SHOT_FIX", "SNX_ARCEUS_SCRIPT_TICK",
-        "SNX_ARCEUS_SCRIPT_WINDOWS"
+        "SNX_ARCEUS_SCRIPT_WINDOWS", "SNX_ARCEUS_DISCORD"
     };
     for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) unset_flag(all[i]);
     int saved_fps = g_opt_fps;
@@ -338,7 +952,7 @@ static void test_defaults_on(void) {
         "SNX_ARCEUS_MOVEMENT_FIX", "SNX_ARCEUS_CAPPED_FALL_FIX", "SNX_ARCEUS_AIR_STEERING_FIX",
         "SNX_ARCEUS_RIDE_SWAP_FIX", "SNX_ARCEUS_RIDE_RAMP_FIX",
         "SNX_ARCEUS_DIRECT_MOVE_FIX", "SNX_ARCEUS_FIELD_WAZA_FIX", "SNX_ARCEUS_WAZA_OBJECT_FIX",
-        "SNX_ARCEUS_WAZA_CIRCLE_FIX"
+        "SNX_ARCEUS_FIXED_RESOLUTION", "SNX_ARCEUS_WAZA_CIRCLE_FIX"
     };
     for (unsigned i = 0; i < sizeof enabled / sizeof enabled[0]; i++)
         assert(arceus_switch_enabled(enabled[i], 1));
@@ -380,8 +994,7 @@ static void test_defaults_on(void) {
     unset_flag("SNX_ARCEUS_BATTLE_SEQUENCE_FIX");
     static const char* const probes[] = {
         "SNX_ARCEUS_CLOCK_TRACE", "SNX_ARCEUS_DIALOGUE_TRACE", "SNX_ARCEUS_CAMERA_TRACE",
-        "SNX_ARCEUS_TIMING_RESEARCH", "SNX_ARCEUS_CADENCE_CENSUS", "SNX_ARCEUS_GRAVITY_PROBE",
-        "SNX_ARCEUS_FIXED_RESOLUTION"
+        "SNX_ARCEUS_TIMING_RESEARCH", "SNX_ARCEUS_CADENCE_CENSUS", "SNX_ARCEUS_GRAVITY_PROBE"
     };
     for (unsigned i = 0; i < sizeof probes / sizeof probes[0]; i++)
         assert(!arceus_switch_enabled(probes[i], 0));
@@ -887,7 +1500,22 @@ static void test_target(void) {
         main_base = 0;
         arceus_clock_init();
         assert(main_base == 0);
+        /* The throw guard's module is taken before the target is checked, and only from the 1.1.1 build. */
+        assert(throw_guard_mod == &main_mod);
     }
+    flag("SNX_ARCEUS_TIMING_FIXES", "0"); /* and before the master */
+    arceus_clock_init();
+    assert(throw_guard_mod == &main_mod);
+    unset_flag("SNX_ARCEUS_TIMING_FIXES");
+    main_mod.build_id[0] ^= 1;
+    arceus_clock_init();
+    assert(!throw_guard_mod);
+    main_mod.build_id[0] ^= 1;
+    /* The whole id is compared, not its first bytes. */
+    main_mod.build_id[19] ^= 1;
+    arceus_clock_init();
+    assert(!throw_guard_mod);
+    main_mod.build_id[19] ^= 1;
     flag("SNX_ARCEUS_TARGET_FPS", "");
 }
 /* The climb fix's cell load: ADRP X9 to the frame-step cell's page from the patched word,
@@ -2525,9 +3153,2058 @@ static void test_whole_step(void) {
     blink_ticks = 0, blink_remainder = 0;
     capture_fix_active = 0;
 }
+/* The reads of the player's battle Pokémon (P8, research 21:35): stand-in memory in the layout 882D58, 823C00, 834074
+   and 2847B84 read, one placement of main for the slot and others for the mode tables, which lie 9 MB apart */
+static void test_battle_mon(void) {
+    const u64 saved_base = drp_base, saved_main = main_base;
+    memset(memory, 0, sizeof memory);
+    main_base = 0;
+    drp_base = 0x100 - 0x4279580; /* the slot at 0x100, holding the singleton's address */
+    put64(0x100, 0x108);
+    put64(0x108, 0x120);         /* S */
+    put64(0x120 + 0xb0, 0x200);  /* [S+B0] */
+    put64(0x200 + 0xe0, 0x300);  /* X = [[S+B0]+E0] */
+    put64(0x300 + 0xd0, 0x400);  /* c = [X+D0] */
+    put64(0x400 + 0x68, 0x480);
+    put64(0x480 + 0x98, 0x540);
+    put64(0x540 + 0x370, 0x900);
+    put64(0x900 + 8, 0xa00); /* T */
+    memory[0xa00 + 0x38] = 1; /* side 0: one Pokémon, at 0xc00 */
+    put64(0xa00 + 8, 0xc00);
+    memory[0xa00 + 2 * 0x38 + 0x38] = 2; /* side 2: its first at 0xd00 */
+    put64(0xa00 + 2 * 0x38 + 8, 0xd00);
+    put64(0xa00 + 0x38 + 8, 0xe00); /* side 1 has an entry but a count of 0: none */
+    const u64 t = drp_battle_table();
+    assert(t == 0xa00 && drp_battle_first(t, 0) == 0xc00 && drp_battle_first(t, 2) == 0xd00);
+    assert(drp_battle_first(t, 1) == 0 && drp_battle_first(t, 4) == 0);
+    /* one read more or less than 882D58 finds nothing: X's first word and the slot's own value lead nowhere */
+    assert(drp_rd(drp_rd(drp_rd(drp_rd(drp_rd(drp_base + 0x4279580)) + 0xb0) + 0xe0)) == 0);
+    assert(drp_rd(drp_rd(drp_rd(drp_base + 0x4279580) + 0xb0) + 0xe0) == 0);
+    put64(0x540 + 0x370, 0); /* a missing link */
+    assert(drp_battle_table() == 0);
+    put64(0x540 + 0x370, 0x900);
+    put64(0x900 + 8, sizeof memory - 0x100); /* a table not readable for its five sides */
+    assert(drp_battle_table() == 0);
+    /* index 0's side by the mode at M+110: 0 and 2 their tables, 1 by [[M+58]+55], others none */
+    memset(memory, 0, sizeof memory);
+    drp_base = 0x100 - 0x397eb50;
+    put32(0x100, 1);           /* mode 0's table, main+397EB50 */
+    put32(0x100 + 0x78, 0);    /* mode 2's, main+397EBC8 */
+    put32(0x100 + 0x18, 2);    /* mode 1's when the kind is not 1 to 5, main+397EB68 */
+    put64(0x800 + 0x58, 0x600);
+    assert(drp_index0_side(0x800) == 1);
+    put32(0x800 + 0x110, 2);
+    assert(drp_index0_side(0x800) == 0);
+    put32(0x800 + 0x110, 3);
+    assert(drp_index0_side(0x800) == -1);
+    put32(0x800 + 0x110, 1);
+    assert(drp_index0_side(0x800) == 2); /* kind 0 */
+    memory[0x600 + 0x55] = 9;
+    assert(drp_index0_side(0x800) == 2);
+    assert(drp_index0_side(sizeof memory) == -1);
+    memset(memory, 0, sizeof memory);
+    drp_base = 0x100 - 0x41767f8; /* mode 1 with kind 3: the pointer table's third entry */
+    put64(0x100 + 2 * 8, 0x300);
+    put32(0x300, 4);
+    put32(0x800 + 0x110, 1);
+    put64(0x800 + 0x58, 0x600);
+    memory[0x600 + 0x55] = 3;
+    assert(drp_index0_side(0x800) == 4);
+    memset(memory, 0, sizeof memory);
+    drp_base = saved_base, main_base = saved_main;
+}
+
+/* D2's reader on a stand-in Pokémon (D3d reads the battle's copy at P+60 with it): the object's vtable, its data
+   object (+8 the extension, +10 the record, +18 enciphered, +30 the lock) and a record we encipher ourselves */
+static void test_mon_read(void) {
+    const u64 saved_base = drp_base, saved_main = main_base;
+    const int saved_d2 = drp_d2;
+    memset(memory, 0, sizeof memory);
+    drp_base = 0x10000000;
+    main_base = 0; /* without the timing layer: every read goes to drp_base (the reviewer's D1) */
+    drp_d2 = 1;
+    const u64 object = 0x100, data = 0x200, record = 0x300, extension = 0x500;
+    put64(object, drp_base + DRP_MON_VTABLE);
+    put64(object + 0x98, data);
+    put64(data + 0x8, extension);
+    put64(data + 0x10, record);
+    memory[data + 0x18] = 1;
+    u8* r = memory + record;
+    const uint32_t key = (5u << 13) | 0x77; /* order ADCB: block A first */
+    memcpy(r, &key, 4);
+    u8* a = r + 8 + SNX_PK_BLOCK * snx_pk_position(key, 0);
+    a[0] = 157 & 0xff; /* Typhlosion */
+    a[1] = 157 >> 8;
+    unsigned sum = 0;
+    for (size_t i = 8; i < SNX_PK_RECORD; i += 2) sum += snx_pk_u16(r + i);
+    r[6] = (u8)sum;
+    r[7] = (u8)(sum >> 8);
+    memory[extension] = 58;
+    snx_pk_crypt(r + 8, SNX_PK_RECORD - 8, key);
+    snx_pk_crypt(memory + extension, SNX_PK_EXTENSION, key);
+    u8 before[SNX_PK_RECORD + SNX_PK_EXTENSION];
+    memcpy(before, memory + record, SNX_PK_RECORD);
+    memcpy(before + SNX_PK_RECORD, memory + extension, SNX_PK_EXTENSION);
+    SnxDrpMon m = {0};
+    assert(drp_mon_read(object, &m) == DRP_MON_OK && m.species == 157 && m.level == 58 && !m.alpha);
+    /* the game's record and extension are left as they were: the copy is deciphered, never the game's memory */
+    assert(!memcmp(before, memory + record, SNX_PK_RECORD));
+    assert(!memcmp(before + SNX_PK_RECORD, memory + extension, SNX_PK_EXTENSION));
+    put64(data + 0x30, 0x1234); /* held by a game thread: busy, try next second */
+    assert(drp_mon_read(object, &m) == DRP_MON_BUSY);
+    put64(data + 0x30, 0);
+    memory[data + 0x18] = 0; /* said plain while enciphered: the sum fails, dropped */
+    assert(drp_mon_read(object, &m) == DRP_MON_DROPPED);
+    memory[data + 0x18] = 1;
+    put64(object, drp_base + 0x418ae48); /* not a Pokémon object */
+    assert(drp_mon_read(object, &m) == DRP_MON_NONE);
+    put64(object, drp_base + DRP_MON_VTABLE);
+    assert(drp_mon_read(sizeof memory, &m) == DRP_MON_NONE);
+    drp_d2 = 0; /* the game's block order differed from ours */
+    assert(drp_mon_read(object, &m) == DRP_MON_NONE);
+    drp_d2 = saved_d2;
+    memset(memory, 0, sizeof memory);
+    drp_base = saved_base, main_base = saved_main;
+}
+
+/* P6's per-battle line budget (research 22:25): spent lines come back at the next battle start */
+static void put_utf16(u64 at, const char* text) {
+    for (; *text; text++, at += 2) memory[at] = (u8)*text, memory[at + 1] = 0;
+}
+/* D5 (research 01:10): the trainer's name from the battle's lines, read by the FC20C8 wrapper. Invented names and
+   lines of the game's shape. */
+static unsigned text_set_calls;
+static void text_set_original(CPU* c, u64 entry) {
+    (void)c, (void)entry;
+    text_set_calls++;
+}
+static void battle_start_original(CPU* c, u64 entry) { (void)c, (void)entry; }
+static void put16(u64 address, u16 value) { memcpy(GP(address), &value, 2); }
+/* "Ada", a tag of length units, then " sent out Bidoof!": 3 + 2 + length + 17 units */
+static void put_tagged(u64 at, unsigned length) {
+    put_utf16(at, "Ada");
+    put16(at + 6, 0x10);
+    put16(at + 8, (u16)length);
+    for (unsigned i = 0; i < length; i++) put16(at + 10 + i * 2ull, 1);
+    put_utf16(at + 10 + length * 2ull, " sent out Bidoof!");
+    put16(at + 10 + length * 2ull + 34, 0);
+}
+static void test_trainer_line(void) {
+    const u64 saved_ns = host_ns, saved_base = drp_base;
+    const int saved_presence = drp_presence;
+    memset(memory, 0, sizeof memory);
+    drp_base = 0x10000000;
+    drp_presence = 1;
+    drp_original[DRPS_TEXT_SET] = text_set_original;
+    drp_original[DRPS_BATTLE] = battle_start_original;
+    put_utf16(0x400, "Captain Ada wants a battle!");
+    put_utf16(0x600, "Ada sent out Bidoof!");
+    put_utf16(0x700, "Rook sent out Togepi!");
+    g_drp_battle = 31;
+    drp_kind_start = host_ns = 90000000000ull;
+    host_ns += 3000000000ull;
+    drp_values.activity = DRP_BATTLE;
+    drp_values.kind = DRP_KIND_TRAINER;
+    memset(drp_values.trainer, 0x55, sizeof drp_values.trainer); /* an earlier name's bytes */
+    drp_values.trainer[0] = 0;
+    const unsigned calls = text_set_calls, logs = log_lines;
+    CPU c = {.x = {[0] = 0x200, [1] = 0x600, [30] = 0x10000100}};
+    g_drp_files.kinds = DRP_FILE_WILD; /* not a trainer battle */
+    drp_text_set(&c, 0);
+    assert(!drp_values.trainer[0]);
+    g_drp_files.kinds = DRP_FILE_TRAINER;
+    c.x[1] = 0x400; /* another line is not used */
+    drp_text_set(&c, 0);
+    assert(!drp_values.trainer[0]);
+    c.x[1] = 0x600;
+    drp_text_set(&c, 0);
+    assert(!strcmp(drp_values.trainer, "Ada") && drp_name_battle == 31);
+    c.x[1] = 0x700; /* the first match in the battle wins */
+    drp_text_set(&c, 0);
+    assert(!strcmp(drp_values.trainer, "Ada"));
+    SnxDrpValues v = {0};
+    assert(snx_drp_read(&g_drp_state, &v, 4) && !strcmp(v.trainer, "Ada"));
+    for (size_t i = 3; i < sizeof v.trainer; i++) assert(!drp_values.trainer[i] && !v.trainer[i]);
+    memset(drp_values.trainer + 5, 0x55, sizeof drp_values.trainer - 5);
+    drp_set(DRP_FIELD); /* the battle's end clears it, all of it */
+    for (size_t i = 0; i < sizeof v.trainer; i++) assert(!drp_values.trainer[i]);
+    memset(drp_values.trainer, 0x55, sizeof drp_values.trainer);
+    CPU start = {.x = {[0] = 0x800}}; /* a new battle's start clears the whole name too */
+    drp_battle_start(&start, 0);
+    for (size_t i = 0; i < sizeof v.trainer; i++) assert(!drp_values.trainer[i]);
+    assert(drp_values.activity == DRP_BATTLE && drp_values.kind == DRP_KIND_PENDING && g_drp_battle == 32);
+    g_drp_files.kinds = DRP_FILE_TRAINER; /* 20 s after its start: no more looking */
+    host_ns = drp_kind_start + 20000000000ull;
+    c.x[1] = 0x600;
+    drp_text_set(&c, 0);
+    assert(!drp_values.trainer[0]);
+    host_ns = drp_kind_start + 19000000000ull;
+    put_tagged(0xc00, 75); /* 97 units: the 96 read end before its "!" */
+    c.x[1] = 0xc00;
+    drp_text_set(&c, 0);
+    assert(!drp_values.trainer[0]);
+    put_tagged(0xb00, 74); /* 96 units, all read */
+    c.x[1] = 0xb00;
+    drp_text_set(&c, 0);
+    assert(!strcmp(drp_values.trainer, "Ada") && drp_name_battle == 32);
+    c.x[1] = 0x600;
+    drp_text_set(&c, 0);
+    assert(!strcmp(drp_values.trainer, "Ada") && drp_name_battle == 32);
+    assert(text_set_calls == calls + 8 && log_lines == logs); /* always the game's function, nothing logged */
+    drp_set(DRP_FIELD);
+    drp_values.activity = DRP_TITLE;
+    drp_presence = saved_presence;
+    g_drp_files.kinds = 0;
+    g_drp_battle = 0;
+    drp_last_battle = 0;
+    host_ns = saved_ns;
+    drp_base = saved_base;
+    memset(memory, 0, sizeof memory);
+}
+
+/* Research 01:25 item 2: the tick decides a quiet battle's end and makes it in one hold of drp_lock, so a battle that
+   starts as the lock is let go keeps its status. The title ends at the camera's first input. */
+static u64 race_object;
+static void race_start(void) {
+    CPU start = {.x = {[0] = race_object}};
+    drp_battle_start(&start, 0);
+}
+/* bare: the battle sequence count is the bare path's (DISCORD-30), not the fix's */
+static void tick_end(int bare) {
+    const u64 saved_ns = host_ns, saved_base = drp_base, saved_camera = camera_input_calls;
+    const GuestFn saved_sequence = battle_sequence_original, saved_bare = drp_bare_body[BODY_BATTLE_SEQUENCE];
+    const int saved_presence = drp_presence;
+    memset(memory, 0, sizeof memory);
+    drp_base = 0x10000000;
+    drp_presence = 1;
+    drp_original[DRPS_BATTLE] = battle_start_original;
+    battle_sequence_original = bare ? NULL : sequence_original;
+    drp_bare_body[BODY_BATTLE_SEQUENCE] = bare ? sequence_original : NULL;
+    camera_input_calls = 0;
+    drp_values.activity = DRP_TITLE;
+    drp_next_tick = 0;
+    host_ns = 200000000000ull;
+    drp_tick();
+    assert(drp_values.activity == DRP_TITLE); /* no camera input yet */
+    camera_input_calls = 1;
+    host_ns += 1000000000ull;
+    drp_tick();
+    assert(drp_values.activity == DRP_FIELD);
+    race_object = 0x900;
+    race_start();
+    assert(drp_values.activity == DRP_BATTLE);
+    for (unsigned i = 0; i < 5; i++) { /* the effects run: a moving counter keeps the battle */
+        __atomic_add_fetch(&battle_sequence_calls, 1, __ATOMIC_RELAXED);
+        host_ns += 1000000000ull;
+        drp_tick();
+        assert(drp_values.activity == DRP_BATTLE);
+    }
+    drp_battle_seen = battle_sequence_calls; /* the effects stopped */
+    host_ns += 2000000000ull;
+    drp_tick();
+    assert(drp_values.activity == DRP_BATTLE); /* 2 s quiet: not over */
+    host_ns += 1000000000ull;
+    drp_tick();
+    assert(drp_values.activity == DRP_FIELD && drp_values.kind == DRP_KIND_RECORD); /* 3 s: over */
+    race_object = 0x980;
+    race_start();
+    host_ns += 3000000000ull;
+    race_object = 0xa00; /* quiet for 3 s, and a new battle starts as the tick lets the lock go */
+    unlock_hook = race_start;
+    const u32 battle = g_drp_battle;
+    drp_tick();
+    assert(!unlock_hook && g_drp_battle == battle + 1);
+    assert(drp_values.activity == DRP_BATTLE && drp_values.kind == DRP_KIND_PENDING);
+    drp_set(DRP_FIELD);
+    /* with no sequence counter at all, quiet never ends a battle */
+    battle_sequence_original = drp_bare_body[BODY_BATTLE_SEQUENCE] = NULL;
+    race_object = 0xa80;
+    race_start();
+    host_ns += 5000000000ull;
+    drp_tick();
+    assert(drp_values.activity == DRP_BATTLE);
+    drp_set(DRP_FIELD);
+    drp_values.activity = DRP_TITLE;
+    battle_sequence_original = saved_sequence, drp_bare_body[BODY_BATTLE_SEQUENCE] = saved_bare;
+    camera_input_calls = saved_camera;
+    drp_presence = saved_presence;
+    drp_next_tick = 0;
+    drp_last_battle = 0;
+    g_drp_battle = 0;
+    g_drp_files.kinds = 0;
+    host_ns = saved_ns;
+    drp_base = saved_base;
+}
+static void test_tick_end(void) {
+    tick_end(0);
+    tick_end(1);
+}
+
+/* SNX_ARCEUS_SCENE_SCALE: what the switch's text means, when the game's table may be written, and the real install
+   on a table laid out in the test's memory. */
+static void scene_table(u64 table) {
+    const float pairs[ARCEUS_SCENE_SCALE_WORDS] = {0.9f, 0.85f, 0.85f, 0.8f, 0.8f, 0.7f, 1.0f, 1.0f, 0.5f, 0.5f};
+    memset(memory, 0, sizeof memory);
+    for (int i = 0; i < ARCEUS_SCENE_SCALE_WORDS; i++) guest_float_write(table + 4 * (u64)i, pairs[i]);
+}
+static void test_scene_scale(void) {
+    float scale = 0.0f;
+    /* unset, 1.0 and above: off, and the scale stays 1 */
+    assert(arceus_scene_scale_parse(NULL, &scale) == ARCEUS_SCENE_SCALE_OFF && scale == 1.0f);
+    assert(arceus_scene_scale_parse("1", &scale) == ARCEUS_SCENE_SCALE_OFF && scale == 1.0f);
+    assert(arceus_scene_scale_parse("1.0", &scale) == ARCEUS_SCENE_SCALE_OFF && scale == 1.0f);
+    assert(arceus_scene_scale_parse("2.5", &scale) == ARCEUS_SCENE_SCALE_OFF && scale == 1.0f);
+    /* from 0.5 to below 1.0: used as written */
+    assert(arceus_scene_scale_parse("0.5", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.5f);
+    assert(arceus_scene_scale_parse("0.75", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.75f);
+    assert(arceus_scene_scale_parse(".9", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.9f);
+    assert(arceus_scene_scale_parse("0.999", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.999f);
+    assert(arceus_scene_scale_parse("7.5e-1", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.75f);
+    /* Everything else is refused and leaves the scale at 1: below 0.5 (never raised to it), nothing, text, text
+       after a number, and what is not finite. */
+    static const char* const bad[] = {"0.49", "0", "-0.75", "",     "abc",  "0.75x", "0.75 ", "0,75",
+                                      "nan",  "NAN", "inf",  "-inf", "1e99", "-1e99", "0x",    " "};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        scale = 0.25f;
+        assert(arceus_scene_scale_parse(bad[i], &scale) == ARCEUS_SCENE_SCALE_BAD);
+        assert(scale == 1.0f);
+    }
+    /* Written as p/q, whole numbers with 1 <= p < q <= 64 and nothing else: divided in double, narrowed once.
+       Two thirds times 3840 and 2160 then lands on 2560 and 1440 in the float the game is given. */
+    assert(arceus_scene_scale_parse("2/3", &scale) == ARCEUS_SCENE_SCALE_USED && scale == (float)(2.0 / 3.0));
+    assert(fabsf(3840.0f * scale - 2560.0f) < 0.001f && fabsf(2160.0f * scale - 1440.0f) < 0.001f);
+    assert(arceus_scene_scale_parse("3/4", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.75f);
+    assert(arceus_scene_scale_parse("1/2", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.5f);
+    assert(arceus_scene_scale_parse("63/64", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.984375f);
+    assert(arceus_scene_scale_parse("32/64", &scale) == ARCEUS_SCENE_SCALE_USED && scale == 0.5f);
+    assert(arceus_scene_scale_parse("02/03", &scale) == ARCEUS_SCENE_SCALE_USED && scale == (float)(2.0 / 3.0));
+    /* Written as pofq, for a launcher that cannot pass a slash: the same rules, the same arithmetic and the
+       very same float. */
+    {
+        static const char* const pairs[][2] = {{"2of3", "2/3"}, {"3of4", "3/4"}, {"1of2", "1/2"}, {"63of64", "63/64"},
+                                               {"02of03", "02/03"}, {"5of8", "5/8"}};
+        for (unsigned i = 0; i < sizeof pairs / sizeof *pairs; i++) {
+            float slash = 0.0f;
+            assert(arceus_scene_scale_parse(pairs[i][0], &scale) == ARCEUS_SCENE_SCALE_USED);
+            assert(arceus_scene_scale_parse(pairs[i][1], &slash) == ARCEUS_SCENE_SCALE_USED);
+            assert(!memcmp(&scale, &slash, sizeof scale));
+        }
+        static const char* const words[] = {"2of",   "of3",   "2 of 3", "2OF3",  "2of3x", "2Of3",  "2oF3",  "2o3",
+                                            "2f3",   "2ofof3", "2of/3", "2/of3", "1of3",  "3of2",  "0of5",  "2of0",
+                                            "65of66", "2of3 ", " 2of3", "of",    "o",     "2of3of4", "002of3", "-2of3"};
+        for (unsigned i = 0; i < sizeof words / sizeof *words; i++) {
+            scale = 0.25f;
+            assert(arceus_scene_scale_parse(words[i], &scale) == ARCEUS_SCENE_SCALE_BAD);
+            assert(scale == 1.0f);
+        }
+    }
+    /* refused: under 0.5, p not under q, a part of 0 or over 64, a missing part, and anything else in the value */
+    static const char* const parts[] = {"1/3",  "3/2",   "3/3",  "0/5",  "2/0",   "2/3x", " 2/3", "2/3 ",  "65/66",
+                                        "1/65", "31/64", "/3",   "2/",   "/",     "2//3", "2/3/4", "-2/3", "2/-3",
+                                        "+2/3", "2.0/3", "2/3.0", "2 /3", "002/3", "2/003", "a/b",  "1e0/2"};
+    for (unsigned i = 0; i < sizeof parts / sizeof *parts; i++) {
+        scale = 0.25f;
+        assert(arceus_scene_scale_parse(parts[i], &scale) == ARCEUS_SCENE_SCALE_BAD);
+        assert(scale == 1.0f);
+    }
+    /* the guard on the table's words: the governor first, then both words of the pair, then the pair after it */
+    const float table[ARCEUS_SCENE_SCALE_WORDS] = {0.9f, 0.85f, 0.85f, 0.8f, 0.8f, 0.7f, 1.0f, 1.0f, 0.5f, 0.5f};
+    uint32_t words[ARCEUS_SCENE_SCALE_WORDS], changed[ARCEUS_SCENE_SCALE_WORDS];
+    memcpy(words, table, sizeof words);
+    assert(ARCEUS_SCENE_SCALE_TABLE + 4 * ARCEUS_SCENE_SCALE_PAIR == 0x3978758u);
+    assert(arceus_scene_scale_guard(1, words) == ARCEUS_SCENE_GUARD_OK);
+    assert(arceus_scene_scale_guard(0, words) == ARCEUS_SCENE_GUARD_GOVERNOR);
+    for (int word = 0; word < 2; word++)
+        for (int kind = 0; kind < 3; kind++) {
+            memcpy(changed, words, sizeof changed);
+            /* one bit above 1.0, one bit below, and 0.75 as if already scaled */
+            changed[ARCEUS_SCENE_SCALE_PAIR + word] = kind == 0 ? 0x3f800001u : kind == 1 ? 0x3f7fffffu : 0x3f400000u;
+            assert(arceus_scene_scale_guard(1, changed) == ARCEUS_SCENE_GUARD_PAIR);
+        }
+    for (int word = 2; word < 4; word++) {
+        memcpy(changed, words, sizeof changed);
+        changed[ARCEUS_SCENE_SCALE_PAIR + word] = 0x3f800000u;
+        assert(arceus_scene_scale_guard(1, changed) == ARCEUS_SCENE_GUARD_TABLE);
+    }
+    /* the three pairs before are not tested: other values there do not refuse */
+    memcpy(changed, words, sizeof changed);
+    for (int word = 0; word < ARCEUS_SCENE_SCALE_PAIR; word++) changed[word] = 0;
+    assert(arceus_scene_scale_guard(1, changed) == ARCEUS_SCENE_GUARD_OK);
+    /* the write took only when both words read back as written */
+    assert(arceus_scene_scale_took(0x3f400000u, 0x3f400000u, 0x3f400000u));
+    assert(!arceus_scene_scale_took(0x3f400000u, 0x3f400000u, 0x3f800000u));
+    assert(!arceus_scene_scale_took(0x3f400000u, 0x3f800000u, 0x3f400000u));
+
+    /* The install itself. The module's base is chosen so that the table lies at 256 in the test's memory. */
+    const u64 saved_base = main_base, at = 256, pair = at + 4 * ARCEUS_SCENE_SCALE_PAIR;
+    const int saved_active = fixed_resolution_active;
+    u8 before[sizeof memory];
+    main_base = at - ARCEUS_SCENE_SCALE_TABLE;
+    /* 0: all in order. Then what must leave every byte as it was: 1 the switch unset, 2 at 1.0, 3 not a number,
+       4 below 0.5, 5 the governor not off, 6 and 7 one word of the pair not 1.0, 8 the pair after it not 0.5,
+       9 the table outside mapped memory. */
+    for (int kind = 0; kind < 10; kind++) {
+        scene_table(at);
+        fixed_resolution_active = kind != 5;
+        if (kind == 1) unset_flag("SNX_ARCEUS_SCENE_SCALE");
+        else flag("SNX_ARCEUS_SCENE_SCALE", kind == 2 ? "1.0" : kind == 3 ? "0.75x" : kind == 4 ? "0.4" : "0.75");
+        if (kind == 6) guest_float_write(pair, 0.9f);
+        if (kind == 7) guest_float_write(pair + 4, 0.9f);
+        if (kind == 8) guest_float_write(pair + 8, 1.0f);
+        if (kind == 9) main_base = sizeof memory - 8 - ARCEUS_SCENE_SCALE_TABLE;
+        memcpy(before, memory, sizeof memory);
+        scene_scale_init();
+        if (kind == 9) main_base = at - ARCEUS_SCENE_SCALE_TABLE;
+        if (kind) {
+            assert(!memcmp(before, memory, sizeof memory));
+            continue;
+        }
+        /* both words of the pair are the number, and nothing else moved */
+        assert(guest_float(pair) == 0.75f && guest_float(pair + 4) == 0.75f);
+        guest_float_write(pair, 1.0f);
+        guest_float_write(pair + 4, 1.0f);
+        assert(!memcmp(before, memory, sizeof memory));
+    }
+    /* a second install finds the pair already changed and leaves it */
+    scene_table(at);
+    fixed_resolution_active = 1;
+    flag("SNX_ARCEUS_SCENE_SCALE", "0.75");
+    scene_scale_init();
+    flag("SNX_ARCEUS_SCENE_SCALE", "0.5");
+    scene_scale_init();
+    assert(guest_float(pair) == 0.75f && guest_float(pair + 4) == 0.75f);
+    unset_flag("SNX_ARCEUS_SCENE_SCALE");
+    main_base = saved_base;
+    fixed_resolution_active = saved_active;
+    memset(memory, 0, sizeof memory);
+}
+static unsigned throw_original_calls;
+static void throw_original(CPU* c, u64 entry) {
+    assert(entry == 0x16e33ec);
+    throw_original_calls++;
+    c->pc = c->x[30];
+}
+/* One call of the wrapper on Q=0x100, W=0x400 and the handle at out, prefilled so a write shows. */
+static void throw_call(u64 q, u64 out) {
+    CPU c = {0};
+    c.x[0] = q;
+    c.x[8] = out;
+    c.x[30] = 0x777;
+    if (out + 16 <= sizeof memory) gw64(out, 0x1111), gw64(out + 8, 0x2222);
+    throw_guard_update(&c, 0x16e33ec);
+    assert(c.pc == 0x777 && c.x[0] == q && c.x[8] == out);
+}
+static void throw_owner(u64 w, u32 use, u64 object) {
+    gw64(0x100 + 0x88, w);
+    if (w && w < sizeof memory) gw32(w + 0xc, use), gw64(w + 0x18, object);
+}
+static void test_throw_guard(void) {
+    memset(memory, 0, sizeof memory);
+    throw_guard_original = throw_original;
+    throw_original_calls = 0;
+    throw_guard_lines = throw_guard_reached = 0;
+    throw_guard_count = 0;
+    throw_guard_logged = 0;
+    /* Live: the original once, the handle untouched, one line that the wrapper is reached. */
+    throw_owner(0x400, 1, 0x450);
+    throw_call(0x100, 0x300);
+    assert(throw_original_calls == 1 && gr64(0x300) == 0x1111 && gr64(0x308) == 0x2222);
+    assert(throw_guard_logged == 1 && strstr(throw_guard_last, "owner live"));
+    throw_call(0x100, 0x300);
+    assert(throw_original_calls == 2 && throw_guard_logged == 1 && !throw_guard_count);
+    /* Each dead condition: {0,0} and no original. */
+    static const struct { u64 w; u32 use; u64 object; const char* why; } dead[] = {
+        {0, 0, 0, "(no reference)"}, {0x400, 0, 0x450, "(use count 0)"}, {0x400, 2, 0, "(object cleared)"},
+    };
+    for (unsigned k = 0; k < 3; k++) {
+        throw_owner(dead[k].w, dead[k].use, dead[k].object);
+        throw_call(0x100, 0x300);
+        assert(throw_original_calls == 2 && !gr64(0x300) && !gr64(0x308));
+        assert(throw_guard_count == k + 1 && throw_guard_logged == k + 2);
+        assert(strstr(throw_guard_last, dead[k].why) && strstr(throw_guard_last, "Q=100 "));
+    }
+    assert(strstr(throw_guard_last, "W=400 ") && strstr(throw_guard_last, "guarded=3 "));
+    /* Unreadable Q, unreadable W, and a handle that cannot be written: the game's own call. */
+    throw_call(sizeof memory + 0x100, 0x300);
+    assert(throw_original_calls == 3 && gr64(0x300) == 0x1111);
+    throw_owner(sizeof memory + 0x80, 0, 0);
+    throw_call(0x100, 0x300);
+    assert(throw_original_calls == 4 && gr64(0x300) == 0x1111);
+    throw_owner(0, 0, 0);
+    throw_call(0x100, sizeof memory + 0x40);
+    throw_call(0x100, sizeof memory - 8);
+    assert(throw_original_calls == 6 && throw_guard_count == 3 && throw_guard_logged == 4);
+    /* The lines stop at the limit, the count goes on. */
+    for (unsigned k = 0; k < THROW_GUARD_LINES + 4; k++) throw_call(0x100, 0x300);
+    assert(throw_guard_count == THROW_GUARD_LINES + 7 && throw_guard_logged == THROW_GUARD_LINES + 1);
+    assert(throw_original_calls == 6);
+    throw_guard_original = NULL;
+    memset(memory, 0, sizeof memory);
+}
+/* 16E33EC's guard words at a stand-in function of 0xA70 bytes at 0x200, installed from post_jit with the
+   timing layer off, as at a target of 30 or with SNX_ARCEUS_TIMING_FIXES=0. */
+static void throw_guard_words(u64 pc) {
+    gw32(pc + 0x1c, 0xaa0003f5);
+    gw32(pc + 0x20, 0xf9404400);
+    gw32(pc + 0x2c, 0xb5002040);
+}
+static void test_throw_guard_init(void) {
+    const u64 pc = 0x200;
+    SnxModInfo main_mod = {.name = "main", .base = pc - 0x16e33ec};
+    u64 fn_lo[2] = {pc, 0x100};
+    u32 fn_len[2] = {0xa70, 0x40};
+    u8 stale[2] = {0};
+    SnxModule module = {.nmods = 1, .mods = &main_mod, .nfns = 2, .fn_lo = fn_lo, .fn_len = fn_len, .stale = stale};
+    static GuestFn table[(0xc70 - 0x100) / 4];
+    GuestFn* const disp = g_disp;
+    const SnxModule* const mod = g_mod;
+    const u64 lo = g_code_lo, hi = g_code_hi;
+    g_mod = &module;
+    g_disp = table;
+    g_code_lo = 0x100;
+    g_code_hi = 0xc70;
+    const int timing = timing_enabled;
+    timing_enabled = clocks_installed = 0;
+    jit_answer = throw_original;
+    /* 0, or any value but 1: nothing read, nothing patched, nothing logged. Not the 1.1.1 build: the same. */
+    memset(memory, 0, sizeof memory);
+    throw_guard_words(pc);
+    throw_guard_mod = &main_mod;
+    throw_guard_warnings = throw_guard_logged = jit_changes = 0;
+    /* Not "": on Windows an empty value removes the variable, which is unset there. */
+    static const char* const off[] = {"0", "on"};
+    for (unsigned k = 0; k < 2; k++) {
+        flag("SNX_ARCEUS_THROW_OWNER_GUARD", off[k]);
+        arceus_clock_post_jit();
+    }
+    unset_flag("SNX_ARCEUS_THROW_OWNER_GUARD");
+    throw_guard_mod = NULL;
+    arceus_clock_post_jit();
+    assert(!throw_guard_warnings && !throw_guard_logged && gr32(pc + 0x1c) == 0xaa0003f5);
+    assert(!table[(pc - g_code_lo) / 4]);
+    /* Each refusal, with the switch unset: a WARN line and nothing patched. */
+    for (unsigned k = 0; k < 8; k++) {
+        throw_guard_words(pc);
+        throw_guard_mod = &main_mod;
+        fn_len[0] = 0xa70;
+        fn_lo[1] = 0x100;
+        g_code_hi = 0xc70;
+        module.stale = stale;
+        if (k == 0) module.stale = NULL; /* no function table */
+        if (k == 1) gw32(pc + 0x1c, 0x91000015);
+        if (k == 2) gw32(pc + 0x20, 0xf9404000);
+        if (k == 3) gw32(pc + 0x2c, 0xb5002060);
+        if (k == 4) fn_len[0] = 0xa6c;
+        if (k == 5) fn_lo[1] = pc; /* a second function from the same start */
+        if (k == 6) g_code_hi = 0xc6c;
+        if (k == 7) fn_len[0] = 0xa74;
+        const u32 word = gr32(pc + 0x1c);
+        throw_guard_warnings = 0;
+        arceus_clock_post_jit();
+        assert(throw_guard_warnings == 1 && !jit_changes && gr32(pc + 0x1c) == word && !throw_guard_original);
+        assert(!table[(pc - g_code_lo) / 4]);
+    }
+    /* Accepted unset with the timing layer off: the ADD in place of the MOV, the function marked changed, the wrapper
+       in dispatch, and the line naming the switch that turns it off. */
+    throw_guard_words(pc);
+    fn_len[0] = 0xa70;
+    throw_guard_logged = throw_guard_warnings = 0;
+    jit_allowed = 1;
+    arceus_clock_post_jit();
+    assert(!throw_guard_warnings && throw_guard_logged == 1 && strstr(throw_guard_last, "SNX_ARCEUS_THROW_OWNER_GUARD=0 turns it off") &&
+           !strstr(throw_guard_last, "EXPERIMENT"));
+    assert(gr32(pc + 0x1c) == 0x91000015 && gr32(pc + 0x20) == 0xf9404400 && gr32(pc + 0x2c) == 0xb5002040);
+    assert(jit_changes == 1 && jit_changed_at == pc && jit_changed_size == 0xa70);
+    assert(throw_guard_original == throw_original && table[(pc - g_code_lo) / 4] == throw_guard_update);
+    /* A second post_jit leaves it as it is. */
+    arceus_clock_post_jit();
+    assert(jit_changes == 1 && !throw_guard_warnings && throw_guard_logged == 1);
+    /* A failed compile: a WARN line and dispatch left to the game. */
+    table[(pc - g_code_lo) / 4] = NULL;
+    throw_guard_words(pc);
+    throw_guard_original = NULL;
+    jit_answer = NULL;
+    arceus_clock_post_jit();
+    assert(throw_guard_warnings == 1 && strstr(throw_guard_last, "compile failed") && !table[(pc - g_code_lo) / 4]);
+    /* Set to 1, as unset. */
+    throw_guard_words(pc);
+    jit_answer = throw_original;
+    flag("SNX_ARCEUS_THROW_OWNER_GUARD", "1");
+    arceus_clock_post_jit();
+    assert(gr32(pc + 0x1c) == 0x91000015 && table[(pc - g_code_lo) / 4] == throw_guard_update);
+    jit_allowed = 0;
+    jit_changes = 0;
+    jit_answer = NULL;
+    unset_flag("SNX_ARCEUS_THROW_OWNER_GUARD");
+    throw_guard_mod = NULL;
+    timing_enabled = timing;
+    g_disp = disp;
+    g_mod = mod;
+    g_code_lo = lo;
+    g_code_hi = hi;
+    memset(memory, 0, sizeof memory);
+}
+
+/* The event probe: each wrapper calls its original once with the registers as given, counts it, and a line every
+   5 s gives the calls and frames a second since the last line. */
+static unsigned event_stub_runs;
+static void event_stub(CPU* c, u64 entry) {
+    assert(entry == entry_pc && c->x[0] == object && c->x[1] == 7);
+    event_stub_runs++;
+    c->x[0] = 3;
+    c->pc = c->x[30];
+}
+static void test_event_probe(void) {
+    event_probe_original[0] = event_probe_original[1] = event_stub;
+    event_probe_calls[0] = event_probe_calls[1] = event_probe_ns = 0;
+    memset(event_probe_logged, 0, sizeof event_probe_logged);
+    const int clocks = clocks_installed;
+    const u64 frames = event_probe_frames, ns = host_ns;
+    clocks_installed = 1;
+    event_probe_logged[2] = event_probe_frames;
+    logged_count = 0;
+    event_stub_runs = 0;
+    /* 6 s at 60 frames a second: the job once a frame, the resume every other frame */
+    for (unsigned k = 0; k < 360; k++) {
+        host_ns += 16666667;
+        event_probe_frames++;
+        CPU c = {.x = {[0] = object, [1] = 7, [30] = return_pc}, .pc = entry_pc};
+        event_job_probe(&c, entry_pc);
+        assert(c.x[0] == 3 && c.pc == return_pc);
+        if (k % 2) {
+            CPU d = {.x = {[0] = object, [1] = 7, [30] = return_pc}, .pc = entry_pc};
+            event_resume_probe(&d, entry_pc);
+            assert(d.x[0] == 3 && d.pc == return_pc);
+        }
+    }
+    assert(event_stub_runs == 540 && event_probe_calls[0] == 360 && event_probe_calls[1] == 180);
+    /* the first call starts the window, one line 5 s later */
+    assert(logged_count == 1);
+    assert(strstr(logged[0], "arceus-event-probe: seconds=5.00 job_15ba460_per_s=60.00 resume_f7ec80_per_s=30.00 "
+                             "frames_per_s=60.00 job_total=301 resume_total=150"));
+    /* without the clock wrappers the frames are not counted, and the line says so */
+    clocks_installed = 0;
+    for (unsigned k = 0; k < 300; k++) {
+        host_ns += 16666667;
+        CPU c = {.x = {[0] = object, [1] = 7, [30] = return_pc}, .pc = entry_pc};
+        event_job_probe(&c, entry_pc);
+    }
+    assert(logged_count == 2 && strstr(logged[1], "frames_per_s=- (no clock wrappers)"));
+    event_probe_original[0] = event_probe_original[1] = NULL;
+    /* At 30 FPS the timing layer leaves main_base unset: the probe looks for the module itself, and with none
+       supported it refuses, installs nothing and leaves main_base alone */
+    const SnxModule* mod = g_mod;
+    const u64 base = main_base;
+    static const SnxModule none = {0};
+    g_mod = &none;
+    main_base = 0;
+    event_probe = 0;
+    flag("SNX_ARCEUS_EVENT_PROBE", "1");
+    event_probe_init();
+    unset_flag("SNX_ARCEUS_EVENT_PROBE");
+    assert(!event_probe && !main_base && !event_probe_original[0] && !event_probe_original[1]);
+    g_mod = mod;
+    main_base = base;
+    clocks_installed = clocks;
+    event_probe_frames = frames;
+    host_ns = ns;
+    logged_count = 0;
+}
+/* The demo probe on its real wrapper: a stand-in step that adds 2 to the clock while playing and ends the demo on a
+   given call. The step is called once with the registers as given; the probe writes nothing. */
+#define DEMO_OBJECT 64
+#define DEMO_CONTEXT 1100
+static unsigned demo_stub_calls, demo_stub_end;
+static void demo_stub(CPU* c, u64 entry) {
+    assert(entry == entry_pc && c->x[0] == DEMO_OBJECT && c->x[1] == 9);
+    if (gr32(DEMO_OBJECT + 0x3b8) == 3) {
+        gw32(DEMO_CONTEXT + 0x7ec, gr32(DEMO_CONTEXT + 0x7ec) + 2);
+        if (++demo_stub_calls == demo_stub_end) gw32(DEMO_OBJECT + 0x3b8, 5);
+    }
+    c->x[0] = 1;
+    c->pc = c->x[30];
+}
+static void test_demo_probe(void) {
+    memset(memory, 0, sizeof memory);
+    const u64 ns = host_ns, frames = event_probe_frames;
+    const int clocks = clocks_installed;
+    clocks_installed = 1;
+    gw64(DEMO_OBJECT + 0x3b0, DEMO_CONTEXT);
+    gw32(DEMO_OBJECT + 0x3b8, 3);
+    for (unsigned k = 0; k < 5; k++) gw64(DEMO_CONTEXT + 0x7f0 + 8 * k, DEMO_EMPTY_NAME);
+    demo_probe_original = demo_stub;
+    demo_probe_ns = demo_probe_object = 0;
+    demo_stub_calls = 0;
+    demo_stub_end = 400;
+    logged_count = 0;
+    /* 60 frames a second: the clock gains 120 a second, and playing ends after 400 calls at 800 */
+    for (unsigned k = 0; k < 420; k++) {
+        host_ns += 16666667;
+        event_probe_frames++;
+        u8 before[4096];
+        memcpy(before, memory, sizeof memory);
+        CPU c = {.x = {[0] = DEMO_OBJECT, [1] = 9, [30] = return_pc}, .pc = entry_pc};
+        demo_probe_step(&c, entry_pc);
+        assert(c.x[0] == 1 && c.pc == return_pc);
+        /* only the stand-in's own writes: the clock and, at the end, the state */
+        memcpy(before + DEMO_CONTEXT + 0x7ec, memory + DEMO_CONTEXT + 0x7ec, 4);
+        memcpy(before + DEMO_OBJECT + 0x3b8, memory + DEMO_OBJECT + 0x3b8, 4);
+        assert(!memcmp(before, memory, sizeof memory));
+    }
+    assert(logged_count == 2);
+    assert(strstr(logged[0], "arceus-demo-probe: seconds=5.00 step_1458300_per_s=60.00 frames_per_s=60.00 state=3 ") &&
+           strstr(logged[0], " context=44c clock=602 clock_per_s=120.0 slots_empty=1 calls_total=301"));
+    assert(strstr(logged[1], "arceus-demo-probe: playing ended: state=5 clock=800 (from 2, 6.65 s at 120.0 a second)"));
+    /* a name slot that holds the demo shows as not empty */
+    gw64(DEMO_CONTEXT + 0x800, 7);
+    u32 state;
+    u64 context;
+    int32_t clock;
+    int empty;
+    assert(demo_probe_read(DEMO_OBJECT, &state, &context, &clock, &empty) && !empty && context == DEMO_CONTEXT);
+    /* an unreadable context: nothing read, the step still called once */
+    gw64(DEMO_OBJECT + 0x3b0, 0);
+    assert(!demo_probe_read(DEMO_OBJECT, &state, &context, &clock, &empty));
+    demo_probe_original = NULL;
+    clocks_installed = clocks;
+    host_ns = ns;
+    event_probe_frames = frames;
+    logged_count = 0;
+    memset(memory, 0, sizeof memory);
+}
+/* DEMO_TICK on its real wrapper: a stand-in step that, in state 3 or 4, adds 2 to the clock from max(clock, 0), or
+   holds it, or sets another value */
+static int demo_game_hold, demo_game_other;
+static void demo_game_step(CPU* c, u64 entry) {
+    (void)entry;
+    const u64 object = c->x[0], context = gr64(object + 0x3b0);
+    const u32 state = gr32(object + 0x3b8);
+    const int32_t clock = (int32_t)gr32(context + 0x7ec);
+    if ((state == 3 || state == 4) && !demo_game_hold)
+        gw32(context + 0x7ec, (u32)(demo_game_other ? 77 : (clock < 0 ? 0 : clock) + 2));
+    c->x[0] = 1;
+    c->pc = c->x[30];
+}
+static int32_t demo_tick_call(u64 object, u64 ns) {
+    step.step = ns;
+    CPU c = {.x = {[0] = object, [30] = return_pc}, .pc = entry_pc};
+    demo_tick_step(&c, entry_pc);
+    assert(c.x[0] == 1 && c.pc == return_pc);
+    return (int32_t)gr32(gr64(object + 0x3b0) + 0x7ec);
+}
+static void demo_tick_reset(int32_t clock) {
+    memset(demo_tick_states, 0, sizeof demo_tick_states);
+    gw32(DEMO_CONTEXT + 0x7ec, (u32)clock);
+    demo_game_hold = demo_game_other = 0;
+}
+static void test_demo_tick(void) {
+    memset(memory, 0, sizeof memory);
+    const u64 ns = step.step;
+    gw64(DEMO_OBJECT + 0x3b0, DEMO_CONTEXT);
+    gw32(DEMO_OBJECT + 0x3b8, 3);
+    demo_tick_original = demo_game_step;
+    /* 30 FPS: 2 a call, as the game */
+    demo_tick_reset(0);
+    for (unsigned k = 1; k <= 30; k++) assert(demo_tick_call(DEMO_OBJECT, 33333334) == (int32_t)(2 * k));
+    /* 60 FPS: 1 a call, 60 a second */
+    demo_tick_reset(0);
+    for (unsigned k = 1; k <= 60; k++) assert(demo_tick_call(DEMO_OBJECT, 16666667) == (int32_t)k);
+    /* 19.2 ms frames, 52 a second: 60 units within 1, never more than 2 a call */
+    demo_tick_reset(0);
+    int32_t clock = 0;
+    for (unsigned k = 0; k < 52; k++) {
+        const int32_t next = demo_tick_call(DEMO_OBJECT, 19200000);
+        assert(next - clock >= 0 && next - clock <= 2);
+        clock = next;
+    }
+    assert(clock >= 59 && clock <= 61);
+    /* a 100 ms frame at 60 FPS: 2 there, its carry of 4 units 2 a call over the next calls, then 1 a call: 13 units
+       for 216.7 ms, nothing lost */
+    demo_tick_reset(0);
+    clock = 0;
+    static const int32_t gains[8] = {1, 1, 2, 2, 2, 2, 2, 1};
+    static const u64 steps[8] = {16666667, 16666667, 100000000, 16666667, 16666667, 16666667, 16666667, 16666667};
+    for (unsigned k = 0; k < 8; k++) {
+        const int32_t next = demo_tick_call(DEMO_OBJECT, steps[k]);
+        assert(next - clock == gains[k]);
+        clock = next;
+    }
+    /* five 100 ms frames: 2 a call, and the carry is capped at 4 units, so at 60 FPS after them four calls give 2 and
+       then 1 a call again (the time beyond the cap is not owed) */
+    demo_tick_reset(0);
+    for (unsigned k = 0; k < 5; k++) (void)demo_tick_call(DEMO_OBJECT, 100000000);
+    clock = (int32_t)gr32(DEMO_CONTEXT + 0x7ec);
+    assert(clock == 10);
+    for (unsigned k = 0; k < 6; k++) {
+        const int32_t next = demo_tick_call(DEMO_OBJECT, 16666667);
+        assert(next - clock == (k < 4 ? 2 : 1));
+        clock = next;
+    }
+    /* a hold adds nothing and clears the carry: after it, 1 a call at 60 again */
+    demo_tick_reset(0);
+    (void)demo_tick_call(DEMO_OBJECT, 100000000);
+    demo_game_hold = 1;
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 2);
+    demo_game_hold = 0;
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 3);
+    /* a carry from a 100 ms frame is gone when the same controller, same context, is stepped again after more than a
+       second: 1 at 60, as from a fresh budget. Within the second it stays (2, as above). */
+    demo_tick_reset(0);
+    (void)demo_tick_call(DEMO_OBJECT, 100000000);
+    host_ns += 1000000001;
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 3);
+    demo_tick_reset(0);
+    (void)demo_tick_call(DEMO_OBJECT, 100000000);
+    host_ns += 1000000000;
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 4);
+    /* a negative clock gives 0 + n; a change other than +2 is left as the game made it; another state is untouched */
+    demo_tick_reset(-1);
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 1);
+    demo_game_other = 1;
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 77);
+    demo_game_other = 0;
+    gw32(DEMO_OBJECT + 0x3b8, 4); /* the skip state steps the same way */
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 78);
+    gw32(DEMO_OBJECT + 0x3b8, 5);
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 78);
+    gw32(DEMO_OBJECT + 0x3b8, 3);
+    /* a full table of controllers stepped in the last second: that controller keeps the game's +2, counted; a reused
+       pointer with another context is fresh */
+    demo_tick_reset(0);
+    for (unsigned k = 0; k < DEMO_TICK_CONTROLLERS; k++)
+        demo_tick_states[k] = (DemoTickState){.object = 3000 + k, .context = 1, .seen_ns = host_ns - 1000000000};
+    const u64 full = demo_tick_full;
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 2 && demo_tick_full == full + 1);
+    /* one of them not stepped for more than a second is gone: the new controller takes its state, paced from its first
+       call; the others keep theirs */
+    demo_tick_reset(0);
+    host_ns += 2000000000; /* so that a second before it is not below 0 */
+    for (unsigned k = 0; k < DEMO_TICK_CONTROLLERS; k++)
+        demo_tick_states[k] = (DemoTickState){.object = 3000 + k, .context = 1, .budget = DEMO_TICK_UNIT,
+                                              .seen_ns = host_ns - (k == 5 ? 1000000001 : 1000000000)};
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 1 && demo_tick_full == full + 1);
+    assert(demo_tick_states[5].object == DEMO_OBJECT && demo_tick_states[5].seen_ns == host_ns);
+    for (unsigned k = 0; k < DEMO_TICK_CONTROLLERS; k++)
+        if (k != 5) assert(demo_tick_states[k].object == 3000 + k && demo_tick_states[k].budget == DEMO_TICK_UNIT);
+    /* a controller playing for 1.5 s beside 7 others keeps its state: a new one then finds the table full */
+    demo_tick_reset(0);
+    for (unsigned k = 1; k < DEMO_TICK_CONTROLLERS; k++)
+        demo_tick_states[k] = (DemoTickState){.object = 3000 + k, .context = 1};
+    for (unsigned k = 1; k <= 90; k++) {
+        host_ns += 16666667;
+        for (unsigned j = 1; j < DEMO_TICK_CONTROLLERS; j++) demo_tick_states[j].seen_ns = host_ns;
+        assert(demo_tick_call(DEMO_OBJECT, 16666667) == (int32_t)k);
+    }
+    gw64(1200 + 0x3b0, DEMO_CONTEXT);
+    gw32(1200 + 0x3b8, 3);
+    assert(demo_tick_call(1200, 16666667) == 92 && demo_tick_full == full + 2);
+    assert(demo_tick_states[0].object == DEMO_OBJECT);
+    /* states stepped by another thread a few ns after this one read its clock are live, not a second old (the
+       reviewer's control on cc604bdb): the table is full and the carried budget stays */
+    demo_tick_reset(0);
+    for (unsigned k = 0; k < DEMO_TICK_CONTROLLERS; k++)
+        demo_tick_states[k] =
+            (DemoTickState){.object = 3000 + k, .context = 1, .budget = 12345, .seen_ns = host_ns + 5};
+    assert(!demo_tick_state(DEMO_OBJECT, DEMO_CONTEXT, host_ns) && demo_tick_states[0].budget == 12345);
+    assert(!past_second(host_ns, host_ns + 5) && !past_second(host_ns, host_ns - 1000000000) &&
+           past_second(host_ns, host_ns - 1000000001));
+    /* 20 controllers one after another, each playing 30 calls: every one is paced, the table never full */
+    demo_tick_reset(0);
+    for (unsigned n = 0; n < 20; n++) {
+        const u64 controller = 1200 + 16 * n; /* its +3B0 and +3B8 below the context's clock */
+        gw64(controller + 0x3b0, DEMO_CONTEXT);
+        gw32(controller + 0x3b8, 3);
+        gw32(DEMO_CONTEXT + 0x7ec, 0);
+        for (unsigned k = 1; k <= 30; k++) {
+            host_ns += 16666667;
+            assert(demo_tick_call(controller, 16666667) == (int32_t)k);
+        }
+        host_ns += 1000000000;
+    }
+    assert(demo_tick_full == full + 2);
+    demo_tick_reset(0);
+    demo_tick_states[0] = (DemoTickState){.object = DEMO_OBJECT, .context = 999, .budget = 3 * DEMO_TICK_UNIT};
+    assert(demo_tick_call(DEMO_OBJECT, 16666667) == 1 && demo_tick_states[0].context == DEMO_CONTEXT);
+    /* inside the demo probe the probe reads the clock as the tick left it */
+    demo_tick_reset(0);
+    demo_probe_original = demo_tick_step;
+    demo_probe_ns = demo_probe_object = 0;
+    CPU c = {.x = {[0] = DEMO_OBJECT, [1] = 9, [30] = return_pc}, .pc = entry_pc};
+    step.step = 16666667;
+    demo_probe_step(&c, entry_pc);
+    assert(gr32(DEMO_CONTEXT + 0x7ec) == 1 && demo_probe_clock == 1);
+    demo_probe_original = NULL;
+    /* with the demo tick alone the frames are counted too, and its line gives their rate (the reviewer's note on
+       69038158) */
+    {
+        const int probes[2] = {event_probe, demo_probe}, ticked = demo_tick;
+        event_probe = demo_probe = 0;
+        demo_tick = 0;
+        assert(!probe_frames_wanted());
+        demo_tick = 1;
+        assert(probe_frames_wanted());
+        demo_tick_reset(0);
+        demo_tick_ns = 0;
+        logged_count = 0;
+        for (unsigned k = 0; k < 330; k++) {
+            host_ns += 16666667;
+            if (probe_frames_wanted()) probe_frame();
+            (void)demo_tick_call(DEMO_OBJECT, 16666667);
+        }
+        assert(logged_count == 1 && strstr(logged[0], "arceus-demo-tick: seconds=5.00 calls_per_s=60.00 "
+                                                      "units_per_s=60.00 frames_per_s=60.00 held="));
+        event_probe = probes[0];
+        demo_probe = probes[1];
+        demo_tick = ticked;
+        logged_count = 0;
+    }
+    /* with the demo probe alone, the frame count runs and no event probe line comes (the reviewer's note) */
+    const int event = event_probe;
+    event_probe = 0;
+    event_probe_ns = 0;
+    logged_count = 0;
+    for (unsigned k = 0; k < 10; k++) {
+        host_ns += 1000000000;
+        probe_frame();
+    }
+    assert(!logged_count);
+    event_probe = event;
+    demo_tick_original = NULL;
+    step.step = ns;
+    memset(memory, 0, sizeof memory);
+}
+/* The text probe on its real wrappers: a stand-in reveal does a set number of glyph steps through the step's wrapper,
+   as the game's loop does (return address FBFC24, the status word on its stack), and answers 1 while text remains */
+#define TEXT_OBJECT 512
+#define TEXT_STATUS 1800
+static unsigned text_stub_steps, text_stub_answer, text_stub_status;
+static u64 text_stub_caller;
+static void text_glyph_stub(CPU* c, u64 entry) {
+    (void)entry;
+    gw32(c->x[1], text_stub_status);
+    c->x[0] = 1;
+    c->pc = c->x[30];
+}
+static void text_reveal_stub(CPU* c, u64 entry) {
+    assert(entry == entry_pc && c->x[0] == TEXT_OBJECT);
+    for (unsigned k = 0; k < text_stub_steps; k++) {
+        CPU s = {.x = {[0] = TEXT_OBJECT, [1] = TEXT_STATUS, [30] = text_stub_caller}, .pc = entry_pc};
+        text_probe_step(&s, entry_pc);
+        assert(s.pc == text_stub_caller);
+    }
+    c->x[0] = text_stub_answer;
+    c->pc = c->x[30];
+}
+/* The outer text: 2 glyph steps, a reveal of TEXT_INNER (4 steps), then 1 more step */
+#define TEXT_INNER 1200
+static void text_nest_stub(CPU* c, u64 entry) {
+    const u64 text = c->x[0];
+    const unsigned before = text == TEXT_INNER ? 4 : 2;
+    for (unsigned k = 0; k < before; k++) {
+        CPU s = {.x = {[0] = text, [1] = TEXT_STATUS, [30] = text_stub_caller}, .pc = entry_pc};
+        text_probe_step(&s, entry_pc);
+    }
+    if (text != TEXT_INNER) {
+        CPU n = {.x = {[0] = TEXT_INNER, [30] = return_pc}, .pc = entry_pc};
+        text_probe_reveal(&n, entry);
+        assert(text_probe_running == text);
+        CPU s = {.x = {[0] = text, [1] = TEXT_STATUS, [30] = text_stub_caller}, .pc = entry_pc};
+        text_probe_step(&s, entry_pc);
+    }
+    c->x[0] = 1;
+    c->pc = c->x[30];
+}
+static void text_setup_stub(CPU* c, u64 entry) {
+    (void)entry;
+    *GP(c->x[0] + 0x9d) = *GP(c->x[0] + 0xa5) = 0;
+    *GP(c->x[0] + 0xa4) = *GP(c->x[0] + 0xa6) = 4;
+    c->pc = c->x[30];
+}
+static void test_text_probe(void) {
+    memset(memory, 0, sizeof memory);
+    const u64 ns = host_ns, frames = event_probe_frames;
+    const int clocks = clocks_installed;
+    clocks_installed = 1;
+    text_probe_base = 3000 - 0x40f0138ull; /* the speed int at 3000 */
+    gw32(3000, 2);
+    *GP(TEXT_OBJECT + 0x9d) = 0;
+    *GP(TEXT_OBJECT + 0xa4) = 2;
+    text_probe_original[0] = text_reveal_stub;
+    text_probe_original[1] = text_glyph_stub;
+    memset(text_probe_texts, 0, sizeof text_probe_texts);
+    text_probe_calls = text_probe_steps = text_probe_ns = 0;
+    text_probe_seen = 0;
+    text_probe_option = -1; /* as installed with the options word not readable (here: outside the test memory) */
+    text_stub_caller = text_probe_base + 0xfbfc24;
+    text_stub_status = 0;
+    text_stub_answer = 1;
+    logged_count = 0;
+    /* 60 calls a second with 2 steps each for 6 s, then the text ends */
+    for (unsigned k = 0; k < 360; k++) {
+        host_ns += 16666667;
+        event_probe_frames++;
+        text_stub_steps = 2;
+        if (k == 359) text_stub_answer = 0;
+        CPU c = {.x = {[0] = TEXT_OBJECT, [30] = return_pc}, .pc = entry_pc};
+        text_probe_reveal(&c, entry_pc);
+        assert(c.pc == return_pc && c.x[0] == (k == 359 ? 0u : 1u));
+    }
+    assert(logged_count == 3);
+    assert(strstr(logged[0], "arceus-text-probe: text 200 first seen: +9D=0 +A4=2 +A5=0 +A6=0"));
+    assert(strstr(logged[1], "arceus-text-probe: seconds=5.00 reveal_fbfbd0_per_s=60.00 glyph_steps_per_s=120.00 "
+                             "frames_per_s=60.00 texts=1 speed=2 ") &&
+           strstr(logged[1], " +9D=0 +A4=2 ") && strstr(logged[1], " live(+9D/+A4/+A6)=200:0/2/0\n"));
+    assert(strstr(logged[2], "arceus-text-probe: text 200 ended: calls=360 glyph_steps=720 ms=5983.3"));
+    /* steps from another caller, with a status other than 0, or outside a reveal are not counted */
+    const u64 counted = text_probe_steps;
+    text_stub_answer = 1;
+    text_stub_caller = text_probe_base + 0x2b31568;
+    CPU c = {.x = {[0] = TEXT_OBJECT, [30] = return_pc}, .pc = entry_pc};
+    text_probe_reveal(&c, entry_pc);
+    text_stub_caller = text_probe_base + 0xfbfc24;
+    text_stub_status = 1;
+    CPU d = {.x = {[0] = TEXT_OBJECT, [30] = return_pc}, .pc = entry_pc};
+    text_probe_reveal(&d, entry_pc);
+    text_stub_status = 0;
+    CPU s = {.x = {[0] = TEXT_OBJECT, [1] = TEXT_STATUS, [30] = text_stub_caller}, .pc = entry_pc};
+    text_probe_step(&s, entry_pc);
+    assert(text_probe_steps == counted);
+    /* a change of the bytes between two calls gives one line, with the call and the caller */
+    logged_count = 0;
+    text_probe_change_lines = 0;
+    *GP(TEXT_OBJECT + 0xa4) = 4;
+    CPU v = {.x = {[0] = TEXT_OBJECT, [30] = text_probe_base + 0x27379f0}, .pc = entry_pc};
+    host_ns += 16666667;
+    text_probe_reveal(&v, entry_pc);
+    CPU w = {.x = {[0] = TEXT_OBJECT, [30] = text_probe_base + 0x27379f0}, .pc = entry_pc};
+    host_ns += 16666667;
+    text_probe_reveal(&w, entry_pc);
+    assert(logged_count == 1 && strstr(logged[0], "arceus-text-probe: text 200 bytes changed at call ") &&
+           strstr(logged[0], ": +9D 0 -> 0, +A4 2 -> 4, +A6 0 -> 0 (FBFBD0 called from main+27379f0)"));
+    /* the options word [[[main+4279560]]+230]+68: its bits 0-1 at install and on each change, polled each frame */
+    {
+        const u64 probe_base = text_probe_base;
+        text_probe_base = 2000 - 0x4279560ull;
+        gw64(2000, 2100);
+        gw64(2100, 2200);
+        gw64(2200 + 0x230, 2600);
+        gw32(2600 + 0x68, 0x101);
+        text_probe_option = -2;
+        logged_count = 0;
+        text_probe_option_poll(host_ns);
+        text_probe_frame();
+        gw32(2600 + 0x68, 0x102);
+        host_ns += 2000000000;
+        text_probe_frame();
+        gw32(2600 + 0x68, 0x106); /* bit 2 is not the option's */
+        text_probe_frame();
+        assert(logged_count == 2 &&
+               strstr(logged[0], "arceus-text-probe: options word bits 0-1 at install -1 -> 1 at ") &&
+               strstr(logged[1], "arceus-text-probe: options word bits 0-1 1 -> 2 at ") &&
+               strstr(logged[1], " (2.000 s after the previous)"));
+        gw64(2200 + 0x230, 0);
+        text_probe_frame();
+        assert(logged_count == 3 && strstr(logged[2], "bits 0-1 2 -> -1 "));
+        text_probe_base = probe_base;
+        memset(memory + 2000, 0, 1100);
+    }
+    /* the setup FBF57C: its arguments and the language byte before, the bytes it set after, the game's call once */
+    logged_count = 0;
+    text_probe_setup_lines = 0;
+    text_probe_setup_original = text_setup_stub;
+    CPU u = {.x = {[0] = TEXT_OBJECT, [1] = 1, [2] = 0, [30] = return_pc}, .pc = entry_pc};
+    text_probe_setup(&u, entry_pc);
+    assert(u.pc == return_pc && logged_count == 1);
+    assert(strstr(logged[0],
+                  "arceus-text-probe: setup FBF57C text=200 w1=1 w2=0 language=255: +9D=0 +A4=4 +A5=0 +A6=4"));
+    /* a text not seen for more than a second starts a new record in its old slot: no calls or steps carried */
+    text_probe_original[0] = text_reveal_stub;
+    text_stub_steps = 2;
+    text_stub_answer = 1;
+    for (unsigned k = 0; k < 2; k++) { /* the options' 2 s above retired the record: these two make a new one */
+        host_ns += 16666667;
+        CPU e = {.x = {[0] = TEXT_OBJECT, [30] = return_pc}, .pc = entry_pc};
+        text_probe_reveal(&e, entry_pc);
+    }
+    TextProbeText* tp = NULL;
+    for (unsigned k = 0; k < TEXT_PROBE_TEXTS; k++)
+        if (text_probe_texts[k].text == TEXT_OBJECT) tp = &text_probe_texts[k];
+    assert(tp && tp->calls == 2 && tp->steps == 4);
+    const unsigned seen = text_probe_seen;
+    host_ns += 1500000000;
+    CPU g = {.x = {[0] = TEXT_OBJECT, [30] = return_pc}, .pc = entry_pc};
+    text_probe_reveal(&g, entry_pc);
+    assert(tp->text == TEXT_OBJECT && tp->calls == 1 && tp->steps == 2 && tp->first_ns == host_ns);
+    assert(text_probe_seen == seen + 1);
+    /* a record another thread refreshed a few ns after this one read its clock is live: found as it is */
+    tp->last_ns = host_ns + 5;
+    assert(text_probe_text(TEXT_OBJECT, host_ns) == tp && tp->calls == 1 && tp->last_ns == host_ns);
+    /* 16 records of other texts, one not seen for more than a second: a new text takes that one */
+    {
+        TextProbeText saved[TEXT_PROBE_TEXTS];
+        memcpy(saved, text_probe_texts, sizeof saved);
+        for (unsigned k = 0; k < TEXT_PROBE_TEXTS; k++)
+            text_probe_texts[k] = (TextProbeText){.text = 0x8000 + k, .last_ns = host_ns - (k == 11 ? 1000000001 : 0)};
+        assert(text_probe_text(0x9000, host_ns) == &text_probe_texts[11] && text_probe_texts[11].text == 0x9000);
+        text_probe_texts[11].last_ns = host_ns;
+        assert(!text_probe_text(0x9200, host_ns));
+        memcpy(text_probe_texts, saved, sizeof saved);
+    }
+    /* a reveal of another text inside a reveal: each text gets its own glyph steps, the total all of them */
+    text_probe_original[0] = text_nest_stub;
+    const u64 total = text_probe_steps;
+    host_ns += 16666667;
+    CPU o = {.x = {[0] = TEXT_OBJECT, [30] = return_pc}, .pc = entry_pc};
+    text_probe_reveal(&o, entry_pc);
+    assert(o.pc == return_pc && text_probe_running == 0 && text_probe_own == 0);
+    TextProbeText* inner = NULL;
+    for (unsigned k = 0; k < TEXT_PROBE_TEXTS; k++)
+        if (text_probe_texts[k].text == TEXT_INNER) inner = &text_probe_texts[k];
+    assert(tp->calls == 2 && tp->steps == 2 + 3 && inner && inner->calls == 1 && inner->steps == 4);
+    assert(text_probe_steps == total + 7);
+    text_probe_setup_original = NULL;
+    text_probe_original[0] = text_probe_original[1] = NULL;
+    text_probe_base = 0;
+    clocks_installed = clocks;
+    host_ns = ns;
+    event_probe_frames = frames;
+    logged_count = 0;
+    memset(memory, 0, sizeof memory);
+}
+/* The text probe's install with a failed compile, at either site: both stock words back (the text tick's guards read
+   them), each changed range invalidated, nothing published (g_disp is NULL here). The two sites lie 28 MB apart, so
+   this test has a guest space of its own. */
+static void test_text_probe_install(void) {
+    u8* const saved_mem = g_mem;
+    const u64 saved_size = g_as_size, saved_lo = g_code_lo, saved_hi = g_code_hi;
+    const SnxModule* const saved_mod = g_mod;
+    GuestFn* const saved_disp = g_disp;
+    const u64 pc[2] = {0x1000, 0x1000 + 0x2b315e8 - 0xfbfbd0}, base = pc[0] - 0xfbfbd0;
+    g_as_size = pc[1] + 0x1000;
+    g_mem = calloc(1, g_as_size);
+    assert(g_mem);
+    static const u32 words[2][5][2] = {
+        {{0, 0xd100c3ff}, {0x10, 0xaa0003f3}, {0x24, 0xb9418a68}, {0x12c, 0x7100053f}, {0x158, 0x17ffffe7}},
+        {{0, 0xfc1b0fe8}, {0x3c, 0xaa0103f4}, {0x18, 0xb900003f}, {0x868, 0xd65f03c0}, {0x18, 0xb900003f}},
+    };
+    for (unsigned k = 0; k < 2; k++)
+        for (unsigned w = 0; w < 5; w++) gw32(pc[k] + words[k][w][0], words[k][w][1]);
+    static const u64 fn_lo[2] = {0x1000, 0x1000 + 0x2b315e8 - 0xfbfbd0};
+    static const u32 fn_len[2] = {0x15c, 0x9c4};
+    static u8 stale[2];
+    static const GuestFn entries[1] = {text_glyph_stub};
+    const SnxModule module = {.nfns = 2, .fn_lo = fn_lo, .fn_len = fn_len, .stale = stale, .entry_fn = entries};
+    g_mod = &module;
+    g_code_lo = pc[0];
+    g_code_hi = pc[1] + 0x9c4;
+    g_disp = NULL;
+    u8 before[2][0x9c4];
+    for (unsigned k = 0; k < 2; k++) memcpy(before[k], GP(pc[k]), sizeof before[k]);
+    flag("SNX_ARCEUS_TEXT_PROBE", "1");
+    jit_stub_on = 1;
+    for (unsigned failed = 0; failed < 2; failed++) {
+        jit_bodies[0] = failed ? text_glyph_stub : NULL;
+        jit_bodies[1] = NULL;
+        jit_waits = jit_changes = 0;
+        text_probe_init(base);
+        assert(!text_probe && !text_probe_base && !text_probe_original[0] && !text_probe_original[1]);
+        for (unsigned k = 0; k < 2; k++) assert(!memcmp(before[k], GP(pc[k]), sizeof before[k]));
+        /* the compiles in order, then one change for each site put back */
+        assert(jit_waits == failed + 1 && jit_changes == 2 * (failed + 1));
+        if (!failed) assert(jit_changed[0] == pc[0] && jit_changed[1] == pc[0]);
+        else assert(jit_changed[0] == pc[0] && jit_changed[1] == pc[1] && jit_changed[2] == pc[0] &&
+                    jit_changed[3] == pc[1]);
+    }
+    jit_stub_on = 0;
+    unset_flag("SNX_ARCEUS_TEXT_PROBE");
+    free(g_mem);
+    g_mem = saved_mem;
+    g_as_size = saved_size;
+    g_code_lo = saved_lo;
+    g_code_hi = saved_hi;
+    g_mod = saved_mod;
+    g_disp = saved_disp;
+}
+/* The demo and event probes' installs with a failed compile: the stock word back (the demo and event ticks' guards
+   read it), the range invalidated again, nothing installed. Each in a guest space of its own. */
+static void test_probe_compile_restore(void) {
+    u8* const saved_mem = g_mem;
+    const u64 saved_size = g_as_size, saved_lo = g_code_lo, saved_hi = g_code_hi, saved_base = main_base;
+    const SnxModule* const saved_mod = g_mod;
+    GuestFn* const saved_disp = g_disp;
+    static u8 stale[1];
+    static const GuestFn entries[1] = {text_glyph_stub};
+    jit_stub_on = 1;
+    /* the demo probe: the census's B at +1D8 */
+    {
+        const u64 pc = 0x1000, size = 0x1154, base = pc - 0x1458300;
+        g_as_size = pc + size + 0x1000;
+        g_mem = calloc(1, g_as_size);
+        assert(g_mem);
+        gw32(pc, 0xd10343ff);
+        gw32(pc + 0x1d8, 0x14000069);
+        static u64 fn_lo[1];
+        static u32 fn_len[1];
+        fn_lo[0] = pc;
+        fn_len[0] = (u32)size;
+        const SnxModule module = {.nfns = 1, .fn_lo = fn_lo, .fn_len = fn_len, .stale = stale, .entry_fn = entries};
+        g_mod = &module;
+        g_code_lo = pc;
+        g_code_hi = pc + size;
+        g_disp = NULL;
+        jit_bodies[0] = jit_bodies[1] = NULL;
+        jit_waits = jit_changes = 0;
+        demo_probe = 0;
+        flag("SNX_ARCEUS_DEMO_PROBE", "1");
+        demo_probe_init(base);
+        unset_flag("SNX_ARCEUS_DEMO_PROBE");
+        assert(!demo_probe && !demo_probe_original && gr32(pc + 0x1d8) == 0x14000069);
+        assert(jit_waits == 1 && jit_changes == 2 && jit_changed[0] == pc && jit_changed[1] == pc);
+        free(g_mem);
+    }
+    /* the event probe: the job's MOV at +A4; the resume's site has no stock words, so its guard refuses it */
+    {
+        const u64 pc = 0x1000, base = pc - 0x15ba460;
+        g_as_size = pc + 0x2000;
+        g_mem = calloc(1, g_as_size);
+        assert(g_mem);
+        gw32(pc, 0xd10703ff);
+        gw32(pc + 0xa4, 0xaa0003f3);
+        gw32(pc + 0x134, 0xd65f03c0);
+        static u64 fn_lo[1];
+        static u32 fn_len[1];
+        fn_lo[0] = pc;
+        fn_len[0] = 0x138;
+        const SnxModule module = {.nfns = 1, .fn_lo = fn_lo, .fn_len = fn_len, .stale = stale, .entry_fn = entries};
+        g_mod = &module;
+        g_code_lo = pc;
+        g_code_hi = pc + 0x1000;
+        g_disp = NULL;
+        main_base = base;
+        jit_bodies[0] = jit_bodies[1] = NULL;
+        jit_waits = jit_changes = 0;
+        event_probe = 0;
+        event_probe_original[0] = event_probe_original[1] = NULL;
+        flag("SNX_ARCEUS_EVENT_PROBE", "1");
+        event_probe_init();
+        unset_flag("SNX_ARCEUS_EVENT_PROBE");
+        assert(!event_probe && !event_probe_original[0] && !event_probe_original[1] && gr32(pc + 0xa4) == 0xaa0003f3);
+        assert(jit_waits == 1 && jit_changes == 2 && jit_changed[0] == pc && jit_changed[1] == pc);
+        free(g_mem);
+    }
+    jit_stub_on = 0;
+    logged_count = 0;
+    g_mem = saved_mem;
+    g_as_size = saved_size;
+    g_code_lo = saved_lo;
+    g_code_hi = saved_hi;
+    main_base = saved_base;
+    g_mod = saved_mod;
+    g_disp = saved_disp;
+}
+/* TEXT_TICK on its real wrappers: a stand-in reveal with the game's do-while loop (the step from FBFC24, counted while
+   it answers 1 with status 0, up to +A4), and a stand-in step that counts the delay in +9E, moves the cursor +100 and
+   the state +A8, as a glyph does */
+#define TT_A 512
+#define TT_B 1024
+#define TT_STATUS 1800
+static unsigned tt_answer;
+static void tt_step(CPU* c, u64 entry) {
+    (void)entry;
+    const u64 t = c->x[0];
+    gw32(c->x[1], 0);
+    *GP(t + 0x9e) = (u8)(*GP(t + 0x9e) + 1);
+    gw32(t + 0x100, gr32(t + 0x100) + 1);
+    gw32(t + 0xa8, 3);
+    c->x[0] = 1;
+    c->pc = c->x[30];
+}
+static void tt_reveal(CPU* c, u64 entry) {
+    const u64 t = c->x[0];
+    unsigned n = 0;
+    do {
+        CPU s = {.x = {[0] = t, [1] = TT_STATUS, [30] = main_base + 0xfbfc24}, .pc = entry};
+        text_tick_step(&s, entry);
+        assert(s.pc == main_base + 0xfbfc24 && gr32(TT_STATUS) == 0 && s.x[0] == 1);
+    } while (++n < *GP(t + 0xa4));
+    c->x[0] = tt_answer;
+    c->pc = c->x[30];
+}
+/* A stand-in reveal that first reveals tt_inner through the wrapper (once, not inside itself), then runs its own loop */
+static u64 tt_inner;
+static unsigned tt_nesting;
+static void tt_reveal_nest(CPU* c, u64 entry) {
+    if (tt_inner && !tt_nesting) {
+        tt_nesting++;
+        CPU n = {.x = {[0] = tt_inner, [30] = return_pc}, .pc = entry};
+        text_tick_reveal(&n, entry);
+        assert(n.pc == return_pc);
+        tt_nesting--;
+    }
+    tt_reveal(c, entry);
+}
+/* one call of T's reveal; the glyphs it made */
+static unsigned tt_call(u64 t) {
+    const u32 before = gr32(t + 0x100);
+    CPU c = {.x = {[0] = t, [30] = return_pc}, .pc = entry_pc};
+    text_tick_reveal(&c, entry_pc);
+    assert(c.pc == return_pc);
+    return gr32(t + 0x100) - before;
+}
+static void tt_reset(void) {
+    memset(text_tick_states, 0, sizeof text_tick_states);
+    for (unsigned k = 0; k < 2; k++) {
+        const u64 t = k ? TT_B : TT_A;
+        memset(memory + t, 0, 0x110);
+        gw64(t + 0x78, 0x7000 + k);
+        *GP(t + 0xa4) = 2;
+    }
+    tt_answer = 1;
+}
+static void tt_frame(u64 ns) {
+    step.step = ns;
+    __atomic_add_fetch(&frame_step_frames, 1, __ATOMIC_RELEASE);
+}
+/* The waiting text's step (TEXT_TICK_END): a stand-in reveal with FBFBD0's loop as the game has it. Status 1 ends it,
+   another non-zero status loops uncounted, status 0 with answer 1 counts to +A4, status 0 with another answer ends it,
+   and the reveal answers the last answer. A step for a shown text (+A8 and +BC 0) answers tt_shown and writes no T */
+static u32 tt_shown;
+static unsigned tt_shown_steps;
+static void tt_step_shown(CPU* c, u64 entry) {
+    (void)entry;
+    gw32(c->x[1], 0);
+    c->x[0] = tt_shown;
+    c->x[30] = 0xdead; /* a body may leave X30 changed: the wrapper keeps the return it was called with */
+    tt_shown_steps++;
+}
+static void tt_reveal_game(CPU* c, u64 entry) {
+    const u64 t = c->x[0];
+    unsigned n = 0;
+    u64 answer;
+    for (;;) {
+        CPU s = {.x = {[0] = t, [1] = TT_STATUS, [30] = main_base + 0xfbfc24}, .pc = entry};
+        text_tick_step(&s, entry);
+        answer = s.x[0];
+        const u32 status = gr32(TT_STATUS);
+        if (status == 1) break;
+        if (status) continue;
+        if (answer != 1 || ++n >= *GP(t + 0xa4)) break;
+    }
+    c->x[0] = answer;
+    c->pc = c->x[30];
+}
+/* eight frames at 120 FPS of T's reveal: its answers, one digit a frame */
+static void tt_end_frames(char out[9]) {
+    for (unsigned k = 0; k < 8; k++) {
+        tt_frame(8333334);
+        CPU c = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+        text_tick_reveal(&c, entry_pc);
+        out[k] = (char)('0' + c.x[0]);
+    }
+    out[8] = 0;
+}
+static void test_text_tick_end(void) {
+    char seen[9];
+    memset(memory, 0, sizeof memory);
+    const u64 ns = step.step, frames = frame_step_frames, base = main_base;
+    main_base = 0x10000;
+    text_tick_original[0] = tt_reveal_game;
+    text_tick_original[1] = tt_step_shown;
+    /* the key: on when unset, off for 0 only, and the totals start at 0 */
+    const char* const values[7] = {NULL, "0", "1", "3", "", "2", "00"};
+    const int forms[7] = {3, 0, 3, 3, 3, 3, 3};
+    for (unsigned k = 0; k < 7; k++) {
+        if (values[k]) flag("SNX_ARCEUS_TEXT_TICK_END", values[k]);
+        else unset_flag("SNX_ARCEUS_TEXT_TICK_END");
+        text_tick_end_passed = text_tick_end_held = text_tick_end_kept_back = 9;
+        text_tick_end_read();
+        assert(text_tick_end == forms[k] && !text_tick_end_passed && !text_tick_end_held && !text_tick_end_kept_back);
+    }
+    unset_flag("SNX_ARCEUS_TEXT_TICK_END");
+    /* 0, a shown text waiting (the game answers 0): the skipped frames answer 1, the 0 and 1 of the stuck box */
+    tt_reset();
+    tt_shown = 0, tt_shown_steps = 0, text_tick_end = 0;
+    tt_end_frames(seen);
+    assert(!strcmp(seen, "01110111") && tt_shown_steps == 2);
+    /* 3: every wait runs the game's step on every frame, a revealing text is skipped as today */
+    text_tick_end = 3, text_tick_end_passed = 0;
+    const struct { u32 answer; const char* seen; unsigned steps; } waits[4] = {
+        {0, "00000000", 8}, /* the end-of-text wait (the save box) */
+        {2, "22222222", 8}, /* a page break */
+        {4, "44444444", 8}, /* closed */
+        {1, "11111111", 4}, /* revealing: the ticks only, two steps each (+A4 2) */
+    };
+    for (unsigned k = 0; k < 4; k++) {
+        tt_reset();
+        tt_shown = waits[k].answer, tt_shown_steps = 0;
+        tt_end_frames(seen);
+        assert(!strcmp(seen, waits[k].seen) && tt_shown_steps == waits[k].steps);
+    }
+    assert(text_tick_end_passed == 3 * 6);
+    /* 3, a wait that ends: once the step answers 1 again the frames after it are skipped */
+    tt_reset();
+    tt_shown = 2, tt_shown_steps = 0;
+    tt_frame(8333334);
+    CPU w = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+    text_tick_reveal(&w, entry_pc);
+    assert(w.x[0] == 2 && tt_shown_steps == 1);
+    tt_shown = 1; /* the press: the next real step goes on revealing */
+    tt_end_frames(seen);
+    assert(!strcmp(seen, "11111111") && tt_shown_steps == 1 + 1 + 2 * 2); /* that frame's step, then 2 ticks of 2 */
+    /* a real step after its reveal ended (no reveal running): its answer is not kept (the reviewer's N3), so a
+       revealing text's next skipped frame is still skipped */
+    tt_reset();
+    tt_shown = 1, tt_shown_steps = 0;
+    tt_frame(8333334);
+    CPU r0 = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+    text_tick_reveal(&r0, entry_pc);
+    assert(r0.x[0] == 1 && tt_shown_steps == 2);
+    tt_shown = 4;
+    CPU r = {.x = {[0] = TT_A, [1] = TT_STATUS, [30] = main_base + 0xfbfc24}, .pc = entry_pc};
+    text_tick_step(&r, entry_pc);
+    assert(r.x[0] == 4 && tt_shown_steps == 3);
+    tt_frame(8333334);
+    CPU r1 = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+    text_tick_reveal(&r1, entry_pc);
+    assert(r1.x[0] == 1 && tt_shown_steps == 3);
+    /* a skipped step of another T than the reveal's (A's state kept 0), or with no reveal running: 1 */
+    tt_shown = 0;
+    tt_reset();
+    tt_end_frames(seen);
+    TextTickState* a_state = NULL;
+    for (unsigned k = 0; k < TEXT_TICK_TEXTS; k++)
+        if (text_tick_states[k].text == TT_A) a_state = &text_tick_states[k];
+    assert(a_state && a_state->answered && a_state->answer == 0);
+    for (unsigned k = 0; k < 2; k++) {
+        text_tick_current = k ? NULL : a_state;
+        text_tick_skip = TT_B;
+        CPU o = {.x = {[0] = TT_B, [1] = TT_STATUS, [30] = main_base + 0xfbfc24}, .pc = entry_pc};
+        text_tick_step(&o, entry_pc);
+        assert(o.x[0] == 1 && o.pc == main_base + 0xfbfc24);
+    }
+    /* A's kept answer is A's own: a real step of a nested B, or of A from outside the reveal loop, keeps nothing */
+    text_tick_skip = 0, text_tick_current = a_state, tt_shown = 4;
+    const u64 from[2][2] = {{TT_B, main_base + 0xfbfc24}, {TT_A, main_base + 0xfbfc28}};
+    for (unsigned k = 0; k < 2; k++) {
+        CPU n = {.x = {[0] = from[k][0], [1] = TT_STATUS, [30] = from[k][1]}, .pc = entry_pc};
+        text_tick_step(&n, entry_pc);
+        assert(n.x[0] == 4 && a_state->answer == 0);
+    }
+    /* the step's own test leaves on a count past the threshold, also at 255 where the stored +1 would wrap */
+    assert(text_auto_completes((TextAuto){.count = 255, .threshold = 37}));
+    assert(!text_auto_completes((TextAuto){.count = 5, .threshold = 37}));
+    text_tick_skip = 0, text_tick_current = NULL;
+    text_tick_end = 0;
+    text_tick_original[0] = text_tick_original[1] = NULL;
+    memset(text_tick_states, 0, sizeof text_tick_states);
+    main_base = base, step.step = ns, frame_step_frames = frames;
+    memset(memory, 0, sizeof memory);
+}
+/* The hold: a step with the game's waits. A press (tt_press) leaves. In the end wait (+A8 0) modes 2 and 3 count +A3
+   toward +A2 as 2B31D44 does, or store tt_count when set. Leaving sets tt_left and answers 4, the end wait 0, a page
+   break (+A8 2) 2, and +BC set 0 with no count (2B31634). tt_mode, when set, goes to +90 with a count (a new setup).
+   The count leaves when +A3 > +A2, else it stores +A3 + 1 and leaves when +A2 is below that */
+static int tt_press, tt_left, tt_count = -1, tt_mode = -1;
+static void tt_step_auto(CPU* c, u64 entry) {
+    (void)entry;
+    const u64 t = c->x[0];
+    gw32(c->x[1], 0);
+    c->x[30] = 0xdead;
+    const u32 mode = gr32(t + 0x90), state = gr32(t + 0xa8);
+    int leave = tt_press;
+    if (!leave && !state && !gr32(t + 0xbc) && (mode == 2 || mode == 3)) {
+        const u8 count = *GP(t + 0xa3), threshold = *GP(t + 0xa2);
+        if (tt_count >= 0) *GP(t + 0xa3) = (u8)tt_count;
+        else if (tt_mode >= 0) *GP(t + 0xa3) = (u8)(count + 1), gw32(t + 0x90, (u32)tt_mode);
+        else if (count > threshold) leave = 1;
+        else {
+            *GP(t + 0xa3) = (u8)(count + 1);
+            leave = threshold < (u8)(count + 1);
+        }
+    }
+    if (leave) tt_left = 1, gw32(t + 0xa8, 9);
+    c->x[0] = leave ? 4 : state == 2 ? 2 : 0;
+}
+/* frames at 120 FPS of a waiting T until it leaves (at most n): the frame it left on, -1 if it did not, and +A3 after
+   each frame */
+static int tt_auto_run(int end, u32 mode, u8 threshold, u8 count, int press_at, unsigned n, u8* counts) {
+    tt_reset();
+    text_tick_end = end, tt_left = 0;
+    gw32(TT_A + 0x90, mode);
+    *GP(TT_A + 0xa2) = threshold, *GP(TT_A + 0xa3) = count;
+    for (unsigned k = 0; k < n; k++) {
+        tt_frame(8333334);
+        tt_press = (int)k == press_at;
+        CPU c = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+        text_tick_reveal(&c, entry_pc);
+        assert(c.pc == return_pc);
+        if (counts) counts[k] = *GP(TT_A + 0xa3);
+        if (tt_left) {
+            tt_press = 0;
+            return (int)k;
+        }
+    }
+    tt_press = 0;
+    return -1;
+}
+static void test_text_tick_hold(void) {
+    memset(memory, 0, sizeof memory);
+    const u64 ns = step.step, frames = frame_step_frames, base = main_base;
+    main_base = 0x10000;
+    text_tick_original[0] = tt_reveal_game;
+    text_tick_original[1] = tt_step_auto;
+    /* check (a): a mode 2 or 3 text leaves on the same frame with END=3 as with the tick alone, and +A3 is the same
+       after every frame. Thresholds 0, 1, 2, 5, 37 and 255 (a byte that wraps: never), counts from 0 and past */
+    const u8 thresholds[6] = {0, 1, 2, 5, 37, 255};
+    for (u32 mode = 2; mode <= 3; mode++)
+        for (unsigned k = 0; k < 6; k++)
+            for (unsigned past = 0; past < 2; past++) {
+                const u8 count = past ? (u8)(thresholds[k] == 255 ? 255 : thresholds[k] + 1) : 0;
+                static u8 alone[1100], hold[1100]; /* 255 runs past the byte's wrap (256 ticks, 1024 frames) */
+                const unsigned n = thresholds[k] == 255 ? 1100 : 200;
+                memset(alone, 0, sizeof alone), memset(hold, 0, sizeof hold);
+                const int a = tt_auto_run(0, mode, thresholds[k], count, -1, n, alone);
+                text_tick_end_held = text_tick_end_kept_back = 0;
+                const int h = tt_auto_run(3, mode, thresholds[k], count, -1, n, hold);
+                assert(a == h && !memcmp(alone, hold, sizeof alone));
+                const unsigned th = thresholds[k];
+                if (th == 255) assert(a == -1); /* the step's byte wraps from 255 to 0 */
+                else assert(a == (past ? 0 : 4 * (int)th)); /* the tick on frame 4 x +A2 leaves */
+                /* three extra frames a tick are held, and the three before the leaving tick are kept back: there the
+                   loop counts the skipped step's 1 up to +A4 (2), so 6 calls */
+                if (!past)
+                    assert(th == 255 ? text_tick_end_held == 825 && !text_tick_end_kept_back
+                                     : text_tick_end_held == (th ? 3 * (th - 1) : 0) &&
+                                           text_tick_end_kept_back == (th ? 6u : 0));
+            }
+    /* a press on any frame of the wait is seen on that frame with END=3: modes 0 and 1 (no count), and a counting
+       mode 2 far from its end. With the tick alone only on a tick frame (every fourth) */
+    const u32 modes[3] = {0, 1, 2};
+    for (unsigned m = 0; m < 3; m++)
+        for (int k = 1; k < 8; k++) {
+            assert(tt_auto_run(3, modes[m], 200, 0, k, 8, NULL) == k);
+            assert(tt_auto_run(0, modes[m], 200, 0, k, 8, NULL) == (k % 4 ? -1 : k));
+        }
+    /* a fresh count in the wait (the game writing +A3 itself, not +1) is kept, not put back */
+    tt_auto_run(3, 2, 200, 0, -1, 1, NULL);
+    tt_count = 9;
+    tt_frame(8333334);
+    CPU f = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+    text_tick_reveal(&f, entry_pc);
+    tt_count = -1;
+    assert(*GP(TT_A + 0xa3) == 9);
+    /* and a count of +1 that comes with another mode is not the same wait: kept too */
+    tt_auto_run(3, 2, 200, 0, -1, 1, NULL);
+    tt_mode = 3;
+    tt_frame(8333334);
+    CPU g = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+    text_tick_reveal(&g, entry_pc);
+    tt_mode = -1;
+    assert(*GP(TT_A + 0xa3) == 2 && gr32(TT_A + 0x90) == 3);
+    /* a page break (+A8 2) of a mode 2 text is no auto-advance wait: a press there is seen on any frame with END=3,
+       whatever +A3 and +A2 hold */
+    for (int k = 1; k < 8; k++) {
+        tt_reset();
+        text_tick_end = 3, tt_left = 0;
+        gw32(TT_A + 0x90, 2), gw32(TT_A + 0xa8, 2);
+        int left = -1;
+        for (int f8 = 0; f8 < 8 && left < 0; f8++) {
+            tt_frame(8333334);
+            tt_press = f8 == k;
+            CPU p = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+            text_tick_reveal(&p, entry_pc);
+            if (tt_left) left = f8;
+        }
+        tt_press = 0;
+        assert(left == k);
+    }
+    /* +BC set in a mode 2 text with a count that would complete: no auto-advance wait, so nothing is held or kept
+       back and a press on any frame is seen with END=3 */
+    for (int k = 1; k < 8; k++) {
+        tt_reset();
+        text_tick_end = 3, tt_left = 0, text_tick_end_held = text_tick_end_kept_back = 0;
+        gw32(TT_A + 0x90, 2), gw32(TT_A + 0xbc, 1);
+        int left = -1;
+        for (int f8 = 0; f8 < 8 && left < 0; f8++) {
+            tt_frame(8333334);
+            tt_press = f8 == k;
+            CPU b = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+            text_tick_reveal(&b, entry_pc);
+            if (tt_left) left = f8;
+        }
+        tt_press = 0;
+        assert(left == k && !text_tick_end_held && !text_tick_end_kept_back && !*GP(TT_A + 0xa3));
+    }
+    /* 0: +A3 is the game's own, counted on the ticks only, never written back */
+    u8 counts[8];
+    text_tick_end_held = 0;
+    tt_auto_run(0, 2, 200, 0, -1, 8, counts);
+    assert(!memcmp(counts, "\1\1\1\1\2\2\2\2", 8) && !text_tick_end_held);
+    text_tick_end = 0;
+    text_tick_original[0] = text_tick_original[1] = NULL;
+    memset(text_tick_states, 0, sizeof text_tick_states);
+    main_base = base, step.step = ns, frame_step_frames = frames;
+    memset(memory, 0, sizeof memory);
+}
+static void test_text_tick(void) {
+    memset(memory, 0, sizeof memory);
+    const u64 ns = step.step, frames = frame_step_frames, base = main_base;
+    main_base = 0x10000;
+    text_tick_original[0] = tt_reveal;
+    text_tick_original[1] = tt_step;
+    /* 30 FPS: every call a tick, 2 glyphs a call as the game */
+    tt_reset();
+    for (unsigned k = 0; k < 30; k++) {
+        tt_frame(33333334);
+        assert(tt_call(TT_A) == 2);
+    }
+    /* 60 FPS: a tick every other frame; on the other frames nothing of T moves, and the reveal still answers */
+    tt_reset();
+    for (unsigned k = 0; k < 12; k++) {
+        tt_frame(16666667);
+        u8 before[0x110];
+        memcpy(before, memory + TT_A, sizeof before);
+        const unsigned glyphs = tt_call(TT_A);
+        assert(glyphs == (k % 2 ? 0u : 2u)); /* the first call a tick */
+        if (!glyphs) assert(!memcmp(before, memory + TT_A, sizeof before));
+    }
+    /* two T a frame, each called twice in it: one decision a frame each, its budget fed once (research 13:50) */
+    tt_reset();
+    unsigned a = 0, b = 0;
+    for (unsigned k = 0; k < 60; k++) {
+        tt_frame(16666667);
+        a += tt_call(TT_A) + tt_call(TT_A);
+        b += tt_call(TT_B);
+    }
+    assert(a == 30 * 4 && b == 30 * 2);
+    /* a fast finish (+A4 100) and the whole page (255) on a frame that is not a tick run the game's steps */
+    tt_reset();
+    tt_frame(16666667);
+    (void)tt_call(TT_A);
+    tt_frame(16666667);
+    *GP(TT_A + 0xa4) = 100;
+    assert(tt_call(TT_A) == 100);
+    tt_frame(16666667);
+    tt_frame(16666667);
+    *GP(TT_A + 0xa4) = 255;
+    assert(tt_call(TT_A) == 255);
+    /* a step from another return address runs */
+    tt_reset();
+    tt_frame(16666667);
+    (void)tt_call(TT_A);
+    tt_frame(16666667);
+    text_tick_skip = TT_A;
+    CPU s = {.x = {[0] = TT_A, [1] = TT_STATUS, [30] = main_base + 0x2b31568}, .pc = entry_pc};
+    text_tick_step(&s, entry_pc);
+    text_tick_skip = 0;
+    assert(gr32(TT_A + 0x100) == 3);
+    /* a reveal inside another runs as today, without the outer one's skip (CodeRabbit on 47a62a26):
+       (1) B nested in A on A's tick frame, in a frame that is not B's own tick, still makes its 2 glyphs */
+    text_tick_original[0] = tt_reveal_nest;
+    tt_reset();
+    tt_inner = 0;
+    tt_frame(16666667);
+    assert(tt_call(TT_B) == 2);
+    tt_frame(16666667);
+    assert(tt_call(TT_B) == 0); /* B's own decision this frame: no tick */
+    tt_inner = TT_B;
+    u32 inner_before = gr32(TT_B + 0x100);
+    assert(tt_call(TT_A) == 2 && gr32(TT_B + 0x100) - inner_before == 2);
+    /* (2) A nested in A on a frame that is not A's tick: the inner reveal's glyphs run, the outer one's are skipped */
+    tt_reset();
+    tt_inner = 0;
+    tt_frame(16666667);
+    assert(tt_call(TT_A) == 2);
+    tt_frame(16666667);
+    tt_inner = TT_A;
+    assert(tt_call(TT_A) == 2);
+    assert(!text_tick_skip && !text_tick_depth);
+    tt_inner = 0;
+    text_tick_original[0] = tt_reveal;
+    /* a T paused for a frame and resumed starts fresh, its first call a tick (where the old state would skip); one
+       called in consecutive frames keeps its state */
+    tt_reset();
+    tt_frame(16666667);
+    assert(tt_call(TT_A) == 2);
+    tt_frame(16666667);
+    assert(tt_call(TT_A) == 0);
+    tt_frame(16666667);
+    assert(tt_call(TT_A) == 2);
+    tt_frame(16666667); /* not called in this frame */
+    tt_frame(16666667);
+    assert(tt_call(TT_A) == 2);
+    tt_frame(16666667);
+    assert(tt_call(TT_A) == 0);
+    /* a new text at the same T ([T +78] changed) is fresh too */
+    tt_frame(16666667);
+    gw64(TT_A + 0x78, 0x7100);
+    assert(tt_call(TT_A) == 2);
+    /* 100 texts one after another, each shown 5 frames, beside a T shown in every frame: with 16 states the table
+       never runs out (research's retirement ruling) */
+    memset(text_tick_states, 0, sizeof text_tick_states);
+    u64 frame = 1000;
+    for (unsigned k = 0; k < 100; k++)
+        for (unsigned f = 0; f < 5; f++, frame++) {
+            assert(text_tick_state(TT_B, 1, frame));
+            assert(text_tick_state(0x100000 + 0x200 * k, 1, frame));
+        }
+    /* a full table takes a state not seen in the previous frame either, never one seen then (it may be called later
+       in this frame): 14 seen this frame, one in the previous frame, one before that */
+    for (unsigned k = 0; k < TEXT_TICK_TEXTS; k++)
+        text_tick_states[k] = (TextTickState){.text = 3000 + k, .generation = 1,
+                                              .last = k == 7 ? frame - 1 : k == 9 ? frame - 2 : frame};
+    TextTickState* taken = text_tick_state(0x200000, 1, frame);
+    assert(taken == &text_tick_states[9] && taken->fresh && taken->text == 0x200000);
+    assert(!text_tick_state(0x200200, 1, frame) && text_tick_states[7].text == 3000 + 7);
+    /* 17 texts shown every frame, the one without a state called first: the 16 keep their states and budgets, and
+       only the 17th reveals as today (the cascade CodeRabbit found on PR #52) */
+    for (unsigned k = 0; k < TEXT_TICK_TEXTS; k++)
+        text_tick_states[k] = (TextTickState){.text = 3000 + k, .generation = 1, .last = frame - 1};
+    for (unsigned f = 0; f < 8; f++, frame++) {
+        assert(!text_tick_state(0x300000, 1, frame));
+        for (unsigned k = 0; k < TEXT_TICK_TEXTS; k++) {
+            TextTickState* kept = text_tick_state(3000 + k, 1, frame);
+            assert(kept == &text_tick_states[k] && !kept->fresh);
+        }
+    }
+    /* every state seen this frame: the new T reveals as today, counted */
+    tt_reset();
+    tt_frame(16666667);
+    const u64 now = __atomic_load_n(&frame_step_frames, __ATOMIC_ACQUIRE);
+    for (unsigned k = 0; k < TEXT_TICK_TEXTS; k++)
+        text_tick_states[k] = (TextTickState){.text = 3000 + k, .generation = 1, .last = now};
+    const u64 full = text_tick_full;
+    assert(tt_call(TT_A) == 2 && text_tick_full == full + 1);
+    /* with the text probe: the reveal inside the probe's, the step outside it, as text_tick_init chains them, so the
+       probe counts only the glyphs made (60 in 60 calls at 60 FPS: 30 ticks of 2) */
+    tt_reset();
+    text_probe_base = main_base;
+    text_probe_original[0] = text_tick_reveal;
+    text_tick_original[0] = tt_reveal;
+    text_tick_original[1] = text_probe_step;
+    text_probe_original[1] = tt_step;
+    const u64 probed = text_probe_steps;
+    for (unsigned k = 0; k < 60; k++) {
+        tt_frame(16666667);
+        CPU c = {.x = {[0] = TT_A, [30] = return_pc}, .pc = entry_pc};
+        text_probe_reveal(&c, entry_pc);
+    }
+    assert(text_probe_steps - probed == 60 && gr32(TT_A + 0x100) == 60);
+    text_probe_original[0] = text_probe_original[1] = NULL;
+    text_probe_base = 0;
+    text_tick_original[0] = text_tick_original[1] = NULL;
+    memset(text_tick_states, 0, sizeof text_tick_states);
+    main_base = base;
+    step.step = ns;
+    frame_step_frames = frames;
+    memset(memory, 0, sizeof memory);
+}
+/* EVENT_TICK-2's decision on the measured step: runs over frame times, the budget never above two ticks */
+static unsigned event_decide_runs(const u64* steps, unsigned count, unsigned repeat, char* pattern, u64* cut_total) {
+    ScriptTick t = {0};
+    unsigned runs = 0, n = 0;
+    *cut_total = 0;
+    for (unsigned r = 0; r < repeat; r++)
+        for (unsigned k = 0; k < count; k++, n++) {
+            u64 cut;
+            const int run = event_tick_decide(&t, n + 1, steps[k], &cut);
+            *cut_total += cut;
+            assert(event_tick_decide(&t, n + 1, steps[k], &cut) == run && !cut); /* once a frame */
+            assert(t.budget >= -SCRIPT_TICK_NS / 2 && t.budget <= 2 * SCRIPT_TICK_NS); /* half a step early at most */
+            runs += (unsigned)run;
+            if (pattern && n < 63) pattern[n] = run ? '1' : '0', pattern[n + 1] = 0;
+        }
+    return runs;
+}
+static void test_event_tick_decide(void) {
+    char pattern[64];
+    u64 cut;
+    /* steady 19.2 ms frames (52 a second): 30 runs a second */
+    static const u64 steady[1] = {19200000};
+    assert(event_decide_runs(steady, 1, 52, NULL, &cut) == 30);
+    /* 2, 2, 53.6 ms (51 frames, 979 ms): 28 runs with nothing cut, where the 1/30 s cap gave 19 */
+    static const u64 uneven[3] = {2000000, 2000000, 53600000};
+    const unsigned runs = event_decide_runs(uneven, 3, 17, NULL, &cut);
+    assert(runs >= 28 && runs <= 29 && !cut);
+    {
+        ScriptTick t = {0};
+        unsigned old = 0;
+        for (unsigned k = 0; k < 51; k++) old += (unsigned)script_tick_decide(&t, k + 1, uneven[k % 3]);
+        assert(old <= 19);
+    }
+    /* 16.67 ms: every other frame, 2 and 2 apart; 33.33 ms and 35 ms: every frame */
+    static const u64 sixty[1] = {16666667}, thirty[1] = {33333334}, slow[1] = {35000000};
+    (void)event_decide_runs(sixty, 1, 12, pattern, &cut);
+    assert(!strcmp(pattern, "010101010101"));
+    (void)event_decide_runs(thirty, 1, 12, pattern, &cut);
+    assert(!strcmp(pattern, "111111111111"));
+    (void)event_decide_runs(slow, 1, 12, pattern, &cut);
+    assert(!strcmp(pattern, "111111111111"));
+    /* one 100 ms frame at 60 FPS: its three ticks caught up one a frame, then every other frame again, nothing cut */
+    static const u64 hitch[13] = {16666667, 16666667, 16666667, 16666667, 100000000, 16666667, 16666667, 16666667,
+                                  16666667, 16666667, 16666667, 16666667, 16666667};
+    (void)event_decide_runs(hitch, 13, 1, pattern, &cut);
+    assert(!strcmp(pattern, "0101111110101") && !cut);
+    /* steady 100 ms frames: a run every frame, and what one run a frame cannot take is cut above two ticks */
+    static const u64 ten[1] = {100000000};
+    (void)event_decide_runs(ten, 1, 5, pattern, &cut);
+    assert(!strcmp(pattern, "11111") && cut > 266000000 && cut < 267000000);
+}
+/* The event tick on its real wrappers: a stand-in job that, when it runs, asks IsPadTrigger through the wrapper. */
+#define EVENT_PAD 3200
+static unsigned event_job_runs[3], event_trigger_seen[3], event_release_seen[3], event_repeat_seen[3];
+static u64 event_job_answer;
+static void event_trigger_stub(CPU* c, u64 entry) {
+    (void)entry;
+    c->x[0] = gr64(EVENT_PAD + 0x118) != 0;
+    c->pc = c->x[30];
+}
+static void event_release_stub(CPU* c, u64 entry) {
+    (void)entry;
+    c->x[0] = gr64(EVENT_PAD + 0xb0) != 0;
+    c->pc = c->x[30];
+}
+static void event_repeat_stub(CPU* c, u64 entry) {
+    (void)entry;
+    c->x[0] = (gr64(EVENT_PAD + 0xa8) | gr64(EVENT_PAD + 0xb8)) != 0;
+    c->pc = c->x[30];
+}
+/* the jobs the jobs at 1024 and 1536 call inside their runs, before their own natives */
+static u64 event_job_nested[2];
+static void event_job_stub(CPU* c, u64 entry) {
+    assert(entry == entry_pc);
+    const unsigned which = c->x[0] == 1024 ? 0 : c->x[0] == 1536 ? 1 : 2;
+    event_job_runs[which]++;
+    if (which < 2 && event_job_nested[which]) {
+        CPU j = {.x = {[0] = event_job_nested[which], [30] = return_pc}, .pc = entry_pc};
+        event_tick_update(&j, entry_pc);
+        assert(j.pc == return_pc);
+    }
+    CPU n = {.x = {[0] = 5, [30] = return_pc}, .pc = entry_pc};
+    event_tick_trigger(&n, entry_pc);
+    event_trigger_seen[which] += (unsigned)n.x[0];
+    CPU m = {.x = {[0] = 5, [30] = return_pc}, .pc = entry_pc};
+    event_tick_release(&m, entry_pc);
+    assert(m.pc == return_pc);
+    event_release_seen[which] += (unsigned)m.x[0];
+    CPU q = {.x = {[0] = 5, [30] = return_pc}, .pc = entry_pc};
+    event_tick_repeat(&q, entry_pc);
+    assert(q.pc == return_pc);
+    event_repeat_seen[which] += (unsigned)q.x[0];
+    c->x[0] = event_job_answer;
+    c->pc = c->x[30];
+}
+static void event_frame(u64 ns) {
+    step.step = ns;
+    __atomic_add_fetch(&frame_step_frames, 1, __ATOMIC_RELEASE);
+}
+/* One call of the job at the object; 1 when it ran. A skip answers 0 and leaves the job's memory alone. */
+static int event_call(u64 object) {
+    u8 before[0x148];
+    memcpy(before, memory + object, sizeof before);
+    const unsigned runs = event_job_runs[0] + event_job_runs[1] + event_job_runs[2];
+    CPU c = {.x = {[0] = object, [30] = return_pc}, .pc = entry_pc};
+    event_tick_update(&c, entry_pc);
+    assert(c.pc == return_pc);
+    const int ran = event_job_runs[0] + event_job_runs[1] + event_job_runs[2] != runs;
+    if (!ran) assert(c.x[0] == 0 && !memcmp(before, memory + object, sizeof before));
+    return ran;
+}
+static void event_reset(void) {
+    memset(event_tick_jobs, 0, sizeof event_tick_jobs);
+    memset(event_job_runs, 0, sizeof event_job_runs);
+    memset(event_trigger_seen, 0, sizeof event_trigger_seen);
+    memset(event_release_seen, 0, sizeof event_release_seen);
+    memset(event_repeat_seen, 0, sizeof event_repeat_seen);
+    event_job_answer = 0;
+}
+static void test_event_tick(void) {
+    const u64 base = main_base, ns = step.step, frames = frame_step_frames;
+    memset(memory, 0, sizeof memory);
+    main_base = 3000 - EVENT_TICK_PAD; /* the pad's slot at 3000, its holder at 3100, the pad at 3200 */
+    gw64(3000, 3100);
+    gw64(3100, EVENT_PAD);
+    gw64(1024 + 0x140, 0x700);
+    gw64(1536 + 0x140, 0x800);
+    event_tick_original = event_job_stub;
+    event_tick_pad_original[0] = event_trigger_stub;
+    event_tick_pad_original[1] = event_release_stub;
+    event_tick_pad_original[2] = event_repeat_stub;
+    /* the runs a second at 30, 60 and 120 FPS and at uneven 12 and 20 ms frames: 30, the first call at once */
+    static const u64 steps[4][2] = {
+        {33333334, 33333334}, {16666667, 16666667}, {8333334, 8333333}, {12000000, 20000000}};
+    static const unsigned frames_per_second[4] = {30, 60, 120, 62};
+    for (unsigned k = 0; k < 4; k++) {
+        event_reset();
+        unsigned ran = 0, first = 0;
+        for (unsigned f = 0; f < frames_per_second[k]; f++) {
+            event_frame(steps[k][f & 1]);
+            const int run = event_call(1024);
+            if (!f) first = (unsigned)run;
+            ran += (unsigned)run;
+        }
+        assert(first && ran >= 30 && ran <= 31);
+        if (!k) assert(ran == 30); /* at 30 FPS every frame runs, as the game does */
+    }
+    /* at 60 FPS a one-frame trigger in a skipped frame is seen by the next run once, and only once; the pad's word is
+       as before afterwards, and the held word is never written */
+    event_reset();
+    gw64(EVENT_PAD + 0xa0, 0x40);
+    event_frame(16666667);
+    assert(event_call(1024));
+    event_frame(16666667);
+    gw64(EVENT_PAD + 0x118, 0x40);
+    assert(!event_call(1024));
+    gw64(EVENT_PAD + 0x118, 0);
+    event_frame(16666667);
+    assert(event_call(1024) && event_trigger_seen[0] == 1 && gr64(EVENT_PAD + 0x118) == 0);
+    for (unsigned f = 0; f < 4; f++) {
+        event_frame(16666667);
+        (void)event_call(1024);
+    }
+    assert(event_trigger_seen[0] == 1 && gr64(EVENT_PAD + 0xa0) == 0x40);
+    /* the release (+B0) and the repeat's two words (+A8, +B8) the same way: each seen once, each word put back, and
+       the other natives see nothing of them */
+    for (unsigned w = 0; w < 3; w++) {
+        static const u32 at[3] = {0xb0, 0xa8, 0xb8};
+        event_reset();
+        event_frame(16666667);
+        assert(event_call(1024));
+        event_frame(16666667);
+        gw64(EVENT_PAD + at[w], 0x10);
+        assert(!event_call(1024));
+        gw64(EVENT_PAD + at[w], 0);
+        event_frame(16666667);
+        assert(event_call(1024) && gr64(EVENT_PAD + at[w]) == 0);
+        for (unsigned f = 0; f < 4; f++) {
+            event_frame(16666667);
+            (void)event_call(1024);
+        }
+        assert(event_release_seen[0] == (w == 0) && event_repeat_seen[0] == (w > 0) && !event_trigger_seen[0]);
+    }
+    /* two jobs at once, each on its own budget and latch: the trigger seen once by each */
+    event_reset();
+    event_frame(16666667);
+    assert(event_call(1024));
+    event_frame(16666667);
+    assert(!event_call(1024) && event_call(1536)); /* the second job's first call runs at once */
+    event_frame(16666667);
+    gw64(EVENT_PAD + 0x118, 0x8);
+    assert(event_call(1024) && !event_call(1536));
+    gw64(EVENT_PAD + 0x118, 0);
+    event_frame(16666667);
+    assert(!event_call(1024) && event_call(1536));
+    assert(event_trigger_seen[0] == 1 && event_trigger_seen[1] == 1);
+    /* a finished job's state goes: a new job at the same address runs at once with nothing carried */
+    event_reset();
+    event_frame(16666667);
+    assert(event_call(1024));
+    event_frame(16666667);
+    gw64(EVENT_PAD + 0x118, 0x2);
+    assert(!event_call(1024));
+    gw64(EVENT_PAD + 0x118, 0);
+    event_job_answer = 1;
+    event_frame(16666667);
+    assert(event_call(1024) && event_trigger_seen[0] == 1);
+    assert(!event_tick_jobs[0].object);
+    event_job_answer = 0;
+    event_frame(16666667);
+    assert(event_call(1024) && event_trigger_seen[0] == 1);
+    /* the same address with another script context is another job: fresh too */
+    event_frame(16666667);
+    assert(!event_call(1024));
+    gw64(1024 + 0x140, 0x900);
+    assert(event_call(1024));
+    /* a job run inside another's run: as today, its natives see the pad, not the outer job's carried edges, and the
+       outer job still sees them after it */
+    event_reset();
+    gw64(1024 + 0x140, 0x700);
+    event_frame(16666667);
+    assert(event_call(1024));
+    event_frame(16666667);
+    gw64(EVENT_PAD + 0x118, 0x4);
+    assert(!event_call(1024));
+    gw64(EVENT_PAD + 0x118, 0);
+    event_job_nested[0] = 1536;
+    event_frame(16666667);
+    assert(event_call(1024) && event_job_runs[1] == 1);
+    assert(event_trigger_seen[0] == 1 && event_trigger_seen[1] == 0 && gr64(EVENT_PAD + 0x118) == 0);
+    /* three levels (the reviewer's control on cc604bdb): 1024 runs 1536, 1536 runs 2048. At 120 FPS with 1024 fresh
+       each frame both nested jobs run in every run of 1024, with no state of their own, as today */
+    event_reset();
+    gw64(2048 + 0x140, 0x900);
+    event_job_nested[0] = 1536;
+    event_job_nested[1] = 2048;
+    for (unsigned f = 0; f < 120; f++) {
+        event_frame(8333334);
+        gw64(1024 + 0x140, 0x1000 + f);
+        assert(event_call(1024));
+    }
+    assert(event_job_runs[0] == 120 && event_job_runs[1] == 120 && event_job_runs[2] == 120);
+    for (unsigned k = 0; k < EVENT_TICK_JOBS; k++)
+        assert(event_tick_jobs[k].object != 1536 && event_tick_jobs[k].object != 2048);
+    event_job_nested[0] = event_job_nested[1] = 0;
+    gw64(1024 + 0x140, 0x700);
+    /* the line comes every 600 frames, also with two jobs called each frame */
+    event_reset();
+    gw64(1024 + 0x140, 0x700);
+    logged_count = 0;
+    event_tick_line_frame = 0;
+    for (unsigned f = 0; f < 1300; f++) {
+        event_frame(16666667);
+        (void)event_call(1024);
+        (void)event_call(1536);
+    }
+    assert(logged_count == 2 && strstr(logged[0], "(in the last 600 frames: ran 600, skipped 600, fed ") &&
+           strstr(logged[0], " ms, cut by the cap 0.0 ms)"));
+    logged_count = 0;
+    /* a full table: a ninth job runs every frame as today, counted */
+    event_reset();
+    const u64 full = event_tick_full;
+    for (unsigned k = 0; k < EVENT_TICK_JOBS; k++)
+        event_tick_jobs[k] = (EventTickJob){.object = 2000 + k, .generation = 1};
+    for (unsigned f = 0; f < 4; f++) {
+        event_frame(16666667);
+        assert(event_call(1536));
+    }
+    assert(event_tick_full == full + 4);
+    event_reset();
+    event_tick_original = NULL;
+    event_tick_pad_original[0] = event_tick_pad_original[1] = event_tick_pad_original[2] = NULL;
+    main_base = base;
+    step.step = ns;
+    frame_step_frames = frames;
+    memset(memory, 0, sizeof memory);
+}
 int main(void) {
+    test_trainer_line();
+    test_tick_end();
+    test_mon_read();
+    test_battle_mon();
+    test_scene_scale();
+    test_throw_guard();
+    test_throw_guard_init();
+    test_probe_master_switch();
+    test_event_probe();
+    test_event_tick();
+    test_event_tick_decide();
+    test_demo_probe();
+    test_demo_tick();
+    test_text_probe();
+    test_text_probe_install();
+    test_probe_compile_restore();
+    test_text_tick();
+    test_text_tick_end();
+    test_text_tick_hold();
     test_ride_swap();
     test_defaults_on();
+    test_fixed_resolution();
+    test_discord_default();
+    test_tick_switch_defaults();
+    test_discord_layer_off();
+    test_discord_bare();
+    test_body_sites();
+    test_discord_bare_sites();
     test_capped_fall_body();
     test_fade_slots_free();
     test_list_scroll();

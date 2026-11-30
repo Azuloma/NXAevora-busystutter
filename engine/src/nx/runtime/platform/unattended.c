@@ -3,6 +3,7 @@
 /* Unattended runs, for the windowed and the headless backend alike: the run's limit, screenshots and scripted
    presses */
 #include "nx/runtime/platform/unattended.h"
+#include "common/utilities/progress.h"
 #include "nx/runtime/ini.h"
 #include "nx/runtime/main.h"
 #include "nx/runtime/options.h"
@@ -36,6 +37,7 @@ typedef struct {
    screenshot_every, press_length, script */
 static Script g_script;
 static u64 g_t0;           /* unattended_start's plat_ns() */
+static u64 g_held;         /* what unattended_buttons returned last */
 static int g_shot_bucket;  /* frames / shot_every at the last periodic shot */
 static int g_shot_count;
 
@@ -140,8 +142,10 @@ u64 unattended_buttons(void) {
         else
             p->done = 1;
     }
+    g_held = held;
     return held;
 }
+u64 unattended_last_buttons(void) { return g_held; }
 
 const char* unattended_shot(void) { return g_settings.screenshot[0] ? g_settings.screenshot : NULL; }
 
@@ -170,6 +174,7 @@ void unattended_exit(u64 hash, int w, int h) {
     snx_save_before_exit();
     /* The same close as process_exit: it ends the frontend's open zone and lets the capture write. */
     snx_tracy_shutdown();
+    snx_progress_done(SNX_PROGRESS_STAGE_RUN);
     plat_exit_now(0);
 }
 

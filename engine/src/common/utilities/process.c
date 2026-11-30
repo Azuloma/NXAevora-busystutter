@@ -2,6 +2,8 @@
    Copyright 2026 the ScarletNX contributors */
 #define _POSIX_C_SOURCE 200809L
 #include "common/utilities/common.h"
+#include "common/utilities/exit_codes.h"
+#include "common/utilities/progress.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -17,6 +19,8 @@
 #endif
 
 #ifdef _WIN32
+/* an exit code above this is an NTSTATUS exception code, not the child's own exit code */
+#define SNX_STAGE_EXIT_MAX 255
 static volatile LONG interrupted;
 static BOOL WINAPI stage_interrupt(DWORD event) {
     if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
@@ -64,14 +68,14 @@ static wchar_t* stage_command(const char* const* argv) {
     free(text);
     return out;
 }
-static int run_stage(const char* const* argv, const char* cwd, const char* stage, int debugger) {
+static int run_stage(const char* const* argv, const char* cwd, const char* stage, int debugger, int* child_result) {
     STARTUPINFOW startup = {0};
     PROCESS_INFORMATION process = {0};
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     HANDLE job;
     wchar_t *command = stage_command(argv), *directory = cwd ? stage_wide(cwd) : NULL;
     DWORD code = 1, error = 0, waited;
-    int rc = 1, handler = 0;
+    int rc = SNX_EXIT_INTERNAL, handler = 0, result = SNX_CHILD_NOT_STARTED;
     (void)debugger;
     startup.cb = sizeof(startup);
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -96,7 +100,8 @@ static int run_stage(const char* const* argv, const char* cwd, const char* stage
             TerminateJobObject(job, 130);
             WaitForSingleObject(process.hProcess, INFINITE);
             snx_error("%s interrupted. You can run the same command again.", stage);
-            rc = 130;
+            rc = SNX_EXIT_INTERRUPT;
+            result = SNX_CHILD_INTERRUPTED;
             goto done;
         }
         waited = WaitForSingleObject(process.hProcess, 50);
@@ -105,7 +110,13 @@ static int run_stage(const char* const* argv, const char* cwd, const char* stage
     }
     if (!GetExitCodeProcess(process.hProcess, &code)) goto failed;
     /* Negative driver results mean "not a tool command" to the runtime entry point. */
-    rc = code <= 255 ? (int)code : 1;
+    if (code > SNX_STAGE_EXIT_MAX) {
+        /* an NTSTATUS exception code: the child did not end by itself and wrote no error line */
+        result = SNX_CHILD_SIGNALED;
+    } else {
+        rc = (int)code;
+        result = rc ? SNX_CHILD_EXITED_ERROR : SNX_CHILD_EXITED_OK;
+    }
     if (rc) snx_error("%s failed (exit status %lu). You can run the same command again.", stage, (unsigned long)code);
     goto done;
 failed:
@@ -113,6 +124,7 @@ failed:
     snx_error("%s: cannot start or wait for %s%s%s (Windows error %lu)", stage, argv[0], cwd ? " in " : "",
               cwd ? cwd : "", (unsigned long)error);
 done:
+    if (child_result) *child_result = result;
     if (job) CloseHandle(job);
     if (process.hThread) CloseHandle(process.hThread);
     if (process.hProcess) CloseHandle(process.hProcess);
@@ -132,18 +144,20 @@ static void stage_interrupt(int sig) {
     }
     errno = saved;
 }
-static int run_stage(const char* const* argv, const char* cwd, const char* stage, int debugger) {
+static int run_stage(const char* const* argv, const char* cwd, const char* stage, int debugger, int* child_result) {
     static const int signals[] = {SIGINT, SIGTERM, SIGHUP, SIGTSTP};
     struct sigaction action, old[4], ignore, old_ttou;
     sigset_t blocked, previous;
     pid_t pid, waited, foreground = -1;
-    int status = 0, rc = 1, sig = 0, installed = 0, tty = 0, group[2] = {-1, -1}, made;
+    int status = 0, rc = SNX_EXIT_INTERNAL, sig = 0, installed = 0, tty = 0, group[2] = {-1, -1}, made;
+    int result = SNX_CHILD_NOT_STARTED;
     size_t i;
+    if (child_result) *child_result = SNX_CHILD_NOT_STARTED;
     sigemptyset(&blocked);
     for (i = 0; i < 4; ++i) sigaddset(&blocked, signals[i]);
     if (sigprocmask(SIG_BLOCK, &blocked, &previous)) {
-        perror("scarletnx: blocking stage signals");
-        return 1;
+        snx_error("%s: cannot block the stage signals: %s", stage, strerror(errno));
+        return SNX_EXIT_INTERNAL;
     }
     memset(&action, 0, sizeof(action));
     action.sa_handler = stage_interrupt;
@@ -164,7 +178,7 @@ static int run_stage(const char* const* argv, const char* cwd, const char* stage
         tty = 1;
     }
     /* The stage leads a process group of its own, which the parent alone makes, and the child waits on this pipe for
-       it before going on: both sides making the same group at once had macOS refuse one of them with EPERM, the
+       it before going on: both sides making the same group at once had one refused with EPERM, the
        group not made yet as the loser saw it. The child reads the parent's errno, 0 when the group is made */
     if (pipe(group) || fcntl(group[0], F_SETFD, FD_CLOEXEC) || fcntl(group[1], F_SETFD, FD_CLOEXEC)) goto setup_failed;
     fflush(NULL);
@@ -208,12 +222,18 @@ static int run_stage(const char* const* argv, const char* cwd, const char* stage
     do { waited = waitpid(pid, &status, debugger ? 0 : WUNTRACED); } while (waited < 0 && errno == EINTR);
     if (waited < 0)
         perror("scarletnx: waiting for child process");
-    else if (WIFSTOPPED(status))
+    else if (WIFSTOPPED(status)) {
         sig = WSTOPSIG(status);
-    else if (WIFSIGNALED(status))
+    } else if (WIFSIGNALED(status)) {
         sig = WTERMSIG(status);
-    else if (WIFEXITED(status))
+    } else if (WIFEXITED(status)) {
         rc = WEXITSTATUS(status);
+        /* 126 and 127 are the child's own exits before its program ran: group, terminal, cwd or exec failed */
+        if (rc == 126 || rc == 127)
+            result = SNX_CHILD_NOT_STARTED;
+        else
+            result = rc ? SNX_CHILD_EXITED_ERROR : SNX_CHILD_EXITED_OK;
+    }
     /* Stop/abort is a failed stage, not a checkpoint. Also stop any outstanding workers. */
     sigprocmask(SIG_BLOCK, &blocked, NULL);
     stage_pid = 0;
@@ -224,15 +244,17 @@ static int run_stage(const char* const* argv, const char* cwd, const char* stage
     }
     if (sig) {
         rc = 128 + sig;
+        result = interrupted ? SNX_CHILD_INTERRUPTED : SNX_CHILD_SIGNALED;
         snx_error("%s interrupted by signal %d (%s). You can run the same command again.", stage, sig, strsignal(sig));
     } else if (rc)
         snx_error("%s failed (exit status %d). You can run the same command again.", stage, rc);
     goto done;
 setup_failed:
-    perror("scarletnx: starting child process");
+    snx_error("%s: cannot start %s: %s", stage, argv[0], strerror(errno));
     if (group[0] >= 0) close(group[0]);
     if (group[1] >= 0) close(group[1]);
 done:
+    if (child_result) *child_result = result;
     if (tty) {
         if (tcsetpgrp(STDIN_FILENO, foreground)) perror("scarletnx: restoring terminal");
         sigaction(SIGTTOU, &old_ttou, NULL);
@@ -242,28 +264,9 @@ done:
     return rc;
 }
 #endif
-static int (*stage_runner)(int argc, char** argv);
-void snx_set_stage_runner(int (*run)(int argc, char** argv)) {
-    stage_runner = run;
+int snx_run_stage(const char* const* argv, const char* cwd, const char* stage, int* child_result) {
+    return run_stage(argv, cwd, stage, 0, child_result);
 }
-/* a stage run in this process: its own copy of argv, as a driver's main may rearrange it */
-static int run_stage_here(const char* const* argv, const char* stage) {
-    int argc = 0;
-    char** copy;
-    while (argv[argc]) ++argc;
-    copy = (char**)snx_alloc((size_t)(argc + 1) * sizeof(*copy));
-    for (int i = 0; i < argc; ++i) copy[i] = snx_strdup(argv[i]);
-    copy[argc] = NULL;
-    int rc = stage_runner(argc, copy);
-    for (int i = 0; i < argc; ++i) free(copy[i]);
-    free(copy);
-    if (rc) snx_error("%s failed (exit status %d). You can run the same command again.", stage, rc);
-    return rc;
-}
-int snx_run_stage(const char* const* argv, const char* cwd, const char* stage) {
-    if (stage_runner && !cwd) return run_stage_here(argv, stage);
-    return run_stage(argv, cwd, stage, 0);
-}
-int snx_run_debug_stage(const char* const* argv, const char* cwd, const char* stage) {
-    return run_stage(argv, cwd, stage, 1);
+int snx_run_debug_stage(const char* const* argv, const char* cwd, const char* stage, int* child_result) {
+    return run_stage(argv, cwd, stage, 1, child_result);
 }

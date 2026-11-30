@@ -44,6 +44,8 @@ int gmem_read(u64 gva, void* dst, u64 size) {
 }
 /* nothing is GPU-owned here: vk_guest_read reads guest memory as gmem_read does, into staging */
 int g_own_any;
+/* perf_times.h's switches, which texture.c's pass-end sites read (SNX_ARCEUS_PERF_TIMES): off */
+int g_perf_times, g_perf_pass_why;
 void vk_guest_read(u64 gva, u64 size, u8* host, VkBuffer buf, u64 at) {
     (void)buf, (void)at;
     gmem_read(gva, host, size);
@@ -227,6 +229,8 @@ void vk_compute_mem_need(u64 a, u64 n) { (void)a, (void)n; }
 void vk_defer_image(VkImage img, VmaAllocation a, VkImageView v1, VkImageView v2) {
     (void)img, (void)a, (void)v1, (void)v2;
 }
+/* SNX_ARCEUS_PASS_GUEST's blit counter (gpu/vk/pass_guest.c): no guest copy is made here */
+void pass_guest_blit(void) {}
 u64 vk_hash(const void* p, u64 size) { /* FNV-1a over the bytes: mem_hash's check below tells contents apart */
     const u8* b = (const u8*)p;
     u64 h = 1469598103934665603ull;

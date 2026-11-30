@@ -17,8 +17,11 @@
 #include "nx/runtime/options.h"
 #include "nx/runtime/platform/log.h"
 #include "nx/gpu/vk/vk.h"
+#include "nx/gpu/vk/upscaler.h"
 #include "nx/runtime/platform/plat.h"
 #include "nx/runtime/platform/tracy.h"
+#include "nx/gpu/perf_times.h"
+#include "nx/gpu/perf_sample.h"
 
 typedef void (*RecFn)(const void* args);
 typedef struct {
@@ -52,6 +55,7 @@ static void rec_thread(void* arg) {
     (void)g_pad0;
     (void)g_pad1;
     SNX_THREAD_NAME("vk record");
+    if (g_settings.profiler) plat_prof_label_self("Vulkan recorder");
     for (;;) {
         u64 head = __atomic_load_n(&g_head, __ATOMIC_ACQUIRE);
         /* nothing more yet: sleep until the producer publishes (REC_PUBLISH). It spun 4000 pauses first, which with
@@ -64,6 +68,7 @@ static void rec_thread(void* arg) {
             __atomic_store_n(&g_sleep, 0, __ATOMIC_RELAXED);
             pm_unlock(&g_m);
         }
+        perf_thread_sample(PTH_RECORDER); /* PERF-31, with SNX_ARCEUS_PERF_PROBES */
         u64 records __attribute__((unused)) = 0; /* the zone's value; only the profiler reads it */
         SNX_ZONE(z_rec, "vk record");
         while (tail != head) {
@@ -127,10 +132,11 @@ static void publish(void) {
 }
 /* room for a packet of size bytes of arguments, filled in and then made known by rec_commit */
 static void* rec_push(RecFn fn, u64 size) {
-    u64 need = (sizeof(RecHdr) + size + 15) & ~15ull, at = g_pending & (REC_CAP - 1);
+    u64 need = (sizeof(RecHdr) + size + 15) & ~15ull, at = g_pending & (REC_CAP - 1), full = 0;
     if (at + need > REC_CAP) { /* the packet doesn't fit before the end: the rest is skipped */
         u64 skip = REC_CAP - at;
         while (g_pending + skip - __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) > REC_CAP) {
+            if (!full && g_perf_times) full = plat_ns();
             publish();
             plat_yield();
         }
@@ -141,9 +147,11 @@ static void* rec_push(RecFn fn, u64 size) {
         at = 0;
     }
     while (g_pending + need - __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) > REC_CAP) {
+        if (!full && g_perf_times) full = plat_ns();
         publish();
         plat_yield();
     }
+    if (full && gpu_on_gpu_thread()) perf_time_add(&g_perf, PT_REC_FULL, plat_ns() - full);
     RecHdr* h = (RecHdr*)(g_ring + at);
     h->fn = fn;
     h->size = need;
@@ -158,7 +166,9 @@ void vk_rec_sync(void) {
     if (g_rec <= 0) return;
     vk_lock(); /* no command is added meanwhile */
     publish();
+    const u64 t0 = g_perf_times && gpu_on_gpu_thread() ? plat_ns() : 0;
     while (__atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) != g_pending) plat_yield();
+    if (t0) perf_time_add(&g_perf, PT_REC_SYNC, plat_ns() - t0);
     vk_unlock();
 }
 
@@ -167,10 +177,22 @@ void vk_rec_queue(VkQueue q) {
 }
 
 /* ------------------------------------------------------------ beginning and submitting */
+/* Set, and never cleared, when a command buffer could not be begun or ended, a submission was refused, or a
+   frame's command pool could not be reset: commands recorded there did not run as recorded, although their
+   submission's number on the timeline is reached (the host signals a refused one in submit_run). It is set
+   before that signal, so whoever reads the timeline and then this sees it. */
+static u32 g_submit_failed;
+int vk_rec_submit_failed(void) { return (int)__atomic_load_n(&g_submit_failed, __ATOMIC_ACQUIRE); }
+/* set under vk_lock before vk_rec_direct returns UNKNOWN: no command buffer is submitted after it */
+static int g_rec_unknown;
+int vk_rec_unknown(void) { return __atomic_load_n(&g_rec_unknown, __ATOMIC_ACQUIRE); }
+/* the run ends at once, nothing released: after a state a library left undefined (temporal.c upscaler_stop) */
+void vk_rec_end_run(int code) { plat_exit_now(code); }
+void vk_rec_mark_failed(void) { __atomic_store_n(&g_submit_failed, 1, __ATOMIC_RELEASE); }
 static void begin_run(const void* p) {
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    VK_OK(vkBeginCommandBuffer(*(const VkCommandBuffer*)p, &bi));
+    if (!VK_OK(vkBeginCommandBuffer(*(const VkCommandBuffer*)p, &bi))) vk_rec_mark_failed();
 }
 void vk_rec_begin(VkCommandBuffer cb) {
     g_rec_cb = cb;
@@ -190,7 +212,10 @@ typedef struct {
 } Submit;
 static void submit_run(const void* p) {
     const Submit* x = p;
-    VK_OK(vkEndCommandBuffer(x->cb));
+    if (vk_rec_unknown()) return; /* queued before the latch and run after it: not submitted either */
+    const u64 e0 = g_perf_probes ? plat_ns() : 0; /* PERF-32 */
+    if (!VK_OK(vkEndCommandBuffer(x->cb))) vk_rec_mark_failed();
+    if (e0) perf_wait_note(PW_ENDCB, NULL, plat_ns() - e0);
     VkCommandBufferSubmitInfo c = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = x->cb};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
                         .waitSemaphoreInfoCount = x->nw,
@@ -200,7 +225,15 @@ static void submit_run(const void* p) {
                         .signalSemaphoreInfoCount = x->ns,
                         .pSignalSemaphoreInfos = x->s};
     vk_wait_foreground();
+    const u64 q0 = g_perf_probes ? plat_ns() : 0;
     VkResult r = vkQueueSubmit2(g_vk.gfx, 1, &si, VK_NULL_HANDLE);
+    if (q0) perf_wait_note(PW_SUBMIT, NULL, plat_ns() - q0);
+    if (g_perf_times) { /* the graphics timeline's value */
+        const u64 now = plat_ns();
+        perf_tail_handed(&g_perf, x->value, now);
+        perf_sub_handed(&g_perf, x->value, now);
+    }
+    if (r != VK_SUCCESS) vk_rec_mark_failed();
     if (r == VK_ERROR_DEVICE_LOST) fatal("vulkan: the GPU device was lost (driver reset or crash)");
     VK_OK(r);
     /* a timeline of FFmpeg's never reaching its value would hang its decoder for good */
@@ -214,6 +247,8 @@ static void submit_run(const void* p) {
 }
 void vk_rec_submit(VkCommandBuffer cb, const VkSemaphoreSubmitInfo* w, u32 nw, const VkSemaphoreSubmitInfo* s,
                    u32 ns) {
+    /* a library left the frame's buffer in a state not known: it is never submitted, nor any after it */
+    if (vk_rec_unknown()) return;
     Submit x = {.cb = cb, .nw = nw, .ns = ns, .timeline = s[0].semaphore, .value = s[0].value};
     memcpy(x.w, w, nw * sizeof *w);
     memcpy(x.s, s, ns * sizeof *s);
@@ -224,6 +259,52 @@ void vk_rec_submit(VkCommandBuffer cb, const VkSemaphoreSubmitInfo* w, u32 nw, c
     }
     *(Submit*)rec_push(submit_run, sizeof x) = x;
     publish(); /* the timeline value is waited for by whoever needs the work done */
+}
+
+int g_vk_wsi_lock;
+static PMutex g_wsi_mutex = PMUTEX_INIT;
+static u64 g_wsi_present_end; /* producer-owned end of the most recent present packet */
+
+int vk_wsi_present_pending(void) {
+    return __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) < g_wsi_present_end;
+}
+
+int vk_wsi_acquire_locked(int game, VkSemaphore acq, u32* idx, VkResult* result) {
+    if (!game) {
+        /* Present can be waiting for this window thread to dispatch a message. */
+        if (!pm_trylock(&g_wsi_mutex)) return 0;
+    } else
+        pm_lock(&g_wsi_mutex);
+    *result = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 0, acq, VK_NULL_HANDLE, idx);
+    pm_unlock(&g_wsi_mutex);
+    return 1;
+}
+
+/* ------------------------------------------------------------ a library records at once */
+/* The one way a library outside the runtime (an upscaler's prepare and evaluate) gets the frame's command buffer.
+   All under vk_lock, so nobody else adds a command: before queues what must come first, the ring is drained,
+   direct records at once on cb, and all bound state then counts as lost. cb must be the frame's buffer, begun
+   and not submitted, also after before. When direct is not called, what before queued is recorded all the same. */
+int vk_rec_direct(VkCommandBuffer cb, VkRecBefore before, VkRecDirect direct, void* user) {
+    int r = VK_REC_DIRECT_NO_BUFFER;
+    vk_lock();
+    if (cb != VK_NULL_HANDLE && cb == g_rec_cb) {
+        if (before) before(cb, user);
+        vk_rec_sync();
+        /* once a begin, an end or a submission has failed, what cb holds does not run as recorded */
+        if (cb != g_rec_cb) r = VK_REC_DIRECT_NO_BUFFER;
+        else if (vk_rec_submit_failed()) r = VK_REC_DIRECT_FAILED;
+        else {
+            const int answer = direct(cb, user);
+            if (answer == SNX_UPSCALER_UNKNOWN) __atomic_store_n(&g_rec_unknown, 1, __ATOMIC_RELEASE);
+            r = answer == SNX_UPSCALER_OK        ? VK_REC_DIRECT_OK
+                : answer == SNX_UPSCALER_UNKNOWN ? VK_REC_DIRECT_UNKNOWN
+                                                 : VK_REC_DIRECT_REFUSED;
+        }
+        vk_render_forget_state();
+    }
+    vk_unlock();
+    return r;
 }
 
 /* A present, after the frame's submission. The GPU thread waited for the ring to drain before presenting, and so
@@ -243,7 +324,10 @@ static VkResult present_run(const Present* x) {
                            .pSwapchains = &x->sc,
                            .pImageIndices = &x->idx};
     SNX_ZONE(z_queue_present, "vkQueuePresentKHR");
-    return vkQueuePresentKHR(g_vk.gfx, &pi);
+    if (g_vk_wsi_lock) pm_lock(&g_wsi_mutex);
+    VkResult r = vkQueuePresentKHR(g_vk.gfx, &pi);
+    if (g_vk_wsi_lock) pm_unlock(&g_wsi_mutex);
+    return r;
 }
 static void present_queued(const void* p) {
     VkResult r = present_run(p);
@@ -253,6 +337,7 @@ VkResult vk_rec_present(VkSwapchainKHR sc, u32 idx, VkSemaphore wait) {
     Present x = {sc, wait, idx};
     if (g_rec <= 0) return present_run(&x);
     *(Present*)rec_push(present_queued, sizeof x) = x;
+    if (g_vk_wsi_lock) g_wsi_present_end = g_pending;
     publish();
     return vk_rec_present_result();
 }
@@ -859,9 +944,12 @@ void rec_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo* d) {
     u8* q = (u8*)x + h;
     *x = (BarrierArgs){cb, d->dependencyFlags, d->memoryBarrierCount, d->bufferMemoryBarrierCount,
                        d->imageMemoryBarrierCount};
-    memcpy(q, d->pMemoryBarriers, d->memoryBarrierCount * sizeof(VkMemoryBarrier2));
-    memcpy(q + mn, d->pBufferMemoryBarriers, d->bufferMemoryBarrierCount * sizeof(VkBufferMemoryBarrier2));
-    memcpy(q + mn + bn, d->pImageMemoryBarriers, d->imageMemoryBarrierCount * sizeof(VkImageMemoryBarrier2));
+    /* an empty array may be NULL, which is not to be handed to memcpy even for no bytes */
+    if (d->memoryBarrierCount) memcpy(q, d->pMemoryBarriers, d->memoryBarrierCount * sizeof(VkMemoryBarrier2));
+    if (d->bufferMemoryBarrierCount)
+        memcpy(q + mn, d->pBufferMemoryBarriers, d->bufferMemoryBarrierCount * sizeof(VkBufferMemoryBarrier2));
+    if (d->imageMemoryBarrierCount)
+        memcpy(q + mn + bn, d->pImageMemoryBarriers, d->imageMemoryBarrierCount * sizeof(VkImageMemoryBarrier2));
     rec_commit();
 }
 

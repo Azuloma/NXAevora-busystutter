@@ -82,7 +82,12 @@ typedef struct {
     uint64_t tid[PM_TRACY_THREADS];
 } PmNamed;
 static const PmTracy* g_pm_tracy;
-static int g_pm_tracy_on; /* the one flag pm_lock reads; set once, never cleared */
+static int g_pm_tracy_on; /* the one flag pm_lock reads, a reporter's or the wait hook's; set once, never cleared */
+const PmWaitHook* g_pm_hook;
+void pm_wait_hook_set(const PmWaitHook* h) {
+    __atomic_store_n(&g_pm_hook, h, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pm_tracy_on, 1, __ATOMIC_RELEASE); /* pm_lock's slow path, where it times a contended take */
+}
 /* locks named before a reporter registered (a client started later, F10's): attached when one registers */
 #define PM_PENDING 16
 static struct {
@@ -186,7 +191,10 @@ void pm_lock(PMutex* m) {
     }
     if (c && pm_named_admit(c)) g_pm_tracy->wait(c->l);
     pm_wait_note(m, __builtin_return_address(0), 0);
+    const PmWaitHook* h = __atomic_load_n(&g_pm_hook, __ATOMIC_ACQUIRE);
+    const uint64_t t0 = h ? h->now() : 0;
     AcquireSRWLockExclusive(&m->l);
+    if (h) h->note(PMW_LOCK, __builtin_return_address(0), h->now() - t0);
     if (c && pm_named_admit(c)) g_pm_tracy->lock(c->l);
     pm_wait_note(NULL, NULL, 0);
 }
@@ -207,7 +215,10 @@ int pm_trylock(PMutex* m) {
 void pm_lock_shared(PMutex* m) {
     if (TryAcquireSRWLockShared(&m->l)) return;
     pm_wait_note(m, __builtin_return_address(0), 0);
+    const PmWaitHook* h = __atomic_load_n(&g_pm_hook, __ATOMIC_ACQUIRE);
+    const uint64_t t0 = h ? h->now() : 0;
     AcquireSRWLockShared(&m->l);
+    if (h) h->note(PMW_LOCK, __builtin_return_address(0), h->now() - t0);
     pm_wait_note(NULL, NULL, 0);
 }
 void pm_unlock_shared(PMutex* m) { ReleaseSRWLockShared(&m->l); }
@@ -296,11 +307,7 @@ void pm_destroy(PMutex* m) {
     pthread_mutex_destroy(&m->l);
 }
 static uint64_t pm_tid(void) {
-#if defined(__APPLE__)
-    uint64_t t = 0;
-    pthread_threadid_np(NULL, &t);
-    return t;
-#elif defined(__linux__)
+#if defined(__linux__)
     return (uint64_t)syscall(SYS_gettid);
 #else
     return (uint64_t)(uintptr_t)pthread_self();
@@ -319,7 +326,10 @@ void pm_lock(PMutex* m) {
     }
     if (c && pm_named_admit(c)) g_pm_tracy->wait(c->l);
     pm_wait_note(m, __builtin_return_address(0), 0);
+    const PmWaitHook* h = __atomic_load_n(&g_pm_hook, __ATOMIC_ACQUIRE);
+    const uint64_t t0 = h ? h->now() : 0;
     pthread_mutex_lock(&m->l);
+    if (h) h->note(PMW_LOCK, __builtin_return_address(0), h->now() - t0);
     if (c && pm_named_admit(c)) g_pm_tracy->lock(c->l);
     pm_wait_note(NULL, NULL, 0);
 }
@@ -341,7 +351,10 @@ int pm_trylock(PMutex* m) {
 void pm_lock_shared(PMutex* m) {
     if (pthread_mutex_trylock(&m->l) == 0) return;
     pm_wait_note(m, __builtin_return_address(0), 0);
+    const PmWaitHook* h = __atomic_load_n(&g_pm_hook, __ATOMIC_ACQUIRE);
+    const uint64_t t0 = h ? h->now() : 0;
     pthread_mutex_lock(&m->l);
+    if (h) h->note(PMW_LOCK, __builtin_return_address(0), h->now() - t0);
     pm_wait_note(NULL, NULL, 0);
 }
 void pm_unlock_shared(PMutex* m) { pthread_mutex_unlock(&m->l); }
@@ -349,15 +362,9 @@ int pm_trylock_shared(PMutex* m) { return pthread_mutex_trylock(&m->l) == 0; }
 
 int plat_mkdir(const char* path) { return mkdir(path, 0777) ? -1 : 0; }
 
-/* the descriptors the shared files may use: the soft limit, and on macOS no more than OPEN_MAX (10240). Its hard limit is
-   "unlimited" and kern.maxfilesperproc (61440) is what stops a process, but a game with 300000 files that mapped up to
-   that left SDL unable to open its Vulkan window, with the descriptors still free */
+/* the descriptors the shared files may use: the soft limit */
 static rlim_t descriptor_limit(const struct rlimit* rl) {
-    rlim_t limit = rl->rlim_cur;
-#if defined(__APPLE__)
-    if (limit > 10240) limit = 10240;
-#endif
-    return limit;
+    return rl->rlim_cur;
 }
 /* a game's RomFS can have more files than the default soft limit of descriptors: raise it to the hard limit, once.
    If that fails the old limit stays, and the reserve check below refuses what doesn't fit */

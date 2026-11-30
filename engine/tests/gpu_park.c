@@ -9,6 +9,7 @@
    Each mark is a ClearBuffers value the stand-in renderer records; the platform's locks are pthreads */
 #include "nx/gpu/gpu.h"
 #include "nx/gpu/maxwell/engines_int.h"
+#include "nx/gpu/perf_times.h"
 #include "nx/gpu/renderer.h"
 #include "support/dma_ref.h"
 #include "nx/hle/services/nvdrv.h"
@@ -187,18 +188,12 @@ void pm_lock_announce(PMutex* m, const char* name) { (void)m, (void)name; }
 void pc_init(PCond* c) {
     pthread_condattr_t a;
     pthread_condattr_init(&a);
-#ifndef __APPLE__ /* Darwin has no clock to choose: pc_wait waits a relative time there, as plat_posix.c's does */
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
-#endif
     pthread_cond_init(&c->c, &a);
 }
 void pc_broadcast(PCond* c) { pthread_cond_broadcast(&c->c); }
 int pc_wait(PCond* c, PMutex* m, i64 ns) {
     if (ns < 0) return pthread_cond_wait(&c->c, &m->l), 0;
-#ifdef __APPLE__
-    struct timespec rel = {(time_t)(ns / 1000000000), (long)(ns % 1000000000)};
-    return pthread_cond_timedwait_relative_np(&c->c, &m->l, &rel) != 0;
-#endif
     u64 t = plat_ns() + (u64)ns;
     struct timespec ts = {(time_t)(t / 1000000000ull), (long)(t % 1000000000ull)};
     return pthread_cond_timedwait(&c->c, &m->l, &ts) != 0;
@@ -208,6 +203,7 @@ static void* thread_main(void* arg) {
     thread_fn(arg);
     return NULL;
 }
+void plat_prof_label_self(const char* name) { (void)name; }
 int plat_thread(PThreadFn fn, void* arg, size_t stack) {
     pthread_t t;
     (void)stack;
@@ -322,6 +318,45 @@ int main(void) {
         expect(gpu_mem_dirty_since(g, 0xA000, 0x1000) && gpu_mem_dirty_since(g, 0x4000, 4) &&
                    !gpu_mem_dirty_since(g, 0xB000, 0x1000),
                "a write of guest memory dirties the GPU pages showing it");
+    }
+    /* SNX_ARCEUS_PERF_TIMES (PERF-23): the same writes kept to the byte, as stamped and at 2 as written, through the
+       other GPU address too. A result's changed run is in the second record alone and dirties nothing */
+    {
+        int out;
+        unsigned kinds;
+        expect(!g_perf_stamps.page, "with the switch unset nothing is kept");
+        g_perf_times = 1; /* the record as stamped only: no write enters the one as written */
+        gpu_mem_landed(0x3007, 1);
+        gpu_mem_written(0x7000, 4);
+        gpu_mem_written_cpu(0x3010, 4);
+        expect(g_perf_stamps.page && !g_perf_real.page && !__atomic_load_n(&g_perf_real.stamps, __ATOMIC_RELAXED),
+               "at PERF_TIMES=1 nothing is kept as written");
+        g_perf_times = 2;
+        u64 g = gpu_mem_generation();
+        gpu_mem_landed(0x3007, 1);
+        expect(gpu_mem_generation() == g, "a landed run takes no generation");
+        gpu_mem_written(0x7000, 4); /* one elsewhere publishes the next */
+        expect(!gpu_mem_dirty_since(g, 0x3000, 0x1000) &&
+                   !gpu_mem_dirty_since(g, 0xA000, 0x1000),
+               "a landed run stamps nothing");
+        gpu_mem_written_shader(0x3000, 0x1000);
+        expect(gpu_mem_written_ask(g, 0, 0xA800, 4, &out, &kinds) == PSA_IN && kinds == 1u << PSK_RESULT,
+               "as stamped, the result's whole binding, at the other address too");
+        expect(gpu_mem_written_ask(g, 1, 0xA800, 4, &out, &kinds) == PSA_NONE && out == 1 &&
+                   kinds == 1u << PSK_LANDED,
+               "as written, only its changed byte");
+        expect(gpu_mem_written_ask(g, 1, 0xA007, 1, &out, &kinds) == PSA_IN, "which is there");
+        g = gpu_mem_generation();
+        gpu_mem_written_cpu(0x3010, 4);
+        expect(gpu_mem_written_ask(g, 1, 0xA010, 4, &out, &kinds) == PSA_IN && kinds == 1u << PSK_PUBLISH &&
+                   gpu_mem_written_ask(g, 0, 0xA010, 4, &out, &kinds) == PSA_IN,
+               "a publication's bytes, in both records");
+        g = gpu_mem_generation();
+        gpu_mem_written_all();
+        expect(gpu_mem_dirty_since(g, 0xA800, 4) && gpu_mem_written_ask(g, 0, 0xA800, 4, &out, &kinds) == PSA_UNKNOWN &&
+                   gpu_mem_written_ask(g, 1, 0xA800, 4, &out, &kinds) == PSA_UNKNOWN,
+               "every page written at once: no definite answer since before it");
+        g_perf_times = 0;
     }
 
     /* NVN temporarily forces rendering in passthrough mode, then replays the default override without ever

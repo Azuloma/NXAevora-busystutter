@@ -34,6 +34,7 @@
 #include "nx/runtime/platform/unattended.h"
 #include "nx/runtime/options.h"
 #include "nx/runtime/state_fns.h"
+#include "nx/runtime/state_file.h"
 #include "nx/runtime/state_io.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -1192,8 +1193,8 @@ int state_save(const char* path, char* why, size_t whysize) {
     }
     if (savable(why, whysize)) goto resume;
     /* the frame the player sees, the game held: what the menu and the launcher show of the state */
-    thumb = (u8*)malloc((size_t)SNX_UI_IMAGE_W * SNX_UI_IMAGE_H * 4);
-    if (thumb && (!g_renderer->thumbnail || g_renderer->thumbnail(thumb, SNX_UI_IMAGE_W, SNX_UI_IMAGE_H))) {
+    thumb = (u8*)malloc((size_t)STATE_THUMB_W * STATE_THUMB_H * 4);
+    if (thumb && (!g_renderer->thumbnail || g_renderer->thumbnail(thumb, STATE_THUMB_W, STATE_THUMB_H))) {
         free(thumb);
         thumb = NULL;
     }
@@ -1203,8 +1204,8 @@ int state_save(const char* path, char* why, size_t whysize) {
     own_land_all();
     t_land = plat_ns();
     header_make(&h);
-    h.thumb_w = SNX_UI_IMAGE_W;
-    h.thumb_h = SNX_UI_IMAGE_H;
+    h.thumb_w = STATE_THUMB_W;
+    h.thumb_h = STATE_THUMB_H;
     if (save_hle(&hle, &heap, &names) || gpu_state_save(&gio) || video_save(&vio) || fs_state_temp_save(&tio) ||
         (g_renderer->save_targets && g_renderer->save_targets(&sio))) {
         snprintf(why, whysize, "the game's state couldn't be gathered (the log says what)");
@@ -1262,6 +1263,11 @@ int state_load(const char* path, char* why, size_t whysize) {
     u32 i;
     int staged = 0, has_temp;
     why[0] = 0;
+    /* a host that can't put a state's memory in place refuses the load before any step changes the game */
+    if (!mem_restore_supported()) {
+        snprintf(why, whysize, "Loading save states isn't available on Windows yet");
+        return -1;
+    }
     memset(&vs, 0, sizeof vs);
     r = sr_open(path, &h, why, whysize);
     if (!r) return -1;
@@ -1460,10 +1466,27 @@ static void state_unattended(void) {
     }
 }
 
-/* ============================================================ the player's: hotkeys and the menu */
-static int g_slot = 1;        /* the slot F7 and F8 use, 1 to state_slots */
-static int g_ask, g_ask_slot; /* a save, load or delete asked for, done at the next pass */
-static int g_menu_pause;      /* the save states' pages hold the game: 1 paused, -1 it didn't stop */
+/* ============================================================ the player's: hotkeys and the Game page */
+static int g_slot = 1; /* the slot F7 and F8 use, 1 to state_slots */
+/* a request from any thread: op in the high half and the slot (from -1, as slot + 1) in the low, 0 for none */
+static unsigned g_request;
+static int g_refresh; /* the slot list read again at the next pass */
+/* the request's op and slot as one value, and back: pure, so that no plain static is shared between threads */
+static unsigned request_pack(int op, int slot) { return ((unsigned)op << 16) | ((unsigned)(slot + 1) & 0xFFFFu); }
+static void request_unpack(unsigned r, int* op, int* slot) {
+    *op = (int)(r >> 16);
+    *slot = (int)(r & 0xFFFFu) - 1;
+}
+/* the slots listed, under ui_lock: their thumbnails are the published list's, freed only under the lock */
+typedef struct {
+    char when[STATE_SLOT_WHEN];
+    char why[STATE_SLOT_WHY];
+    int used;
+    u8* thumb;
+} SlotEntry;
+static SlotEntry g_slots[STATE_SLOTS_MAX];
+static int g_slots_n;
+static unsigned g_slots_gen; /* counts the lists published */
 
 static void slot_name(char* out, size_t size, int slot) {
     if (slot)
@@ -1501,11 +1524,12 @@ static void slot_when(char* out, size_t size, const SnxStateHeader* h) {
     snprintf(out, size, "%04d-%02d-%02d %02d:%02d  %llu:%02u:%02u", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
              tm.tm_hour, tm.tm_min, (unsigned long long)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
 }
-/* the slots the menu lists, read from their files' headers and thumbnails */
+/* the slots the Game page lists, read from their files' headers and thumbnails */
 static void slots_list(void) {
-    OverlaySlot list[OVERLAY_SLOTS_MAX];
+    SlotEntry list[STATE_SLOTS_MAX];
     int n = g_settings.save_state_slots + 1, i;
-    if (n > OVERLAY_SLOTS_MAX) n = OVERLAY_SLOTS_MAX;
+    if (n < 1) n = 1;
+    if (n > STATE_SLOTS_MAX) n = STATE_SLOTS_MAX;
     memset(list, 0, sizeof list);
     for (i = 0; i < n; i++) {
         char name[16], path[sizeof g_exedir + sizeof g_exename + 64], why[256];
@@ -1514,21 +1538,48 @@ static void slots_list(void) {
         slot_name(name, sizeof name, i);
         state_path(path, sizeof path, name);
         if (snx_state_peek(path, &h, &thumb, why, sizeof why)) continue;
+        list[i].used = 1;
         slot_when(list[i].when, sizeof list[i].when, &h);
         if (state_check(&h, why, sizeof why)) snprintf(list[i].why, sizeof list[i].why, "It can't load: %s.", why);
-        if (thumb && h.thumb_w == SNX_UI_IMAGE_W && h.thumb_h == SNX_UI_IMAGE_H)
+        if (thumb && h.thumb_w == STATE_THUMB_W && h.thumb_h == STATE_THUMB_H)
             list[i].thumb = thumb;
         else
             free(thumb);
     }
     ui_lock();
-    overlay_slots_set(list, n);
+    for (i = 0; i < STATE_SLOTS_MAX; ++i) free(g_slots[i].thumb);
+    memset(g_slots, 0, sizeof g_slots);
+    memcpy(g_slots, list, sizeof list[0] * (size_t)n);
+    g_slots_n = n;
+    ++g_slots_gen;
     ui_unlock();
 }
-void state_ask(int op, int slot) {
-    g_ask = op;
-    g_ask_slot = slot < 0 ? g_slot : slot;
+void state_request(int op, int slot) {
+    if (op != STATE_SAVE && op != STATE_LOAD && op != STATE_DELETE) return;
+    __atomic_store_n(&g_request, request_pack(op, slot), __ATOMIC_RELEASE);
 }
+void state_slots_refresh(void) { __atomic_store_n(&g_refresh, 1, __ATOMIC_RELEASE); }
+int state_slots_copy(StateSlotCopy* out, int max, unsigned* generation) {
+    int i, n;
+    if (!out || max <= 0 || !generation) return -1;
+    ui_lock();
+    if (*generation == g_slots_gen) {
+        ui_unlock();
+        return 0;
+    }
+    n = g_slots_n < max ? g_slots_n : max;
+    for (i = 0; i < n; ++i) {
+        memset(&out[i], 0, sizeof out[i]);
+        memcpy(out[i].when, g_slots[i].when, sizeof out[i].when);
+        memcpy(out[i].why, g_slots[i].why, sizeof out[i].why);
+        out[i].used = g_slots[i].used;
+        if (g_slots[i].thumb) memcpy(out[i].thumb, g_slots[i].thumb, sizeof out[i].thumb);
+    }
+    *generation = g_slots_gen;
+    ui_unlock();
+    return n;
+}
+void state_ask(int op, int slot) { state_request(op, slot); }
 void state_slot_next(void) {
     char name[16], path[sizeof g_exedir + sizeof g_exename + 64], why[256], when[32];
     SnxStateHeader h;
@@ -1556,6 +1607,13 @@ static void ask_do(int op, int slot) {
             toast("Not saved: %s", why);
         else
             toast("Saved to %s", label);
+        return;
+    }
+    /* the load path goes past the point it can't undo, so a host that can't load is refused here, before the
+       auto backup writes the running game */
+    if (op == STATE_LOAD && !mem_restore_supported()) {
+        toast("Loading save states isn't available on Windows yet");
+        WARN("state: %s wasn't loaded: this host has no alias pool, which a load needs\n", path);
         return;
     }
     if (snx_state_peek(path, &h, NULL, why, sizeof why)) {
@@ -1588,18 +1646,16 @@ static void ask_do(int op, int slot) {
         toast("Loaded %s", label);
 }
 void state_poll(void) {
-    int want = overlay_states_shown(), op = g_ask;
+    unsigned req = __atomic_exchange_n(&g_request, 0u, __ATOMIC_ACQUIRE);
+    int op = 0, slot = 0, refresh;
+    if (req) request_unpack(req, &op, &slot);
     state_unattended();
-    /* the save states' pages hold the game while they show: their thumbnails are what the player sees */
-    if (want && !g_menu_pause)
-        g_menu_pause = game_pause() ? -1 : 1;
-    else if (!want && g_menu_pause) {
-        if (g_menu_pause > 0) game_resume();
-        g_menu_pause = 0;
-    }
     if (op) {
-        g_ask = 0;
-        ask_do(op, g_ask_slot);
+        if (slot < 0) slot = g_slot;
+        /* a load goes back to the game: the menu that asked for it closes first, on this thread */
+        if (op == STATE_LOAD) overlay_menu_close();
+        ask_do(op, slot);
     }
-    if (want && (op || overlay_states_stale())) slots_list();
+    refresh = __atomic_exchange_n(&g_refresh, 0, __ATOMIC_ACQUIRE);
+    if (op || refresh) slots_list();
 }

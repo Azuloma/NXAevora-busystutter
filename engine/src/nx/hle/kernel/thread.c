@@ -3,6 +3,8 @@
 /* guest threads (each on a host thread of its own), the thread table, process exit, and the four cores the threads
    take turns on */
 #include "nx/hle/kernel/kernel_int.h"
+#include "common/utilities/exit_codes.h"
+#include "common/utilities/progress.h"
 #include <errno.h>
 #include <string.h>
 #include "nx/runtime/arm.h"
@@ -327,10 +329,18 @@ static void thread_run(KThread* t, u64 pc) {
         while ((pc = t->cpu.pc) != 0);
     svc_exit_thread(t); /* its entry function returned: there is nothing to return to */
 }
+/* The guest thread's id and name in profile.txt (the profile option) */
+static void prof_label(const KThread* t) {
+    char label[64];
+    if (!g_settings.profiler) return;
+    snprintf(label, sizeof label, "guest %llu%s%s", (unsigned long long)t->id, t->name[0] ? " " : "", t->name);
+    plat_prof_label_self(label);
+}
 static void thread_main(void* p) {
     KThread* t = (KThread*)p;
     tls_thread = t;
     SNX_THREAD_NAME(t->name[0] ? t->name : "guest");
+    prof_label(t);
     __atomic_add_fetch(&g_host.thread.nhost, 1, __ATOMIC_ACQ_REL);
     thread_run(t, t->entry);
 }
@@ -475,6 +485,7 @@ static void thread_resume_main(void* p) {
     KThread* t = (KThread*)p;
     int park = t->park;
     tls_thread = t;
+    prof_label(t);
     __atomic_add_fetch(&g_host.thread.nhost, 1, __ATOMIC_ACQ_REL);
     kthread_hold_point(t, park);
     if (park == PARK_ENTER || park == PARK_SERVICE) {
@@ -602,8 +613,16 @@ void kernel_run_main(u64 entry, u64 stack_size, int prio, int core) {
    process ends without joining anything. Through snx_save_before_exit, so an unattended limit reached meanwhile doesn't
    write the same files at once */
 void process_exit(int code) {
+    char message[64];
     LOG("The game exited (code %d)\n", code);
+    /* The driver sees only SNX_EXIT_GAME_CODE: the game's own code is the game_code field of the error line */
+    if (code) {
+        snprintf(message, sizeof message, "the game ended with code %d", code);
+        snx_progress_game_error(message, SNX_EXIT_GAME_CODE, code);
+    } else {
+        snx_progress_done(SNX_PROGRESS_STAGE_RUN);
+    }
     snx_save_before_exit();
     snx_tracy_shutdown();
-    plat_exit_now(code);
+    plat_exit_now(code ? SNX_EXIT_GAME_CODE : SNX_EXIT_OK);
 }
