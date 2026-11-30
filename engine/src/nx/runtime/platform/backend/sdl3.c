@@ -1011,6 +1011,15 @@ int EngineMenuGamePlayerPaused(void) { return game_player_paused(); }
 void EngineMenuGameAction(int action) {
     overlay_action_request(action == ENGINE_MENU_GAME_PAUSE ? OVERLAY_ACTION_PAUSE : OVERLAY_ACTION_EXIT);
 }
+/* The save states' card (engine_menu_game.h): state.c keeps the list, and the page reads a copy of it and sends its
+   requests */
+int EngineMenuStateSlotsCopy(StateSlotCopy* out, int max, unsigned* generation) {
+    return state_slots_copy(out, max, generation);
+}
+void EngineMenuStateRequest(int op, int slot) { state_request(op, slot); }
+void EngineMenuStateRefresh(void) { state_slots_refresh(); }
+int EngineMenuStateAutoBackup(void) { return g_settings.save_state_backup; }
+int EngineMenuStateLoadSupported(void) { return mem_restore_supported(); }
 static void hotkey(SDL_Keycode k) {
     switch (k) {
         case SDLK_F1: {
@@ -1126,16 +1135,21 @@ static void game_menu_press(void) {
     else if (choice == ENGINE_MENU_NONE)
         menu_unavailable();
 }
+/* the menu of the run closed on the frontend's thread: the engine menu's windows, which replace the legacy menu, or
+   the legacy overlay. A load from the Game page calls this first */
+void overlay_menu_close(void) {
+    if (engine_menu_active()) {
+        engine_menu_close();
+        vpad_release();
+        keys_release_all();
+        overlay_pointers_reset();
+        keycap_cancel();
+    }
+    if (overlay_shown()) menu_open(0);
+}
 static void overlay_do(int action) {
     if (action == OVERLAY_TYPE) g_typing.again = 1; /* a tap on the box's line: the system's keyboard again */
     if (action == OVERLAY_CLOSE) menu_open(0);
-    /* the frontend's loop does them (state_poll), the menu closed first for a load: the game it goes back to shows */
-    if (action == OVERLAY_SAVE) state_ask(STATE_SAVE, overlay_slot());
-    if (action == OVERLAY_DELETE) state_ask(STATE_DELETE, overlay_slot());
-    if (action == OVERLAY_LOAD) {
-        menu_open(0);
-        state_ask(STATE_LOAD, overlay_slot());
-    }
     if (action == OVERLAY_EDIT) {
         menu_open(0);
         vpad_edit(1);

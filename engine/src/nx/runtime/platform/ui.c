@@ -11,14 +11,10 @@
 #include "gui/splash.h"
 #include "gui_theme_colors.h"
 #include <stdlib.h>
-#include <string.h>
 
 static PMutex g_lock = PMUTEX_INIT;
 static u32* g_atlas;
 static u32 g_version;
-static u8 g_image[SNX_UI_IMAGE_W * SNX_UI_IMAGE_H * 4];
-static int g_image_set;
-static u32 g_image_version;
 #define UI_PICTURE_Y SNX_CONTROLS_ATLAS_HEIGHT /* the picture's first row, under the sprites' */
 _Static_assert(SNX_UI_ICONS_X + 16 * GUI_ICON_COUNT <= SNX_CONTROLS_ATLAS_WIDTH, "the icons fit beside the picture");
 /* the menu's look's shape for it, GuiPicture's: 0 none, 1 square, 2 round */
@@ -94,20 +90,6 @@ float ui_icon(SnxUiList* l, float x, float y, int scale, unsigned icon, u32 rgba
     quad(l, x, y, 16.0f * (float)scale, 16.0f * (float)scale, SNX_UI_ICONS_X + 16 * (int)(icon - GUI_ICON_FIRST),
          UI_PICTURE_Y, 16, 16, rgba, 0, UI_SHARP);
     return 16.0f * (float)scale;
-}
-int ui_image(SnxUiList* l, float x, float y, float w, float h) {
-    if (!g_image_set) return 0;
-    quad(l, x, y, w, h, 0, 0, SNX_UI_IMAGE_W, SNX_UI_IMAGE_H, 0xFFFFFFFFu, 0, UI_IMAGE);
-    return 1;
-}
-void ui_image_set(const u8* rgba) {
-    g_image_set = rgba != NULL;
-    if (rgba) memcpy(g_image, rgba, sizeof g_image);
-    ++g_image_version;
-}
-const u8* ui_image_get(u32* version) {
-    *version = g_image_version;
-    return g_image_set ? g_image : NULL;
 }
 
 void ui_atlas_set(const u32* sprites, int w, int h) {

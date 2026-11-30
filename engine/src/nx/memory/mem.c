@@ -1363,6 +1363,8 @@ u32 mem_spans(MemSpan* out, u32 max) {
     return n;
 }
 int mem_pool_read(u64 off, void* dst, u64 size) { return g_pool_on ? plat_alias_read(off, dst, size) : -1; }
+/* A load needs the alias pool (mem_restore_begin), which a host without memfd, Windows, has not: 0 there */
+int mem_restore_supported(void) { return g_pool_on; }
 
 int mem_restore_begin(void) {
     u32 i, n;

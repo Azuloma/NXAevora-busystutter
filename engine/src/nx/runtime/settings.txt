@@ -100,8 +100,8 @@ setting Save state slots
     key state_slots
     int 1 32
     default 10
-    help The save state slots the menu's Save states page lists and F9 steps through. A state is the whole game at
-    help one moment, kept in states/ in the game's folder. The game's own save files are never part of one
+    help The save state slots the Game page's Save states card lists and F9 steps through. A state is the whole game
+    help at one moment, kept in states/ in the game's folder. The game's own save files are never part of one
 setting Save state backup
     key state_auto_backup
     int 0 1

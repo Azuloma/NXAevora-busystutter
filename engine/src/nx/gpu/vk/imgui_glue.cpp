@@ -118,6 +118,15 @@ extern "C" void imgui_glue_shutdown(void) {
 
 extern "C" int imgui_glue_ready(void) { return g_ready; }
 
+extern "C" VkDescriptorSet imgui_glue_thumb_register(VkImageView view) {
+    if (view == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+    return ImGui_ImplVulkan_AddTexture(view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+extern "C" void imgui_glue_thumb_unregister(VkDescriptorSet set) {
+    if (set != VK_NULL_HANDLE) ImGui_ImplVulkan_RemoveTexture(set);
+}
+
 extern "C" int imgui_glue_vk_failed(void) { return g_vk_failed; }
 
 extern "C" int imgui_glue_frame(ImguiFrame* f) {

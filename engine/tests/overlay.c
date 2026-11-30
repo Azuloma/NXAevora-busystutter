@@ -392,15 +392,15 @@ int main(void) {
     overlay_toggle();
     assert(overlay_shown());
     /* letters half the screen's height at most, in whole steps, in the middle: a phone held wide, a small window. The
-       page is as tall as its items (four here, under three rows of head, over a blank one), at the scale of the
+       page is as tall as its items (three here, under three rows of head, over a blank one), at the scale of the
        tallest page, and as wide as three quarters of the picture hold, between 40 and 72 columns */
     overlay_place(SW, SH, &px, &py, &s);
     C = overlay_cols(SW, s);
-    assert(s == 2 && C == OVERLAY_COLS_MAX && px == (SW - C * 16) / 2 && py == (SH - 8 * 32) / 2);
+    assert(s == 2 && C == OVERLAY_COLS_MAX && px == (SW - C * 16) / 2 && py == (SH - 7 * 32) / 2);
     assert(overlay_cols(1280, 2) == 60 && overlay_cols(500, 1) == 46 && overlay_cols(400, 1) == OVERLAY_COLS &&
            overlay_cols(3840, 4) == OVERLAY_COLS_MAX);
     overlay_place(500, 152, &x, &y, &sc);
-    assert(sc == 1 && x == (500 - 46 * 8) / 2 && y == 12);
+    assert(sc == 1 && x == (500 - 46 * 8) / 2 && y == 20);
     /* a phone's display scale: the Poco F8 (408 dpi, 2510x1156) and the Pixel 9 (420 dpi) at 3x, where half the
        picture gave 2x; a 4K picture at 100% keeps the 4x half of it gives */
     overlay_set_display_scale(408.0f / 160);
@@ -416,34 +416,33 @@ int main(void) {
     /* the first page: the title on a band of ink, the items under it, the focused one on a band; the page hides the
        game, whose text would show through it */
     draw();
-    assert(list.q[0].w == (float)(C * 16) && list.q[0].h == 8 * 32 && list.q[1].rgba == ink && list.q[1].h == 32);
+    assert(list.q[0].w == (float)(C * 16) && list.q[0].h == 7 * 32 && list.q[1].rgba == ink && list.q[1].h == 32);
     assert(list.q[0].rgba >> 24 == 0xFFu);
     assert(text_at(C - 2, 3, ">") && text_at(C - 2, 4, ">")); /* a page under each */
     /* each item its marker, its icon in two cells and one, its name */
     assert(text_at(1, 0, "SCARLETNX  /  MENU") && text_at(1, 3, "\xFE") && icon_at(3, 3, GUI_ICON_POINTER) &&
            text_at(6, 3, "On-screen controls") && icon_at(3, 4, GUI_ICON_GAMEPAD_2) && text_at(6, 4, "Controllers") &&
-           icon_at(3, 5, GUI_ICON_SAVE) && text_at(6, 5, "Save states") && icon_at(3, 6, GUI_ICON_ACTIVITY) &&
-           text_at(6, 6, "Stats"));
-    assert(!icon_at(3, 3, GUI_ICON_SAVE) && !text_at(1, 3, "\xFE On-screen controls"));
+           icon_at(3, 5, GUI_ICON_ACTIVITY) && text_at(6, 5, "Stats"));
+    assert(!text_at(1, 3, "\xFE On-screen controls"));
     /* Stats: a tap steps the level up and keeps it in the game's .ini, as F12 does */
-    assert(text_at(C - 4, 6, "Off") && !g_settings.stats);
-    assert(tap(3, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_MINIMAL && !strcmp(stored, "stats"));
+    assert(text_at(C - 4, 5, "Off") && !g_settings.stats);
+    assert(tap(2, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_MINIMAL && !strcmp(stored, "stats"));
     draw();
-    assert(text_at(C - 8, 6, "Minimal"));
-    assert(tap(3, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_STANDARD);
+    assert(text_at(C - 8, 5, "Minimal"));
+    assert(tap(2, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_STANDARD);
     draw();
-    assert(text_at(C - 9, 6, "Standard"));
-    assert(tap(3, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_DETAILED);
+    assert(text_at(C - 9, 5, "Standard"));
+    assert(tap(2, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_DETAILED);
     draw();
-    assert(text_at(C - 9, 6, "Detailed"));
-    assert(tap(3, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_OFF);
+    assert(text_at(C - 9, 5, "Detailed"));
+    assert(tap(2, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_OFF);
     /* the tap left the focus on Stats: step -1 from Off wraps to Detailed, then step 1 back to Off */
     overlay_side(-1);
     assert(g_settings.stats == STATS_LEVEL_DETAILED);
     overlay_side(1);
     assert(g_settings.stats == STATS_LEVEL_OFF);
     /* a tap past the last item does nothing; on the title, nothing; outside the panel, it closes */
-    assert(tap(4, 3) == OVERLAY_NONE && tap(-3, 3) == OVERLAY_NONE);
+    assert(tap(3, 3) == OVERLAY_NONE && tap(-3, 3) == OVERLAY_NONE);
     assert(overlay_tap(5.0f, 5.0f, SW, SH) == OVERLAY_CLOSE);
     /* the focus goes round, from the last item to the first and back over the top; the first item opens its page */
     overlay_move(1);
@@ -555,11 +554,10 @@ int main(void) {
            left stick past half way as one, goes on after a while, then on and on; with the menu closed, nothing, and
            a press held as it opens does not act */
         assert(overlay_controls(0, still, 1000) == OVERLAY_NONE); /* the focus back on Controllers */
-        overlay_move(1);                                          /* Save states */
         assert(overlay_controls(0, down, 1000) == OVERLAY_NONE);  /* to Stats */
         assert(overlay_controls(0, down, 1000 + SNX_OVERLAY_REPEAT_DELAY - 1) == OVERLAY_NONE);
         draw();
-        marker = glyph_at(1, 6, 0xFE);
+        marker = glyph_at(1, 5, 0xFE);
         /* the focus did not move before the delay: its marker is the light one on Stats */
         assert(marker >= 0 && list.q[marker].rgba == LIGHT_RGBA);
         /* the last item wraps to the first: a page opens on it */
@@ -569,10 +567,9 @@ int main(void) {
         assert(text_at(1, 0, "SCARLETNX  /  CONTROLS"));
         assert(overlay_controls(1ull << 1, still, 2000) == OVERLAY_NONE);  /* B: back to the menu, on its first */
         assert(overlay_controls(1ull << 15, still, 2001) == OVERLAY_NONE); /* the D-pad down: Controllers */
-        assert(overlay_controls(1ull << 15, still, 2001 + SNX_OVERLAY_REPEAT_DELAY) == OVERLAY_NONE); /* Save states */
+        assert(overlay_controls(1ull << 15, still, 2001 + SNX_OVERLAY_REPEAT_DELAY) == OVERLAY_NONE); /* Stats */
         assert(overlay_controls(1ull << 15, still, 2001 + SNX_OVERLAY_REPEAT_DELAY + SNX_OVERLAY_REPEAT_MS - 1) ==
                OVERLAY_NONE);
-        overlay_move(1); /* past Save states, to Stats */
         assert(overlay_controls(1ull << 0, still, 3000) == OVERLAY_NONE &&
                g_settings.stats == STATS_LEVEL_MINIMAL); /* A on it */
         g_settings.stats = 0;
@@ -749,61 +746,6 @@ int main(void) {
     assert(text_at(1, 0, "SCARLETNX  /  CONTROLLERS") && overlay_back() == OVERLAY_NONE);
     draw();
     assert(text_at(1, 0, "SCARLETNX  /  MENU"));
-    /* the save states' pages: a row per slot, the auto one first, then a slot's Save, Load and Delete, Load and
-       Delete asked first. The list is read again each time the page opens */
-    {
-        OverlaySlot sl[3];
-        u8* thumb = (u8*)calloc((size_t)SNX_UI_IMAGE_W * SNX_UI_IMAGE_H, 4);
-        u32 version;
-        memset(sl, 0, sizeof sl);
-        snprintf(sl[2].when, sizeof sl[2].when, "2026-10-22 14:05  0:02:00");
-        sl[2].thumb = thumb;
-        assert(!overlay_states_shown());
-        overlay_move(1);
-        assert(overlay_select() == OVERLAY_NONE && overlay_states_shown() && overlay_states_stale());
-        overlay_slots_set(sl, 3);
-        assert(!overlay_states_stale());
-        draw();
-        assert(shows("SCARLETNX  /  SAVE STATES") && shows("\xFE Auto") && shows("\xFE Slot 1") &&
-               shows("\xFE Slot 2") && shows("\xFE Back"));
-        assert(shows("Empty") && shows("2026-10-22 14:05  0:02:00"));
-        /* the focused slot's thumbnail beside the list: none for an empty one, slot 2's once in focus */
-        assert(!ui_image_get(&version));
-        overlay_move(2);
-        draw();
-        assert(ui_image_get(&version) != NULL);
-        assert(overlay_select() == OVERLAY_NONE);
-        draw();
-        assert(shows("SCARLETNX  /  SLOT 2") && shows("\xFE Save"));
-        assert(overlay_select() == OVERLAY_SAVE && overlay_slot() == 2);
-        overlay_move(1); /* Load: asked, Cancel in focus */
-        assert(overlay_select() == OVERLAY_NONE);
-        draw();
-        assert(shows("SCARLETNX  /  LOAD SLOT 2?"));
-        assert(overlay_select() == OVERLAY_NONE); /* Cancel */
-        draw();
-        assert(shows("SCARLETNX  /  SLOT 2"));
-        assert(overlay_select() == OVERLAY_NONE); /* Load again, the focus back on it, then yes */
-        overlay_move(-1);
-        assert(overlay_select() == OVERLAY_LOAD && overlay_slot() == 2);
-        /* an empty slot neither loads nor goes */
-        assert(overlay_back() == OVERLAY_NONE && overlay_states_shown());
-        overlay_move(-1);
-        assert(overlay_select() == OVERLAY_NONE);
-        overlay_move(1);
-        assert(overlay_select() == OVERLAY_NONE);
-        draw();
-        assert(shows("SCARLETNX  /  SLOT 1"));
-        /* the auto slot has no Save */
-        assert(overlay_back() == OVERLAY_NONE);
-        overlay_move(-1);
-        assert(overlay_select() == OVERLAY_NONE);
-        draw();
-        assert(shows("SCARLETNX  /  AUTO SLOT") && shows("\xFE Load"));
-        assert(overlay_back() == OVERLAY_NONE && overlay_back() == OVERLAY_NONE && !overlay_states_shown());
-        draw();
-        assert(shows("SCARLETNX  /  MENU"));
-    }
     /* a notification over the game, closed or open, until its time is up */
     overlay_toast("Saved to slot 2", 1000);
     assert(overlay_toasting(1000) && !overlay_toasting(1000 + (u64)SNX_OVERLAY_TOAST_MS * 1000000u));
