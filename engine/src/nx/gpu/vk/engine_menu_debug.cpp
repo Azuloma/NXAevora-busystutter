@@ -234,7 +234,11 @@ void DrawDisplayCard(const ImguiFrame& frame) {
     md3::BodyText(line);
     std::snprintf(line, sizeof line, "Scaling %s", frame.scaling_filter == 1 ? "Bicubic" : "Bilinear");
     md3::BodyText(line);
-    const char* anti_aliasing = frame.anti_aliasing == 2 ? "SMAA" : frame.anti_aliasing == 1 ? "FXAA" : "Off";
+    const char* anti_aliasing =
+        frame.anti_aliasing == 3   ? "TAA"
+        : frame.anti_aliasing == 2 ? "SMAA"
+        : frame.anti_aliasing == 1 ? "FXAA"
+                                   : "Off";
     std::snprintf(line, sizeof line, "Anti-aliasing %s", anti_aliasing);
     md3::BodyText(line);
     std::snprintf(line, sizeof line, "Frame limit %s", frame.fps_limit != nullptr ? frame.fps_limit : kUnknownValue);

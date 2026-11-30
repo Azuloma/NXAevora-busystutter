@@ -53,7 +53,7 @@ typedef struct {
     int game_w, game_h;     /* the game's picture, as the renderer makes it: the console's size times the render scale */
     float display_scale;    /* the display's scale, 1.0 for none: the engine menu's UI scale (overlay_display_percent) */
     int vsync;
-    int anti_aliasing; /* the setting: 0 off, 1 FXAA, 2 SMAA */
+    int anti_aliasing; /* the setting: 0 off, 1 FXAA, 2 SMAA, 3 TAA */
     int scaling_filter; /* the setting: 0 bilinear, 1 bicubic */
     const char* fps_limit;  /* the setting's text: game, 0 or a number */
     const unsigned char* gpu_uuid; /* the rendering device: 16 bytes */

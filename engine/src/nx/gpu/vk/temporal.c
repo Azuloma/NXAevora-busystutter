@@ -17,6 +17,7 @@
 #include "nx/gpu/vk/upscaler.h"
 #include "nx/gpu/vk/upscaler_needs.h"
 #include "nx/gpu/vk/upscaler_protocol.h"
+#include "nx/runtime/arceus_graphics.h"
 #include "nx/runtime/platform/log.h"
 
 /* the host's monotonic clock in nanoseconds (runtime/platform/plat.h, whose Windows headers define near and far,
@@ -340,16 +341,16 @@ static int fixed_resolution_on(void) {
 
 static int temporal_on(void) {
     if (g_t.mode < 0) {
-        const char* mode = getenv("SNX_ARCEUS_TEMPORAL");
+        const char* mode = arceus_graphics("SNX_ARCEUS_TEMPORAL");
         const char* view = getenv("SNX_ARCEUS_TEMPORAL_VIEW");
         g_t.mode = !mode ? 0 : !strcmp(mode, "probe") ? MODE_PROBE : !strcmp(mode, "taa") ? MODE_TAA : 0;
         g_t.view = view && view[0] >= '1' && view[0] <= '4' && !view[1] ? view[0] - '0' : 0;
         /* the probe has views 1 and 2, the anti-aliasing 3 and 4 */
         if ((g_t.mode == MODE_PROBE && g_t.view > 2) || (g_t.mode == MODE_TAA && g_t.view < 3)) g_t.view = 0;
         const char* history = getenv("SNX_ARCEUS_TEMPORAL_HISTORY");
-        const char* clamp = getenv("SNX_ARCEUS_TEMPORAL_CLAMP");
-        const char* blend = getenv("SNX_ARCEUS_TEMPORAL_BLEND");
-        const char* nearest = getenv("SNX_ARCEUS_TEMPORAL_NEAREST");
+        const char* clamp = arceus_graphics("SNX_ARCEUS_TEMPORAL_CLAMP");
+        const char* blend = arceus_graphics("SNX_ARCEUS_TEMPORAL_BLEND");
+        const char* nearest = arceus_graphics("SNX_ARCEUS_TEMPORAL_NEAREST");
         const char* luma = getenv("SNX_ARCEUS_TEMPORAL_LUMA");
         g_t.options = (history && !strcmp(history, "catmull") ? 1 : 0) |
                       (clamp && !strcmp(clamp, "variance") ? 2 : 0) | (blend && !strcmp(blend, "adaptive") ? 4 : 0) |
@@ -366,11 +367,11 @@ static int temporal_on(void) {
                            isfinite(g_t.mip_bias);
         if (!(g_t.mip_bias < 0.0f)) g_t.mip_bias = 0.0f;
         if (g_t.mip_bias < -2.0f) g_t.mip_bias = -2.0f;
-        const char* vectors = getenv("SNX_ARCEUS_TEMPORAL_VECTORS");
+        const char* vectors = arceus_graphics("SNX_ARCEUS_TEMPORAL_VECTORS");
         g_t.objects = g_t.mode && vectors && !strcmp(vectors, "object");
         const char* links = getenv("SNX_ARCEUS_TEMPORAL_LINKS");
         g_t.links = g_t.objects && links && !strcmp(links, "1");
-        const char* reject = getenv("SNX_ARCEUS_TEMPORAL_REJECT");
+        const char* reject = arceus_graphics("SNX_ARCEUS_TEMPORAL_REJECT");
         g_t.reject = g_t.objects && reject && !strcmp(reject, "1");
         const char* rect = getenv("SNX_ARCEUS_TEMPORAL_RECT");
         g_t.rect = g_t.mode && rect && !strcmp(rect, "1");
