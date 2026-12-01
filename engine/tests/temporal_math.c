@@ -6131,15 +6131,15 @@ static void test_u1(void) {
             assert(r.w == (int)ceil(fabs((double)v.width) - 0.5) && r.h == (int)ceil(fabs((double)v.height) - 0.5));
             assert(temporal_spatial_scale_listed(W, H, r.w, r.h) == k);
             assert(temporal_spatial_below(W, H, 0, 0, r.w, r.h, f, f) == k);
-            int M, N;
+            int M = 0, N = 0;
             assert(temporal_spatial_size(W, H, r.w, r.h, f, f, &M, &N));
             const double P = (double)f * M, Q = (double)f * N;
             assert(fabs(P - W) <= f / 2 + 1e-9 && fabs(Q - H) <= f / 2 + 1e-9); /* U1-a */
             /* C3: within a pixel, the fraction one float off: still refused */
             const float off = nextafterf(f, 1.0f);
             assert(temporal_spatial_below(W, H, 0, 0, r.w, r.h, off, off) < 0);
-            double sx, ox, sy, oy;
-            int px, py;
+            double sx = 0, ox = 0, sy = 0, oy = 0;
+            int px = 0, py = 0;
             assert(temporal_spatial_mapping(W, r.w, M, f, &sx, &ox, &px));
             assert(temporal_spatial_mapping(H, r.h, N, f, &sy, &oy, &py));
             assert(ceil(sx - 0.5) == r.w && ceil(sy - 0.5) == r.h); /* the shader's last pixel is the rectangle's */
@@ -6202,8 +6202,8 @@ static void test_u1(void) {
         temporal_rect_extent(&v, e);
         assert(fabs(e[0] - 2560.0 * 2 / 3) < 1e-3 && e[1] == 960.0);
         /* the mapping refuses a rectangle that is not the pixels the source extent covers: 1706 for 1706.67 */
-        int M, N, part;
-        double source, out;
+        int M = 0, N = 0, part = 0;
+        double source = 0, out = 0;
         assert(temporal_spatial_size(2560, 1440, 1707, 960, 2.0f / 3.0f, 2.0f / 3.0f, &M, &N) && M == 3840);
         assert(temporal_spatial_mapping(2560, 1707, M, 2.0f / 3.0f, &source, &out, &part) && part == 2560);
         assert(!temporal_spatial_mapping(2560, 1706, M, 2.0f / 3.0f, &source, &out, &part));
@@ -6224,8 +6224,8 @@ static void test_u1(void) {
             const float f = temporal_spatial_scale_fraction(k);
             const TemporalViewport v = u1_viewport(W, H, f);
             TemporalRect r;
-            int M, N, px, py;
-            double sx, ox, sy, oy;
+            int M = 0, N = 0, px = 0, py = 0;
+            double sx = 0, ox = 0, sy = 0, oy = 0;
             assert(temporal_rect_from_viewport(&v, W, H, &r) && temporal_spatial_size(W, H, r.w, r.h, f, f, &M, &N));
             assert(temporal_spatial_mapping(W, r.w, M, f, &sx, &ox, &px));
             assert(temporal_spatial_mapping(H, r.h, N, f, &sy, &oy, &py));
