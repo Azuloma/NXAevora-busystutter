@@ -54,6 +54,7 @@ The `SNX_ARCEUS_*` switches are environment variables, read with `getenv`. No `.
 | `SNX_ARCEUS_FIELD_WAZA_FIX` | on | Leaves field-move countdowns and turn input at their authored rates. |
 | `SNX_ARCEUS_WAZA_OBJECT_FIX` | on | Leaves attack-object timers at their authored rates; if shot fix stays on, logs one warning. |
 | `SNX_ARCEUS_WAZA_SHOT_FIX` | 2 | Disables shot timing/blending. `1` runs at tick rate; `2` also blends between ticks. |
+| `SNX_ARCEUS_WAZA_CIRCLE_FIX` | on | Leaves the travel of the blue ground circle (class `4156BA8`) at one count per frame. |
 | `SNX_ARCEUS_SCRIPT_TICK` | `0x4` | Not a boolean: a mask of state script classes that run 30 times a second. `0` leaves every script on every frame. Explicit masks are used as provided. |
 | `SNX_ARCEUS_SCRIPT_WINDOWS` | `0x1` | Not a boolean: a mask of script windows. Bit 0 is the throw window. `0` turns it off. |
 | `SNX_ARCEUS_EVENT_TICK` | on | Keeps event scripts on every frame. On, they run 30 times a second. |
@@ -80,6 +81,7 @@ The `SNX_ARCEUS_*` switches are environment variables, read with `getenv`. No `.
 | `SNX_ARCEUS_TIMING_RESEARCH` | off | `=0` keeps read-only timing counters off. |
 | `SNX_ARCEUS_CADENCE_CENSUS` | off | `=0` keeps the read-only census off. |
 | `SNX_ARCEUS_GRAVITY_PROBE` | off | `=0` keeps the read-only probe off. |
+| `SNX_ARCEUS_WAZA_CIRCLE_PROBE` | off | `=0` keeps the read-only field attack probe off. |
 | `SNX_ARCEUS_FIXED_RESOLUTION` | on | It is on unless set to a value other than `1`; then it keeps the game's automatic 3D resolution governor, which lowers the scene size after a slow frame. It applies at every frame rate, the game's own 30 FPS and `SNX_ARCEUS_TIMING_FIXES=0` included, since it needs nothing of the timing layer. The game's own scripted size changes stay either way. |
 | `SNX_ARCEUS_DISCORD` | on | It is on unless set to a value other than `1`; then it is off. With the player's `SNX_ARCEUS_DISCORD_APP` it shows Discord status (D2, `arceus-discord:`): the title screen, the region from the pack the game reads, the battle's kind from the files its start reads (D3: a trainer, "Battling <name>" once the battle's line "<name> sent out <species>!" gives it (D5, English only, in another language "Battling a trainer"), "Fighting noble <species>", an alpha or a wild opponent's species, "Fighting" for a legendary, else "In battle"), a noble's whole fight from its sound bank to its win scene or its loss (D3c, D3d), in a battle the player's Pokémon as the second line (D3d), and the party in the image's hover text. Discord's replies are logged on change, a refusal with its code and its message, every digit masked. Species and levels come from copies of the game's records deciphered by our own code. A battle ends 3 s after its effect sequences stop, which needs `SNX_ARCEUS_BATTLE_SEQUENCE_FIX`, and the title screen ends at the camera's first input, which needs `SNX_ARCEUS_CAMERA_INPUT_FIX`. Without the first a battle ends only at an area name, without the second the title screen stays until the first battle. A warning names each that is off. With the timing layer (target 60, 120 or unlocked, with `SNX_ARCEUS_TIMING_FIXES` on) its tick runs in the layer's clock reader. At the game's own 30 FPS or with the master at `0` it runs without the layer (`SNX_ARCEUS_DISCORD_BARE`). With that switch off too it installs nothing, and when it was asked for (the switch or an application id set) one line says so. |
 | `SNX_ARCEUS_DISCORD_BARE` | on | It is on unless set to a value other than `1`; without the timing layer Discord presence is then off. On: Discord presence without the timing layer (the game's own 30 FPS, another refused target, or `SNX_ARCEUS_TIMING_FIXES=0`). Its tick runs on the clock read's own dispatch entry, with no word of the game changed, and two counters stand in for the two fixes' counts, each on that fix's own JIT body with the fix's guards. The readers and the host half are the same. One `arceus-discord:` line names the three sites. |
@@ -436,6 +438,17 @@ leaves both settings as requested. Value `1` produced the expected speed but vis
 Value `2` flew smoothly and left Luxio cleanly in the test session. Measured against a 30 FPS session, the shot turned
 1.60 (value `1`) and 1.68 (value `2`) times the change in bearing to the player, against 1.58 at 30 FPS. That is within
 the spread of 5 to 6 shots per session, so a difference under about 15 percent would not show.
+
+The blue ground circle of a field attack is class `4156BA8`. Its update at `main+1D8A454` (slot `+158`) adds 1 to
+`+690` per call and, in modes 8, 9 and 12, places the circle at the game's own blend of `+670` and `+660` by `+690 /
++680`. The object fix's wrapper on `main+1D91DF4` never sees it, so at 60 FPS the circle made its 4 s trip in 2 s.
+The default-on `SNX_ARCEUS_WAZA_CIRCLE_FIX` counts `+690` once per 30 Hz tick in those modes and, for the call,
+scales `+690` and `+680` by 1024 so the game's blend runs at the count plus the part of a tick since. Both words are
+put back after the call, and other modes are untouched. A step longer than a tick adds its ticks, at most 3 (the
+clock caps a step at 100 ms). The end comes on the 121st tick, as at 30 FPS. In a 60 FPS fight (report
+20261116-230639-report-ef8d90) the trip ended at 3.98 s against 3.97 s at 30 FPS and 1.98 s at 60 FPS without the
+fix, and the player saw the circle hit on time. `SNX_ARCEUS_WAZA_CIRCLE_PROBE=1` logs the counters of four field
+attack classes the object fix misses (`4157570`, `4157BF0`, `4157F30` and `4156BA8`), at most 4000 lines.
 
 ## Script tick
 
