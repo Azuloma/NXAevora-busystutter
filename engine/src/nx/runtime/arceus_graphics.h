@@ -49,8 +49,8 @@ static inline void arceus_graphics_render_size(int choice, int* W, int* H) {
     *W = (int)((float)ARCEUS_RENDER_WIDTH * scale + 0.5f);
     *H = (int)((float)ARCEUS_RENDER_HEIGHT * scale + 0.5f);
 }
-/* 1 when the value gives a whole viewport and a temporal_spatial_size target at this render_resolution choice.
-   Native gives 1, Ultra Performance 0. Pure. */
+/* 1 when the value gives a temporal_spatial_size target at this render_resolution choice, the scene covering the
+   pixels whose centres lie inside W x p / q (#188: a viewport need not be whole). Native 1, Ultra Performance 0. */
 static inline int arceus_graphics_quality_usable(int quality, int render_resolution) {
     if (quality == ARCEUS_UPSCALING_QUALITY_NATIVE) return 1;
     const ArceusGraphicsQualityScale* scale = arceus_graphics_quality_scale(quality);
@@ -58,9 +58,8 @@ static inline int arceus_graphics_quality_usable(int quality, int render_resolut
     int W, H;
     arceus_graphics_render_size(render_resolution, &W, &H);
     if (W <= 0 || H <= 0) return 0;
-    if (((int64_t)W * scale->p) % scale->q || ((int64_t)H * scale->p) % scale->q) return 0;
-    const int w = (int)(((int64_t)W * scale->p) / scale->q);
-    const int h = (int)(((int64_t)H * scale->p) / scale->q);
+    const int w = (int)((2 * (int64_t)W * scale->p + scale->q - 1) / (2 * scale->q)); /* ceil(W p / q - 0.5) */
+    const int h = (int)((2 * (int64_t)H * scale->p + scale->q - 1) / (2 * scale->q));
     int M, N;
     const double fraction = (double)scale->p / (double)scale->q;
     return temporal_spatial_size(W, H, w, h, fraction, fraction, &M, &N);

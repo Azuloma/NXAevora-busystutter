@@ -305,6 +305,10 @@ static struct {
     u64 wseq, gva, bytes;
     double f[2];
     int W, H, M, N;
+    /* #188 (U1-b, U1-c): the picture part's size (the scale's part or the library's W x H), the scale's source extent
+       f x W and its out extent P = f x M per axis (temporal_spatial_mapping) */
+    int part[2];
+    double source[2], out[2];
     int binding_on, binding_listed, binding_given; /* the binding being made (vk_temporal_spatial_binding) */
     int stats_private; /* the numbers last written are of the private picture */
     /* the larger texture's views by component mapping, the game view's own (research 19:40), of the image views_of */
@@ -1933,7 +1937,9 @@ float vk_temporal_mip_bias(const Surf* zt) {
        frame has one bias. A value that was set, 0 included, takes the automatic one's place. */
     if (g_t.rect && g_t.mode == MODE_TAA && !g_t.mip_bias_set) {
         if (!g_t.depth || zt->gva != g_t.depth || !rect_accepted(g_vk_present + 1)) return 0.0f;
-        return temporal_rect_bias(0, 0.0f, &g_t.rect_gate.now.rect, g_t.rect_gate.now.target_w);
+        double extent[2]; /* the viewport's float width, U1-e */
+        temporal_rect_extent(&g_t.rect_gate.now.viewport, extent);
+        return temporal_rect_bias(0, 0.0f, &g_t.rect_gate.now.rect, extent[0], g_t.rect_gate.now.target_w);
     }
     /* A value that was set. With the rectangle's gate it is given, like the automatic one, only in a frame the
        gate accepted at its first draw. Without that gate it is given in every frame, as it always was. */
@@ -3034,6 +3040,16 @@ static int upscaler_decide(u32 frame, int accepted) {
     now.fx = rg->candidate.fx;
     now.fy = rg->candidate.fy;
     const int whole = accepted && upscaler_admitted(&now); /* D3-3: below native too, on the hand-over */
+    /* #188, U1-h: a frame below native the hand-over does not take is said, never silently: the first four, then
+       every 600 */
+    if (accepted && g_u.below && g_s.asked && !g_s.latch.off && !temporal_upscaler_whole(&now) && !whole) {
+        static u64 left;
+        if (left++ < 4 || left % 600 == 0)
+            LOG("arceus-upscaler: frame %u below native is not upscaled (rectangle %d,%d %dx%d of %dx%d at %g x %g: "
+                "not 1/2, 3/5, 2/3, 3/4 or 4/5 within a pixel at the origin with that fraction exactly), %llu such so "
+                "far\n", frame, now.rect.x, now.rect.y, now.rect.w, now.rect.h, now.target_w, now.target_h,
+                (double)now.fx, (double)now.fy, (unsigned long long)left);
+    }
     /* the projection as the block holds it at this draw, kept by value: what the draws are given is checked
        against it at the hook */
     memset(g_u.decided_projection, 0, sizeof g_u.decided_projection);
@@ -3609,12 +3625,18 @@ static int spatial_ready(u32 frame, const Surf* scene, const TemporalRect* area,
     if (!area->x && !area->y) scale = temporal_spatial_scale_listed(W, H, area->w, area->h);
     /* the confirmed fractions are the scale's float, bit for bit (research 14:00) */
     if (scale >= 0 && !temporal_spatial_confirmed(rg->now.fx, rg->now.fy, scale)) scale = -1;
+    /* #188, U1-b: the scale's mapping per axis, from the scale's float and the larger texture's size */
+    const double f = scale >= 0 ? (double)temporal_spatial_scale_fraction(scale) : 0.0;
+    int part[2] = {0, 0};
+    double source[2] = {0.0, 0.0}, out[2] = {0.0, 0.0};
     if (scale < 0 || scene->levels != 1 ||
-        !temporal_spatial_size(W, H, area->w, area->h, rg->now.fx, rg->now.fy, &M, &N)) {
+        !temporal_spatial_size(W, H, area->w, area->h, rg->now.fx, rg->now.fy, &M, &N) ||
+        !temporal_spatial_mapping(W, area->w, M, f, &source[0], &out[0], &part[0]) ||
+        !temporal_spatial_mapping(H, area->h, N, f, &source[1], &out[1], &part[1])) {
         if (refused++ < 4 || refused % 600 == 0)
             LOG("arceus-upscaler: spatial: frame %u is left to D2 (rectangle %d,%d %dx%d of %dx%d at %g x %g, %u "
-                "levels: not 1/2, 3/5, 2/3, 3/4 or 4/5 at the origin with that fraction exactly and one level), %llu "
-                "such so far\n", frame,
+                "levels: not 1/2, 3/5, 2/3, 3/4 or 4/5 within a pixel at the origin with that fraction exactly and "
+                "one level), %llu such so far\n", frame,
                 area->x, area->y, area->w, area->h, W, H, (double)rg->now.fx, (double)rg->now.fy, scene->levels,
                 (unsigned long long)refused);
         return 0;
@@ -3639,6 +3661,7 @@ static int spatial_ready(u32 frame, const Surf* scene, const TemporalRect* area,
     g_s.H = H;
     g_s.M = M;
     g_s.N = N;
+    for (int a = 0; a < 2; a++) g_s.part[a] = part[a], g_s.source[a] = source[a], g_s.out[a] = out[a];
     /* the fraction the blocks must hold: the float nearest the scale's p / q (research 12:50) */
     g_s.f[0] = g_s.f[1] = temporal_spatial_scale_fraction(scale);
     return 1;
@@ -3659,6 +3682,8 @@ static int spatial_below_ready(u32 frame, const Surf* scene, const TemporalRectG
     g_s.H = n->target_h;
     g_s.M = M;
     g_s.N = N;
+    /* the library's W x H output goes in one to one (U1-b): the picture part is W x H, the fill starts there */
+    g_s.part[0] = g_s.W, g_s.part[1] = g_s.H;
     g_s.f[0] = g_s.f[1] = temporal_spatial_scale_fraction(k);
     return 1;
 }
@@ -3678,7 +3703,7 @@ static void spatial_fill_publish(VkCommandBuffer cb, const Surf* scene) {
                VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                VK_IMAGE_LAYOUT_GENERAL);
     TemporalSpatialRegion fill[3];
-    const int count = temporal_spatial_fill(g_s.W, g_s.H, g_s.M, g_s.N, fill);
+    const int count = temporal_spatial_fill(g_s.part[0], g_s.part[1], g_s.M, g_s.N, fill); /* U1-c, from the part */
     VkImageBlit blits[3];
     for (int i = 0; i < count; i++)
         blits[i] = (VkImageBlit){.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -3710,11 +3735,13 @@ static void spatial_record(VkCommandBuffer cb, const Surf* scene, const Temporal
                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     spatial_larger_begin(cb);
     Constants sc = *pc;
-    sc.size[0] = (float)area->w;
-    sc.size[1] = (float)area->h;
-    sc.size[2] = (float)g_s.W;
-    sc.size[3] = (float)g_s.H;
-    fullscreen(cb, g_s.larger.view, (u32)g_s.W, (u32)g_s.H, g_s.scale_pipe, set, &sc, NULL);
+    /* U1-b: the source extent f x W onto P = f x M, drawn over the part's pixels. At D3's sizes w, h onto W, H */
+    (void)area;
+    sc.size[0] = (float)g_s.source[0];
+    sc.size[1] = (float)g_s.source[1];
+    sc.size[2] = (float)g_s.out[0];
+    sc.size[3] = (float)g_s.out[1];
+    fullscreen(cb, g_s.larger.view, (u32)g_s.part[0], (u32)g_s.part[1], g_s.scale_pipe, set, &sc, NULL);
     spatial_fill_publish(cb, scene);
 }
 

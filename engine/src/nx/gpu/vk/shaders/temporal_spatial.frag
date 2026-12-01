@@ -11,7 +11,7 @@ layout(push_constant) uniform Constants {
     mat4 reproject;
     vec4 viewport;
     vec4 depth;
-    vec4 size; // the rectangle's w and h, the picture part's W and H
+    vec4 size; // the source extent f x W, f x H (the rectangle's w, h at D3's sizes), the out extent P, Q
     vec4 jitter;
 } pc;
 // the weights of the four taps at -1, 0, 1, 2 from the tap below the point, t its distance from it
@@ -24,7 +24,7 @@ void main() {
     vec2 at = gl_FragCoord.xy * pc.size.xy / pc.size.zw - 0.5; // in the rectangle's pixels, centres at whole numbers
     vec2 base = floor(at);
     vec4 wx = weights(at.x - base.x), wy = weights(at.y - base.y);
-    ivec2 last = ivec2(pc.size.xy) - 1;
+    ivec2 last = ivec2(ceil(pc.size.xy - 0.5)) - 1; // the pixels the source extent covers: w - 1 on whole pixels
     vec4 sum = vec4(0.0);
     for (int j = 0; j < 4; j++) {
         vec4 row = vec4(0.0);

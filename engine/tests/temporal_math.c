@@ -1439,12 +1439,16 @@ static void test_rect(void) {
     assert(temporal_rect_from_viewport(&down, 3840, 2160, &r) && r.y == 0 && r.h == 1620);
     const TemporalViewport low = {960.0f, 2160.0f, 2880.0f, -1620.0f};
     assert(temporal_rect_from_viewport(&low, 3840, 2160, &r) && r.x == 960 && r.y == 540 && r.w == 2880 && r.h == 1620);
-    /* within 0.001 of whole numbers, else not a rectangle. Outside the target, empty, a width that is not
-       positive, not finite: none. */
+    /* within 0.001 of whole numbers: those numbers. Off whole pixels (#188): the pixels whose centres it covers, so
+       an edge at 0.5 starts at 0 and a width of 2880.25 covers 2880. Outside the target, empty, a width that is
+       not positive, not finite: none. */
     const TemporalViewport near_whole = {0.0004f, 1620.0004f, 2879.9996f, -1620.0f};
     assert(temporal_rect_from_viewport(&near_whole, 3840, 2160, &r) && r.w == 2880 && r.h == 1620 && r.y == 0);
+    const TemporalViewport half_in = {0.5f, 1620.0f, 2880.0f, -1620.0f}, quarter = {0.0f, 1620.0f, 2880.25f, -1620.0f};
+    assert(temporal_rect_from_viewport(&half_in, 3840, 2160, &r) && r.x == 0 && r.w == 2880 && r.h == 1620);
+    assert(temporal_rect_from_viewport(&quarter, 3840, 2160, &r) && r.x == 0 && r.w == 2880 && r.h == 1620);
     const TemporalViewport bad[] = {
-        {0.5f, 1620.0f, 2880.0f, -1620.0f},  {0.0f, 1620.0f, 2880.25f, -1620.0f}, {0.0f, 1620.0f, 2880.0f, -1620.5f},
+        {0.0f, 1620.0f, 2880.0f, -1620.5f},
         {-1.0f, 1620.0f, 2880.0f, -1620.0f}, {0.0f, 1619.0f, 2880.0f, -1620.0f},  {0.0f, 2161.0f, 3840.0f, -2160.0f},
         {1.0f, 2160.0f, 3840.0f, -2160.0f},  {0.0f, 2160.0f, 3841.0f, -2160.0f},  {0.0f, 0.0f, 3840.0f, 2161.0f},
         {0.0f, 0.0f, 0.0f, 2160.0f},         {0.0f, 0.0f, 3840.0f, 0.0f},         {3840.0f, 0.0f, -3840.0f, 2160.0f},
@@ -1655,11 +1659,14 @@ static void test_rect(void) {
     const TemporalRect nine = {0, 0, 3456, 1944};
     assert(temporal_rect_offsets(&nine, 3840, 2160) == 10);
     /* the texture level shift: log2 of the scale, 0 whole, and a set value wins */
-    assert(temporal_rect_bias(0, 0.0f, &full.rect, 3840) == 0.0f);
-    assert(temporal_rect_bias(0, 0.0f, &b.rect, 3840) == -1.0f);
-    assert(fabsf(temporal_rect_bias(0, 0.0f, &a.rect, 3840) - -0.41504f) < 1e-4f);
-    assert(temporal_rect_bias(1, -0.25f, &b.rect, 3840) == -0.25f);
-    assert(temporal_rect_bias(1, 0.0f, &b.rect, 3840) == 0.0f);
+    assert(temporal_rect_bias(0, 0.0f, &full.rect, full.rect.w, 3840) == 0.0f);
+    assert(temporal_rect_bias(0, 0.0f, &b.rect, b.rect.w, 3840) == -1.0f);
+    assert(fabsf(temporal_rect_bias(0, 0.0f, &a.rect, a.rect.w, 3840) - -0.41504f) < 1e-4f);
+    assert(temporal_rect_bias(1, -0.25f, &b.rect, b.rect.w, 3840) == -0.25f);
+    assert(temporal_rect_bias(1, 0.0f, &b.rect, b.rect.w, 3840) == 0.0f);
+    /* off whole pixels the scale is the viewport's float width (U1-e): 2/3 of 2560, not 1707 / 2560 */
+    const TemporalRect covered = {0, 0, 1707, 960};
+    assert(temporal_rect_bias(0, 0.0f, &covered, 2560.0 * 2 / 3, 2560) == (float)log2(2.0 / 3.0));
     /* the jitter in pixels through the signed viewport: a quarter pixel right and up in clip is right and DOWN
        the image by the same when the height is negative, and the rectangle's size scales it */
     const double clip[2] = {0.5 / 2880.0, 0.5 / 1620.0};
@@ -1735,8 +1742,8 @@ static void test_rect_confirm(void) {
         assert(!temporal_viewport_fractional(&back, 3840, 2160) && !temporal_viewport_fractional(&left, 3840, 2160));
         assert(!temporal_viewport_fractional(&low, 3840, 2160) && !temporal_viewport_fractional(&level, 3840, 2160));
         assert(!temporal_viewport_fractional(&run, 0, 2160) && !temporal_viewport_fractional(&run, 3840, -1));
-        /* every such viewport is one the rectangle's rule refuses */
-        assert(!temporal_rect_from_viewport(&run, 3840, 2160, &s.rect));
+        /* such a viewport now gives the pixels whose centres it covers (#188): 2560 by 1440 for this run */
+        assert(temporal_rect_from_viewport(&run, 3840, 2160, &s.rect) && s.rect.w == 2560 && s.rect.h == 1440);
         /* The scales that give whole pixels, for the very target: worked out, none by heart. 2/3 does at
            3840 by 2160 and not at 2560 by 1440, and at 1366 by 768 a half is the only one. */
         char text[96];
@@ -2406,8 +2413,12 @@ static void test_spatial(void) {
         assert(temporal_spatial_size(3840, 2160, allowed[k][0], allowed[k][1], f, f, &M, &N));
         assert(M == sizes[k][0] && N == sizes[k][1]);
     }
-    assert(!temporal_spatial_size(3840, 2160, 2560, 1440, 0.6667, 0.6667, &M, &N));      /* the fraction off */
-    assert(!temporal_spatial_size(3840, 2160, 3456, 1944, 0.9, 0.9, &M, &N));            /* 3840x3840/3456 not whole */
+    /* #188 (U1-a): M is the whole number nearest W / f, so these are taken. The scale's float bit for bit is
+       temporal_spatial_confirmed's, and temporal_spatial_below still refuses 0.6667 */
+    assert(temporal_spatial_size(3840, 2160, 2560, 1440, 0.6667, 0.6667, &M, &N) && M == 5760 && N == 3240);
+    assert(temporal_spatial_size(3840, 2160, 3456, 1944, 0.9, 0.9, &M, &N) && M == 4267 && N == 2400);
+    assert(temporal_spatial_below(3840, 2160, 0, 0, 2560, 1440, 0.6667f, 0.6667f) < 0);
+    assert(!temporal_spatial_size(3840, 2160, 2558, 1440, 2.0 / 3, 2.0 / 3, &M, &N)); /* two pixels from W x f */
     assert(!temporal_spatial_size(3840, 2160, 1920, 1080, 0.5, 0.5000011, &M, &N));     /* unequal */
     /* whole, each fraction its own, unequal */
     assert(!temporal_spatial_size(3840, 2160, 1920, 1440, 0.5, 1440.0 / 2160, &M, &N));
@@ -2423,7 +2434,9 @@ static void test_spatial(void) {
     assert(temporal_spatial_size(3840, 2160, 3200, 1800, 3200.0 / 3840, 1800.0 / 2160, &M, &N));
     assert(temporal_spatial_scale_listed(3840, 2160, 3456, 1944) < 0);
     assert(temporal_spatial_scale_listed(3840, 2160, 1920, 1440) < 0); /* 1/2 by 2/3 */
-    assert(temporal_spatial_scale_listed(3840, 2160, 1921, 1080) < 0);
+    /* #188 (U1-d): within a pixel of W x p / q names the scale, two pixels off does not */
+    assert(temporal_spatial_scale_listed(3840, 2160, 1921, 1080) == 0);
+    assert(temporal_spatial_scale_listed(3840, 2160, 1922, 1080) < 0);
     /* D3-3's admission below native: a listed scale at the origin, the fractions bit for bit */
     assert(temporal_spatial_below(3840, 2160, 0, 0, 1920, 1080, 0.5f, 0.5f) == 0);
     assert(temporal_spatial_below(3840, 2160, 0, 0, 2560, 1440, 2.0f / 3.0f, 2.0f / 3.0f) == 2);
@@ -2515,33 +2528,33 @@ static void test_spatial(void) {
             }
         for (int y = 0; y < PH; y++) /* scale 1: the picture itself */
             for (int x = 0; x < PW; x++)
-                assert(fabs(temporal_spatial_catmull_rom(ramp, PW, PH, PW, PH, x, y) - ramp[y * PW + x]) < 1e-9);
+                assert(fabs(temporal_spatial_catmull_rom(ramp, PW, PW, PH, PW, PH, x, y) - ramp[y * PW + x]) < 1e-9);
         for (int y = 0; y < 2 * PH; y++) /* twice the size: a constant everywhere, the edges included */
             for (int x = 0; x < 2 * PW; x++)
-                assert(fabs(temporal_spatial_catmull_rom(flat, PW, PH, 2 * PW, 2 * PH, x, y) - 0.25) < 1e-9);
+                assert(fabs(temporal_spatial_catmull_rom(flat, PW, PW, PH, 2 * PW, 2 * PH, x, y) - 0.25) < 1e-9);
         for (int y = 4; y < 2 * PH - 4; y++) /* a ramp exactly, away from the clamped edge */
             for (int x = 4; x < 2 * PW - 4; x++) {
                 const double sx = (x + 0.5) / 2 - 0.5, sy = (y + 0.5) / 2 - 0.5;
-                assert(fabs(temporal_spatial_catmull_rom(ramp, PW, PH, 2 * PW, 2 * PH, x, y) - (3 * sx + 2 * sy + 1)) <
-                       1e-9);
+                assert(fabs(temporal_spatial_catmull_rom(ramp, PW, PW, PH, 2 * PW, 2 * PH, x, y) -
+                            (3 * sx + 2 * sy + 1)) < 1e-9);
             }
         for (int x = 0; x < 2 * PW; x++) /* a hard edge: never below 0, the undershoot cut */
-            assert(temporal_spatial_catmull_rom(step, PW, PH, 2 * PW, 2 * PH, x, 3) >= 0.0);
-        assert(temporal_spatial_catmull_rom(step, PW, PH, 2 * PW, 2 * PH, PW - 2, 3) == 0.0);
+            assert(temporal_spatial_catmull_rom(step, PW, PW, PH, 2 * PW, 2 * PH, x, 3) >= 0.0);
+        assert(temporal_spatial_catmull_rom(step, PW, PW, PH, 2 * PW, 2 * PH, PW - 2, 3) == 0.0);
         { /* the right edge: x 23 of 24 falls at 11.25, its taps 10 and 11, then 11 twice held to the picture.
              y 5 of 16 falls at 2.25, inside, where the ramp's y part 2 y comes out exactly. */
             double wt[4];
             temporal_spatial_weights(0.25, wt);
             const double expect = wt[0] * 30 + (wt[1] + wt[2] + wt[3]) * 33 + 2 * 2.25 + 1;
-            assert(fabs(temporal_spatial_catmull_rom(ramp, PW, PH, 2 * PW, 2 * PH, 2 * PW - 1, 5) - expect) < 1e-9);
+            assert(fabs(temporal_spatial_catmull_rom(ramp, PW, PW, PH, 2 * PW, 2 * PH, 2 * PW - 1, 5) - expect) < 1e-9);
             assert(fabs(expect - 38.7109375) < 1e-12);
             /* the top edge the same way: y 0 of 16 falls at -0.25, its taps -2, -1 held to row 0, then rows 0, 1 */
             temporal_spatial_weights(0.75, wt);
             const double top = wt[3] * 2 + 3 * 2.25 + 1; /* row 1's y part is 2, row 0's 0; x 5 falls at 2.25 */
-            assert(fabs(temporal_spatial_catmull_rom(ramp, PW, PH, 2 * PW, 2 * PH, 5, 0) - top) < 1e-9);
+            assert(fabs(temporal_spatial_catmull_rom(ramp, PW, PW, PH, 2 * PW, 2 * PH, 5, 0) - top) < 1e-9);
         }
         /* 2/3: W = 18 from w = 12, the first and last outputs from the picture's edge pixels and their neighbours */
-        assert(fabs(temporal_spatial_catmull_rom(flat, PW, PH, 18, 12, 17, 11) - 0.25) < 1e-9);
+        assert(fabs(temporal_spatial_catmull_rom(flat, PW, PW, PH, 18, 12, 17, 11) - 0.25) < 1e-9);
     }
     /* the entries, by whole hash and handle */
     assert(temporal_spatial_entry(0x21fbfbecbf90f4a3ull, 0x28) == 0); /* revision 4: 0x28 for all three */
@@ -6084,6 +6097,156 @@ static void test_selftest(void) {
     assert(selftest_apart(0.05) && !selftest_apart(0.0499) && !selftest_apart(NAN));
 }
 
+/* #188, SPEC U1: the rules at render sizes other than 1920 by 1080. The game's viewport: the target's size times the
+   scale as floats, y the bottom edge */
+static TemporalViewport u1_viewport(int W, int H, float f) {
+    const float w = (float)W * f, h = (float)H * f;
+    return (TemporalViewport){0.0f, h, w, -h};
+}
+/* temporal_rect_from_viewport before #188, kept here as it was written, for the sweep below */
+static int u1_old_rect(const TemporalViewport* v, int target_w, int target_h, TemporalRect* r) {
+    if (target_w <= 0 || target_h <= 0) return 0;
+    const double edge[4] = {(double)v->x, v->height < 0.0f ? (double)v->y + (double)v->height : (double)v->y,
+                            (double)v->width, fabs((double)v->height)};
+    int whole[4];
+    for (int i = 0; i < 4; i++) {
+        if (!isfinite(edge[i]) || fabs(edge[i]) > 1e9 || fabs(edge[i] - round(edge[i])) > 0.001) return 0;
+        whole[i] = (int)round(edge[i]);
+    }
+    if (whole[0] < 0 || whole[1] < 0 || whole[2] <= 0 || whole[3] <= 0) return 0;
+    if (whole[2] > target_w - whole[0] || whole[3] > target_h - whole[1]) return 0;
+    *r = (TemporalRect){whole[0], whole[1], whole[2], whole[3]};
+    return 1;
+}
+static void test_u1(void) {
+    static const int sizes[5][2] = {{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}, {1366, 768}};
+    for (int s = 0; s < 5; s++)
+        for (int k = 0; k < 5; k++) {
+            const int W = sizes[s][0], H = sizes[s][1];
+            const float f = temporal_spatial_scale_fraction(k);
+            const TemporalViewport v = u1_viewport(W, H, f);
+            TemporalRect r;
+            /* every caller takes it (the TAA rectangle too): the pixels whose centres lie inside the viewport */
+            assert(temporal_rect_from_viewport(&v, W, H, &r) && r.x == 0 && r.y == 0);
+            assert(r.w == (int)ceil(fabs((double)v.width) - 0.5) && r.h == (int)ceil(fabs((double)v.height) - 0.5));
+            assert(temporal_spatial_scale_listed(W, H, r.w, r.h) == k);
+            assert(temporal_spatial_below(W, H, 0, 0, r.w, r.h, f, f) == k);
+            int M, N;
+            assert(temporal_spatial_size(W, H, r.w, r.h, f, f, &M, &N));
+            const double P = (double)f * M, Q = (double)f * N;
+            assert(fabs(P - W) <= f / 2 + 1e-9 && fabs(Q - H) <= f / 2 + 1e-9); /* U1-a */
+            /* C3: within a pixel, the fraction one float off: still refused */
+            const float off = nextafterf(f, 1.0f);
+            assert(temporal_spatial_below(W, H, 0, 0, r.w, r.h, off, off) < 0);
+            double sx, ox, sy, oy;
+            int px, py;
+            assert(temporal_spatial_mapping(W, r.w, M, f, &sx, &ox, &px));
+            assert(temporal_spatial_mapping(H, r.h, N, f, &sy, &oy, &py));
+            assert(ceil(sx - 0.5) == r.w && ceil(sy - 0.5) == r.h); /* the shader's last pixel is the rectangle's */
+            /* the part: the pixels whose centres lie under P, and no more */
+            assert(px - 0.5 < ox && px + 0.5 >= ox && py - 0.5 < oy && py + 0.5 >= oy);
+            /* C1: the readers reach [0, ceil(P)) x [0, ceil(Q)) of M x N; the part (the scale's or a library's
+               W x H) and the fill write all of M x N */
+            assert(ceil(P) <= M && ceil(Q) <= N);
+            for (int lib = 0; lib < 2; lib++) {
+                const int pw = lib ? W : px, ph = lib ? H : py;
+                TemporalSpatialRegion fill[3];
+                const int n = temporal_spatial_fill(pw, ph, M, N, fill);
+                long long area = (long long)pw * ph;
+                for (int i = 0; i < n; i++) {
+                    const int* t = fill[i].to;
+                    assert(t[0] == 0 || t[0] == pw);
+                    assert(t[1] == 0 || t[1] == ph);
+                    area += (long long)(t[2] - t[0]) * (t[3] - t[1]);
+                }
+                assert(area == (long long)M * N);
+            }
+            /* where W x W / w is whole, D3's numbers exactly (1920 at every listed scale) */
+            if ((long long)W * W % r.w == 0 && (long long)H * H % r.h == 0) {
+                assert(M == (long long)W * W / r.w && N == (long long)H * H / r.h);
+                assert(sx == r.w && ox == W && px == W && sy == r.h && oy == H && py == H);
+            }
+            if (W == 1920) {
+                TemporalRect old;
+                assert(u1_old_rect(&v, W, H, &old) && temporal_rect_same(&old, &r));
+                assert((long long)W * W % r.w == 0 && (long long)H * H % r.h == 0);
+            }
+        }
+    /* the sweep: every viewport the rule before #188 took gives the same rectangle now */
+    {
+        unsigned seed = 1, taken = 0, fractional = 0;
+        for (int i = 0; i < 200000; i++) {
+            seed = seed * 1103515245u + 12345u;
+            const float d[3] = {0.0f, 0.0009f, -0.0009f};
+            const float x = (float)(seed % 64) + d[(seed >> 8) % 3];
+            const float w = (float)(1 + (seed >> 12) % 3840) + d[(seed >> 4) % 3];
+            const float y = (float)((seed >> 3) % 64), h = (float)(1 + (seed >> 16) % 2160);
+            const float part = (seed >> 24) % 4 == 0 ? 0.33f : 0.0f;
+            const TemporalViewport v = {x, y + h, w + part, -h};
+            TemporalRect a, b;
+            const int was = u1_old_rect(&v, 3840, 2160, &a), now = temporal_rect_from_viewport(&v, 3840, 2160, &b);
+            if (was) assert(now && temporal_rect_same(&a, &b)), taken++;
+            else if (now) assert(part != 0.0f), fractional++;
+        }
+        assert(taken > 1000 && fractional > 1000);
+    }
+    /* 2560 by 1440 at 2/3: 1706.67 wide, 1707 pixels, through the rectangle's gate as the TAA path takes it */
+    {
+        const TemporalViewport v = u1_viewport(2560, 1440, 2.0f / 3.0f);
+        TemporalRect r;
+        TemporalRectState st;
+        assert(temporal_rect_from_viewport(&v, 2560, 1440, &r) && r.w == 1707 && r.h == 960);
+        assert(temporal_rect_geometry(&v, 2560, 1440, TEMPORAL_CORNER_TOP_LEFT, &st) == TEMPORAL_RECT_OK);
+        assert(st.rect.w == 1707 && temporal_rect_fraction(&st, 2.0f / 3.0f, 2.0f / 3.0f) == TEMPORAL_RECT_OK);
+        double e[2];
+        temporal_rect_extent(&v, e);
+        assert(fabs(e[0] - 2560.0 * 2 / 3) < 1e-3 && e[1] == 960.0);
+        /* the mapping refuses a rectangle that is not the pixels the source extent covers: 1706 for 1706.67 */
+        int M, N, part;
+        double source, out;
+        assert(temporal_spatial_size(2560, 1440, 1707, 960, 2.0f / 3.0f, 2.0f / 3.0f, &M, &N) && M == 3840);
+        assert(temporal_spatial_mapping(2560, 1707, M, 2.0f / 3.0f, &source, &out, &part) && part == 2560);
+        assert(!temporal_spatial_mapping(2560, 1706, M, 2.0f / 3.0f, &source, &out, &part));
+        /* the scale's last pixel reads the rectangle's last column, 1706, which the viewport covers in part */
+        float* lit = calloc(1707, sizeof(float));
+        assert(lit);
+        lit[1706] = 1.0f;
+        temporal_spatial_mapping(2560, 1707, M, 2.0f / 3.0f, &source, &out, &part);
+        assert(temporal_spatial_catmull_rom(lit, 1707, source, 1.0, out, 1.0, part - 1, 0) > 0.5);
+        free(lit);
+    }
+    /* the scale's mapping (U1-b): a ramp across the scene's source extent, scaled to P: each reader's sample, at its
+       coordinate c over P, is the ramp at c within a thousandth (2560 at 3/5, 1280 at 3/4, inner taps) */
+    {
+        static const int pairs[2][3] = {{2560, 1440, 1}, {1280, 720, 3}};
+        for (int i = 0; i < 2; i++) {
+            const int W = pairs[i][0], H = pairs[i][1], k = pairs[i][2];
+            const float f = temporal_spatial_scale_fraction(k);
+            const TemporalViewport v = u1_viewport(W, H, f);
+            TemporalRect r;
+            int M, N, px, py;
+            double sx, ox, sy, oy;
+            assert(temporal_rect_from_viewport(&v, W, H, &r) && temporal_spatial_size(W, H, r.w, r.h, f, f, &M, &N));
+            assert(temporal_spatial_mapping(W, r.w, M, f, &sx, &ox, &px));
+            assert(temporal_spatial_mapping(H, r.h, N, f, &sy, &oy, &py));
+            float* picture = malloc(sizeof(float) * (size_t)r.w * 4);
+            assert(picture);
+            for (int y = 0; y < 4; y++)
+                for (int x = 0; x < r.w; x++) picture[(size_t)y * r.w + x] = (float)((x + 0.5) / sx);
+            unsigned checked = 0;
+            for (int x = 0; x < px; x++) {
+                const double at = (x + 0.5) * sx / ox - 0.5;
+                if (at < 1.0 || at > r.w - 3) continue; /* the taps held at an edge are the fill's business */
+                const double got = temporal_spatial_catmull_rom(picture, r.w, sx, 4.0, ox, 4.0, x, 1);
+                assert(fabs(got - (x + 0.5) / ox) < 1e-3);
+                checked++;
+            }
+            assert(checked > (unsigned)px / 2);
+            free(picture);
+        }
+    }
+}
+
 int main(void) {
     test_jitter();
     test_jitter_matrices();
@@ -6118,6 +6281,7 @@ int main(void) {
     test_txq_today();
     test_readers_program();
     test_spatial();
+    test_u1();
     test_upscaler_module();
     test_upscaler_wiring();
     test_jitter_conformance();

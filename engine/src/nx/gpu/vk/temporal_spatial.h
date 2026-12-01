@@ -10,27 +10,34 @@
 #include <stdint.h>
 #include <string.h>
 
-/* The larger texture's size: M = W x W / w and N = H x H / h, only when both are whole and the fractions are w / W
-   and h / H within 1e-6, both the same (D3 revision 2 rule 2, D2 rule 13). 1 with M and N, else 0. */
+/* The larger texture's size (#188, U1-a): readers see its texels 0 to P = f x M, so M is the whole number nearest
+   W / f (ties up), N likewise: P within f / 2 of W. The rectangle w x h within a pixel of W x f and H x f, the two
+   fractions equal within 1e-6. Where W x W / w is whole (D3's rule) M is that. 1 with M and N, else 0. */
 static inline int temporal_spatial_size(int W, int H, int w, int h, double fx, double fy, int* M, int* N) {
     if (W <= 0 || H <= 0 || w <= 0 || h <= 0 || w > W || h > H) return 0;
-    if (!(fabs(fx - fy) <= 1e-6) || !(fabs(fx - (double)w / W) <= 1e-6) || !(fabs(fy - (double)h / H) <= 1e-6))
+    if (!isfinite(fx) || !isfinite(fy) || !(fx > 0.0) || !(fy > 0.0) || fx > 1.0 || fy > 1.0) return 0;
+    if (!(fabs(fx - fy) <= 1e-6) || !(fabs((double)w - W * fx) <= 1.0) || !(fabs((double)h - H * fy) <= 1.0))
         return 0;
-    const int64_t mw = (int64_t)W * W, nh = (int64_t)H * H;
-    if (mw % w || nh % h || mw / w > INT32_MAX || nh / h > INT32_MAX) return 0; /* whole, and an int (astra's O5) */
-    *M = (int)(mw / w);
-    *N = (int)(nh / h);
+    const double mw = floor(W / fx + 0.5), nh = floor(H / fy + 0.5);
+    if (!(mw <= INT32_MAX) || !(nh <= INT32_MAX)) return 0; /* an int (astra's O5) */
+    *M = (int)mw;
+    *N = (int)nh;
     return 1;
 }
 
-/* The scales the mode takes (D3 revision 2 rule 2, astra's O4): w / W and h / H each exactly 1/2, 3/5, 2/3, 3/4 or
-   4/5, the same on both axes, by whole numbers. The scale's index, or -1 for any other, 1 included: the frame is then
-   D2's, not eligible and not counted. */
+/* The scales the mode takes (D3 rule 2): 1/2, 3/5, 2/3, 3/4 or 4/5, both axes. An exact W p / q by H p / q first, as
+   before, else (#188, U1-d) one within a pixel each way. The index, or -1 (1 included: D2's frame, not counted). The
+   confirmed fraction must still be the scale's float bit for bit (temporal_spatial_confirmed). */
 static const int temporal_spatial_scales[5][2] = {{1, 2}, {3, 5}, {2, 3}, {3, 4}, {4, 5}};
 static inline int temporal_spatial_scale_listed(int W, int H, int w, int h) {
     for (int k = 0; k < 5; k++) {
         const int64_t p = temporal_spatial_scales[k][0], q = temporal_spatial_scales[k][1];
         if ((int64_t)w * q == (int64_t)W * p && (int64_t)h * q == (int64_t)H * p) return k;
+    }
+    for (int k = 0; k < 5; k++) {
+        const int64_t p = temporal_spatial_scales[k][0], q = temporal_spatial_scales[k][1];
+        const int64_t dx = (int64_t)w * q - (int64_t)W * p, dy = (int64_t)h * q - (int64_t)H * p;
+        if ((dx < 0 ? -dx : dx) <= q && (dy < 0 ? -dy : dy) <= q) return k;
     }
     return -1;
 }
@@ -61,10 +68,24 @@ static inline int temporal_spatial_fits(uint32_t w, uint32_t h, uint32_t max_w, 
     return w && h && w <= max_w && h <= max_h && w <= fb_w && h <= fb_h;
 }
 
-/* Where the picture goes in the larger texture and what repeats its edge: the picture W x H at the origin, then three
-   stretched copies (the last column over the right part, the last row over the bottom part, the last pixel over
-   the corner), which equal a clamp at the picture's edge for a footprint of any size (rule 3). A part of no size is
-   left out: count says how many regions there are. Each region: from x0, y0, x1, y1 to x0, y0, x1, y1. */
+/* The scale's mapping (#188, U1-b): output pixel x of the picture part takes the rectangle's picture at
+   (x + 0.5) x source / out - 0.5, source the scene's float extent f x W and out P = f x M, for the part's pixels
+   whose centres lie under P (part). Where M = W x W / w (D3's sizes) source is w, out W and part W exactly, the
+   numbers D3 used. 0 when the rectangle is not the pixels that source covers (the shader holds its taps to them). */
+static inline int temporal_spatial_mapping(int W, int w, int M, double f, double* source, double* out, int* part) {
+    if (W <= 0 || w <= 0 || M <= 0 || !(f > 0.0)) return 0;
+    if ((int64_t)W * W % w == 0 && (int64_t)W * W / w == M) {
+        *source = w, *out = W, *part = W;
+        return 1;
+    }
+    *source = f * W;
+    *out = f * M;
+    *part = (int)ceil(*out - 0.5);
+    return (int)ceil(*source - 0.5) == w && *part > 0 && *part <= M;
+}
+/* The picture part W x H (a library's output or the scale's part) at the origin, then copies of its last column, row
+   and pixel over the rest of M x N: a clamp at its edge for any footprint (rule 3). A part of no size is left out:
+   count says how many. Each region: from x0, y0, x1, y1 to x0, y0, x1, y1. */
 typedef struct {
     int from[4], to[4];
 } TemporalSpatialRegion;
@@ -77,8 +98,8 @@ static inline int temporal_spatial_fill(int W, int H, int M, int N, TemporalSpat
 }
 
 /* The scale (shaders/temporal_spatial.frag): Catmull-Rom's weights of the four taps at -1, 0, 1, 2 from the tap
-   below the point, t its distance from it, and one channel of output pixel x, y of W x H from a picture of w x h
-   (rows of w floats), the taps held to the picture, no value below 0 */
+   below the point, t its distance from it, and one channel of output pixel x, y from a picture of rows of w floats,
+   its source extent sw x sh onto out ow x oh (U1-b), the taps held to the pixels sw x sh covers, no value below 0 */
 static inline void temporal_spatial_weights(double t, double out[4]) {
     const double t2 = t * t, t3 = t2 * t;
     out[0] = -0.5 * t3 + t2 - 0.5 * t;
@@ -86,19 +107,21 @@ static inline void temporal_spatial_weights(double t, double out[4]) {
     out[2] = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
     out[3] = 0.5 * t3 - 0.5 * t2;
 }
-static inline double temporal_spatial_catmull_rom(const float* picture, int w, int h, int W, int H, int x, int y) {
-    const double ax = (x + 0.5) * w / W - 0.5, ay = (y + 0.5) * h / H - 0.5;
+static inline double temporal_spatial_catmull_rom(const float* picture, int w, double sw, double sh, double ow,
+                                                  double oh, int x, int y) {
+    const double ax = (x + 0.5) * sw / ow - 0.5, ay = (y + 0.5) * sh / oh - 0.5;
     const double bx = floor(ax), by = floor(ay);
+    const int lx = (int)ceil(sw - 0.5) - 1, ly = (int)ceil(sh - 0.5) - 1; /* the shader's last */
     double wx[4], wy[4], sum = 0.0;
     temporal_spatial_weights(ax - bx, wx);
     temporal_spatial_weights(ay - by, wy);
     for (int j = 0; j < 4; j++) {
         double row = 0.0;
         int ty = (int)by + j - 1;
-        ty = ty < 0 ? 0 : ty > h - 1 ? h - 1 : ty;
+        ty = ty < 0 ? 0 : ty > ly ? ly : ty;
         for (int i = 0; i < 4; i++) {
             int tx = (int)bx + i - 1;
-            tx = tx < 0 ? 0 : tx > w - 1 ? w - 1 : tx;
+            tx = tx < 0 ? 0 : tx > lx ? lx : tx;
             row += wx[i] * picture[(size_t)ty * w + tx];
         }
         sum += wy[j] * row;
