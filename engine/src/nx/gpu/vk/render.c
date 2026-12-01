@@ -17,6 +17,7 @@
 #include "nx/hle/services/nvdrv.h"
 #include "nx/runtime/platform/log.h"
 #include "nx/gpu/vk/vk.h"
+#include "nx/gpu/vk/ao.h"
 #include "nx/gpu/vk/temporal_math.h"
 #include "nx/gpu/vk/temporal_spatial.h"
 #include "nx/gpu/vk/scale.h"
@@ -1055,8 +1056,9 @@ static int census_two_channel(u32 format) {
            format == VK_FORMAT_R16G16_SNORM || format == VK_FORMAT_R8G8_UNORM || format == VK_FORMAT_R8G8_SNORM;
 }
 /* a frame was shown: a captured one is logged, the addresses written become last frame's, and the next capture is
-   armed when its present comes */
+   armed when its present comes. The AO's frame state ends with the frame here, whatever the census does. */
 void vk_pass_census_present(const Surf* shown) {
+    vk_ao_present();
     if (!census_on()) return;
     if (g_census.capturing) {
         int first = 1;
@@ -1206,6 +1208,22 @@ static void tex_resolve(GpuChannel* ch, u32 handle, TexRes* x) {
         m->t = x->t;
     }
 }
+/* The surface of the first fragment texture slot whose constant-buffer word is `word`, resolved as the draw's own
+   texture. It scans the slots by ShTex.cbuf_off (ao_probe's rule) and resolves the handle as tex_resolve does. NULL
+   when no slot has that word or its handle names no surface. */
+Surf* vk_tex_slot_surface(GpuChannel* ch, const VkSh* fs0, u32 word) {
+    if (!ch || !fs0) return NULL;
+    const int nt = fs0->si.ntex > SH_MAXTEX ? SH_MAXTEX : (int)fs0->si.ntex;
+    const u32 tcb = ch->r3d[0x982];
+    for (int i = 0; i < nt; i++) {
+        const ShTex* st = &fs0->si.tex[i];
+        if (st->cbuf_off != word) continue;
+        TexRes res = {0};
+        tex_resolve(ch, tex_handle(ch, ST_FS, tcb, st), &res);
+        return res.t;
+    }
+    return NULL;
+}
 
 int vk_tex_num(const u32* tic, const Surf* t) {
     VkFmt f;
@@ -1330,6 +1348,55 @@ static void fs_key(GpuChannel* ch, const VkSh* s0, TexRes* res, u32 last_out, u3
     u32 signed_images;
     fk->rm |= image_variant(ch, 4, s0, &signed_images) << 8;
     fk->rs |= signed_images << 8;
+}
+
+/* A one-run diagnostic of the game's lit draw (ao: probe): the first draw of a session after the AO hook holds the
+   lit scene colour whose fragment program binds AO_PROBE_OCCLUSION_HANDLE. It logs every texture slot's surface and
+   the bank 3 gate of the occlusion input. Reads only: no binding, pass or setting changes. */
+#define AO_PROBE_OCCLUSION_HANDLE 0x38u /* the game's lit draw samples the occlusion visibility at this handle */
+static float ao_probe_f32(u64 gva) {
+    u32 v = gmem_r32(gva);
+    float f;
+    memcpy(&f, &v, sizeof f);
+    return f;
+}
+/* Copies each resolved slot's handle: 1 when a slot's handle word in the constant buffer (ShTex.cbuf_off) is
+   AO_PROBE_OCCLUSION_HANDLE. TexRes.handle is the value read there, not the word. */
+static int ao_probe_handles(const VkSh* fs0, const TexRes* res, int nt, u32* handles) {
+    int seen = 0;
+    for (int i = 0; i < nt; i++) {
+        handles[i] = res[i].handle;
+        if (fs0->si.tex[i].cbuf_off == AO_PROBE_OCCLUSION_HANDLE) seen = 1;
+    }
+    return seen;
+}
+static void ao_probe_say(GpuChannel* ch, const VkSh* fs0, const TexRes* res, const u32* handles, int nt, int pass) {
+    for (int i = 0; i < nt; i++) {
+        const TexRes* x = &res[i];
+        if (!x->have || !x->t)
+            LOG("ao: probe: fragment program %llx, pass %d: texture slot %d word %x handle %x -> none (%s)\n",
+                (unsigned long long)fs0->hash, pass, i, fs0->si.tex[i].cbuf_off, handles[i],
+                x->have ? "no surface" : "not resolved");
+        else
+            LOG("ao: probe: fragment program %llx, pass %d: texture slot %d word %x handle %x -> surface %llx (%dx%d, "
+                "format %d)\n", (unsigned long long)fs0->hash, pass, i, fs0->si.tex[i].cbuf_off, handles[i],
+                (unsigned long long)x->t->gva, (int)x->t->w, (int)x->t->h, (int)x->t->f.vk);
+    }
+    const u64 bank = ch->cbind[ST_FS][3];
+    if (!bank)
+        LOG("ao: probe: bank 3 not bound\n");
+    else
+        LOG("ao: probe: bank 3 +0x708 %g, +0x628 %g, +0x62c %g\n", ao_probe_f32(bank + 0x708),
+            ao_probe_f32(bank + 0x628), ao_probe_f32(bank + 0x62C));
+}
+/* 1 when it logged, so the caller stops probing for the session. */
+static int ao_probe(GpuChannel* ch, const VkSh* fs0, const TexRes* res, int pass) {
+    const int nt = fs0->si.ntex > SH_MAXTEX ? SH_MAXTEX : fs0->si.ntex;
+    if (nt < 1) return 0;
+    u32 handles[SH_MAXTEX];
+    if (!ao_probe_handles(fs0, res, nt, handles)) return 0;
+    ao_probe_say(ch, fs0, res, handles, nt, pass);
+    return 1;
 }
 /* SNX_ARCEUS_UPSCALER=spatial: what the fragment program's bindings of the scene colour are given at this draw,
    decided once (spatial_draw) for both the texture (stage_set_) and the variant (FsKey.txq). Slot masks. */
@@ -2669,6 +2736,29 @@ static void target_formats(Surf* const* rt, const Surf* zt, u32 n, TargetFormats
         tf->stencil = zt->f.stencil ? 1 : 0;
     }
 }
+/* One colour slot's blend state, read from the registers the pipeline key uses: 1 when the slot blends. The alpha
+   fields are used even without separate alpha, as on hardware. */
+static int slot_blend(const u32* r, u32 i, const Surf* target, AoBlend* out) {
+    if (!target || !r[0x4D8 + i] || target->f.is_int) return 0;
+    const u32* b = &r[0x780 + i * 8];
+    u32 eq, sc, dc, eqa, sa, da;
+    if (r[0x4B9]) {
+        eq = b[1], sc = b[2], dc = b[3];
+        eqa = b[4] ? b[4] : b[1], sa = b[5] ? b[5] : b[2], da = b[6] ? b[6] : b[3];
+    } else {
+        eq = r[0x4D0], sc = r[0x4D1], dc = r[0x4D2];
+        eqa = r[0x4D3] ? r[0x4D3] : r[0x4D0], sa = r[0x4D4] ? r[0x4D4] : r[0x4D1];
+        da = r[0x4D6] ? r[0x4D6] : r[0x4D2];
+    }
+    *out = (AoBlend){.enable = 1,
+                     .color_src = (u32)blend_factor(sc),
+                     .color_dst = (u32)blend_factor(dc),
+                     .color_op = (u32)blend_op(eq),
+                     .alpha_src = (u32)blend_factor(sa),
+                     .alpha_dst = (u32)blend_factor(da),
+                     .alpha_op = (u32)blend_op(eqa)};
+    return 1;
+}
 /* the pipeline key of the shaders (fs the fragment variant drawn), ch's registers and the targets drawn to, all but
    the feedback loop, and the vertex bindings it describes: 0 when the draw is skipped */
 static int draw_key(const GpuChannel* ch, const DrawShaders* sh, const VkSh* fs, Surf* const* rt, const Surf* zt,
@@ -2838,25 +2928,15 @@ static int draw_key(const GpuChannel* ch, const DrawShaders* sh, const VkSh* fs,
                            ((cm & 0xF0) ? VK_COLOR_COMPONENT_G_BIT : 0) |
                            ((cm & 0xF00) ? VK_COLOR_COMPONENT_B_BIT : 0) |
                            ((cm & 0xF000) ? VK_COLOR_COMPONENT_A_BIT : 0);
-        if (r[0x4D8 + i] && !rt[i]->f.is_int) {
-            /* the alpha fields are used even without separate alpha, as on hardware */
-            const u32* b = &r[0x780 + i * 8];
-            u32 eq, sc, dc, eqa, sa, da;
-            if (r[0x4B9]) {
-                eq = b[1], sc = b[2], dc = b[3];
-                eqa = b[4] ? b[4] : b[1], sa = b[5] ? b[5] : b[2], da = b[6] ? b[6] : b[3];
-            } else {
-                eq = r[0x4D0], sc = r[0x4D1], dc = r[0x4D2];
-                eqa = r[0x4D3] ? r[0x4D3] : r[0x4D0], sa = r[0x4D4] ? r[0x4D4] : r[0x4D1];
-                da = r[0x4D6] ? r[0x4D6] : r[0x4D2];
-            }
-            k->blend[i].en = 1;
-            k->blend[i].cop = blend_op(eq);
-            k->blend[i].sc = blend_factor(sc);
-            k->blend[i].dc = blend_factor(dc);
-            k->blend[i].aop = blend_op(eqa);
-            k->blend[i].sa = blend_factor(sa);
-            k->blend[i].da = blend_factor(da);
+        AoBlend blend = {0};
+        if (slot_blend(r, i, rt[i], &blend)) {
+            k->blend[i].en = blend.enable;
+            k->blend[i].sc = blend.color_src;
+            k->blend[i].dc = blend.color_dst;
+            k->blend[i].cop = blend.color_op;
+            k->blend[i].sa = blend.alpha_src;
+            k->blend[i].da = blend.alpha_dst;
+            k->blend[i].aop = blend.alpha_op;
         }
     }
     if (zt) {
@@ -3202,12 +3282,22 @@ retry:
     Surf* rt[8] = {0};
     Surf* zt = NULL;
     u32 n = 0;
-    const int targets_early = g_vk_watch != NULL;
+    const int ao_on = vk_ao_on();
+    const int targets_early = g_vk_watch != NULL || ao_on;
     if (targets_early) read_targets(ch, rt, &zt, &n);
+    /* the AO hook: the draw's targets, before its textures are resolved. It records the AO passes before this draw. */
+    if (ao_on) {
+        AoBlend blends[8] = {{0}};
+        for (u32 i = 0; i < n; i++) slot_blend(r, i, rt[i], &blends[i]);
+        vk_ao_before(ch, sh.fs0, rt, n, zt, blends);
+    }
     g_spatial.larger = g_spatial.scene = g_spatial.listed = 0;
     g_spatial.keyed = 0;
     if (sh.fs0) {
         fs_key(ch, sh.fs0, fres, last->si.out_mask, sh.rt_int, sh.rt_sint, &fk);
+        static int ao_probed;
+        int ao_pass = 0;
+        if (ao_on && !ao_probed && vk_ao_hook_lit(&ao_pass) && ao_probe(ch, sh.fs0, fres, ao_pass)) ao_probed = 1;
         spatial_draw(ch, vs, sh.fs0, tcs || tes || gs, fres, indexed, draw_topo, first, count, base_instance,
                      instances, rt, n, zt, &fk);
         if (kept && memcmp(&fk, &g_draw.fkey, sizeof fk)) kept = 0;
@@ -3251,7 +3341,7 @@ retry:
         const PerfTarget t = perf_target(n ? rt[0] : NULL, zt);
         perf_copy_draw(&g_perf_cp, &t);
     }
-    if (vk_temporal_enabled()) { /* what the temporal probe learns from a draw: its targets and sampled surfaces */
+    if (vk_temporal_enabled() || ao_on) { /* what the temporal probe learns from a draw: its targets and sampled surfaces */
         Surf* sampled[SH_MAXTEX];
         const u32 *tic[SH_MAXTEX], *tsc[SH_MAXTEX]; /* the headers of each, for the probe's lines */
         int nt = sh.fs0 ? (sh.fs0->si.ntex > SH_MAXTEX ? SH_MAXTEX : sh.fs0->si.ntex) : 0;
@@ -4256,6 +4346,7 @@ void vk_render_draw_texture(GpuChannel* ch) {
     vk_surf_wrote(d);
     vk_rt_drawn(d);
     vk_surf_touch(d);
+    if (vk_ao_on()) vk_ao_note_pass(1, &d, 1, NULL); /* a draw_texture is a pass of the frame too */
     if (g_census.on) {
         TexRes census_from = {.t = t};
         Surf* const census_to[1] = {d};

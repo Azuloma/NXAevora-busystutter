@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the NXAevora contributors
+// Copyright (C) 2016-2021, Intel Corporation
+// Ported from XeGTAO (MIT), commit a5b1686c7ea37788eeb3576b5be47f7c03db532c,
+// Source/Rendering/Shaders/XeGTAO.hlsli: XeGTAO_Denoise, one pass with the edges.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D u_ao;
+layout(set = 0, binding = 1) uniform sampler2D u_edges;
+layout(set = 0, binding = 2, r8) uniform image2D u_out;
+layout(push_constant) uniform AoPush {
+    ivec2 ViewportSize;
+    vec2 ViewportPixelSize;
+    vec2 DepthUnpackConsts;
+    vec2 CameraTanHalfFOV;
+    vec2 NDCToViewMul;
+    vec2 NDCToViewAdd;
+    vec2 NDCToViewMul_x_PixelSize;
+    float EffectRadius;
+    float EffectFalloffRange;
+    float RadiusMultiplier;
+    float Padding0;
+    float FinalValuePower;
+    float DenoiseBlurBeta;
+    float SampleDistributionPower;
+    float ThinOccluderCompensation;
+    float DepthMIPSamplingOffset;
+    int NoiseIndex;
+    ivec4 Size;
+    ivec4 Quality;
+} pc;
+#include "xegtao_common.glsl"
+
+const float AO_OCCLUSION_TERM_SCALE = 1.5; // ao_math.h's named constant
+
+float ao_at(ivec2 at) { return texelFetch(u_ao, at, 0).r; }
+vec4 edges_at(ivec2 at) { return xe_unpack_edges(texelFetch(u_edges, at, 0).r); }
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    if (pix.x >= pc.ViewportSize.x || pix.y >= pc.ViewportSize.y) return;
+    ivec2 limit = pc.ViewportSize - ivec2(1);
+    vec4 center_edges = edges_at(pix);
+    float center = ao_at(pix);
+    float beta = pc.DenoiseBlurBeta;
+    float diag_weight = 0.85 * 0.5;
+    float sum = center * beta;
+    float sum_weight = beta;
+    ivec2 left = clamp(pix + ivec2(-1, 0), ivec2(0), limit);
+    ivec2 right = clamp(pix + ivec2(1, 0), ivec2(0), limit);
+    ivec2 top = clamp(pix + ivec2(0, -1), ivec2(0), limit);
+    ivec2 bottom = clamp(pix + ivec2(0, 1), ivec2(0), limit);
+    vec4 e_left = edges_at(left);
+    vec4 e_right = edges_at(right);
+    vec4 e_top = edges_at(top);
+    vec4 e_bottom = edges_at(bottom);
+    // A side's weight: this pixel's edge that way times the neighbour's edge back (the symmetricity XeGTAO enforces).
+    float w_left = center_edges.x * e_left.y;
+    float w_right = center_edges.y * e_right.x;
+    float w_top = center_edges.z * e_top.w;
+    float w_bottom = center_edges.w * e_bottom.z;
+    float w_tl = diag_weight * (center_edges.x * e_left.z + center_edges.z * e_top.x);
+    float w_tr = diag_weight * (center_edges.z * e_top.y + center_edges.y * e_right.z);
+    float w_bl = diag_weight * (center_edges.w * e_bottom.x + center_edges.x * e_left.w);
+    float w_br = diag_weight * (center_edges.y * e_right.w + center_edges.w * e_bottom.y);
+    // XeGTAO lets a little occlusion leak when 3 or 4 edges meet, which the temporal pass then averages.
+    float edginess = saturate(4.0 - 2.5 - dot(center_edges, vec4(1.0))) / (4.0 - 2.5) * 0.5;
+    sum += ao_at(left) * w_left + ao_at(right) * w_right + ao_at(top) * w_top + ao_at(bottom) * w_bottom;
+    sum_weight += w_left + w_right + w_top + w_bottom;
+    sum += ao_at(clamp(pix + ivec2(-1, -1), ivec2(0), limit)) * w_tl;
+    sum += ao_at(clamp(pix + ivec2(1, -1), ivec2(0), limit)) * w_tr;
+    sum += ao_at(clamp(pix + ivec2(-1, 1), ivec2(0), limit)) * w_bl;
+    sum += ao_at(clamp(pix + ivec2(1, 1), ivec2(0), limit)) * w_br;
+    sum_weight += w_tl + w_tr + w_bl + w_br + edginess;
+    sum += center * edginess;
+    float value = sum_weight > 0.0 ? sum / sum_weight : center;
+    // The main pass stored the term 1.5 smaller for the R8 target; XeGTAO's final denoise restores it (XeGTAO.hlsli:719).
+    imageStore(u_out, pix, vec4(clamp(value * AO_OCCLUSION_TERM_SCALE, 0.0, 1.0)));
+}

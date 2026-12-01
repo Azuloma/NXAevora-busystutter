@@ -657,6 +657,10 @@ snx_test_target(snx-test-arceus-clock 11)
 target_link_libraries(snx-test-arceus-clock PRIVATE m)
 add_test(NAME arceus_clock COMMAND snx-test-arceus-clock)
 
+add_executable(snx-test-arceus-graphics arceus_graphics.c)
+snx_test_target(snx-test-arceus-graphics 11)
+add_test(NAME arceus_graphics COMMAND snx-test-arceus-graphics)
+
 add_executable(snx-test-discord-presence discord_presence.c)
 snx_test_target(snx-test-discord-presence 11)
 add_test(NAME discord_presence COMMAND snx-test-discord-presence)
@@ -664,6 +668,13 @@ add_executable(snx-test-temporal-math temporal_math.c)
 snx_test_target(snx-test-temporal-math 11)
 target_link_libraries(snx-test-temporal-math PRIVATE m)
 add_test(NAME temporal_math COMMAND snx-test-temporal-math)
+
+# The rules of the ambient occlusion pass (src/nx/gpu/vk/ao_math.h): the XeGTAO constants of a frame, the quality
+# table, the AO size, the active test, the draw that runs the pass and the history reset.
+add_executable(snx-test-ao-math ao_math.c)
+snx_test_target(snx-test-ao-math 11)
+target_link_libraries(snx-test-ao-math PRIVATE m)
+add_test(NAME ao_math COMMAND snx-test-ao-math)
 
 # The boundary to an upscaler's module (src/nx/gpu/vk/upscaler.h), no SDK, no GPU: five stand-ins, loaded through the
 # runtime's own loader by a host that sends sentinels through every call. The stand-ins use nothing of the C++

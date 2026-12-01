@@ -1117,6 +1117,26 @@ void vk_temporal_draw(GpuChannel* ch, const VkSh* vs, const VkSh* fs0, Surf* con
 void vk_temporal_recorded(const VkViewport* viewport, const VkRect2D* scissor);
 void vk_temporal_sampler(u32 slot, VkSampler sampler);
 void vk_temporal_before(u64 fs0_hash);
+/* The AO's read of a frame, without a copy of the temporal rules: the scene colour and depth, the camera's
+   projection without the jitter, the viewport's depth range and the scene viewport, the reprojection, this frame's
+   jitter and the camera cut. 0 when a number is not known; the struct is zeroed then. */
+typedef struct {
+    const Surf* scene;
+    const Surf* depth;
+    float projection[16]; /* bank 4 +0x80 as the game wrote it */
+    float depth_translate;
+    float depth_scale;
+    float viewport[4]; /* x, y, width, height of the scene's viewport in image pixels (height may be negative) */
+    float reproject[16];
+    int have_reproject; /* 0 on the first frame: the temporal pass writes the current value only then */
+    float jitter[2]; /* the frame's jitter in clip units over w, 0 without TAA */
+    int camera_cut;
+    int use_area; /* 1 with the rectangle's gate: the AO keeps to area_x, area_y, area_w, area_h */
+    int area_x, area_y, area_w, area_h;
+} VkAoProbe;
+int vk_temporal_probe_read(VkAoProbe* out);
+/* 1 at the draw where camera_take runs (the scene depth with 3 or more colour targets), the hook and the probe. */
+int vk_temporal_gbuffer_draw(const Surf* zt, u32 colours);
 /* SNX_ARCEUS_UPSCALER=spatial (D3): the hand-over of the scaled picture. g_vk_watch is the scene colour's Surf while
    the watch is armed (from the hook to the present of a frame whose replacement was recorded), else NULL: every use of
    it goes to vk_temporal_watch. The renderer asks, for each binding of the scene, what the binding is given. */
@@ -1288,6 +1308,9 @@ int vk_image_keyable(const ShaderInfo* si, int i);
 int vk_image_key(const ShaderInfo* si, int i, const u32* tic);
 VkImageView vk_storage_image_view(Surf* t, const ShaderInfo* si, int i, u64* bytes);
 u32 vk_gbuf_desc(int stage, u32 off, const u32* v, u64* addr);
+/* The surface of the fragment program's first texture slot whose constant-buffer word is `word` (ShTex.cbuf_off),
+   resolved as the draw's own texture. NULL when no slot has that word or its handle names no surface. */
+Surf* vk_tex_slot_surface(GpuChannel* ch, const VkSh* fs0, u32 word);
 /* the access a storage image is moved to GENERAL with: image atomics read it as well as write it, and only the
    accesses a barrier names see the writes before it */
 #define VK_STORAGE_IMAGE_ACCESS (VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT)

@@ -17,6 +17,7 @@
 #include "nx/gpu/vk/upscaler.h"
 #include "nx/gpu/vk/upscaler_needs.h"
 #include "nx/gpu/vk/upscaler_protocol.h"
+#include "nx/runtime/arceus_graphics.h"
 #include "nx/runtime/platform/log.h"
 
 /* the host's monotonic clock in nanoseconds (runtime/platform/plat.h, whose Windows headers define near and far,
@@ -85,6 +86,8 @@ static struct {
     float depth_translate, depth_scale; /* stored depth = translate + scale x the projection's z */
     int depth_zero_to_one;
     float now[16], inverse[16], before[16], kept[16];
+    float projection[16]; /* bank 4 +0x80 as the game wrote it, without the jitter */
+    int have_projection;
     int have_before;
     u64 pair_equal, pair_differ, runs, skipped;
     VkDescriptorSetLayout dsl;
@@ -338,16 +341,16 @@ static int fixed_resolution_on(void) {
 
 static int temporal_on(void) {
     if (g_t.mode < 0) {
-        const char* mode = getenv("SNX_ARCEUS_TEMPORAL");
+        const char* mode = arceus_graphics("SNX_ARCEUS_TEMPORAL");
         const char* view = getenv("SNX_ARCEUS_TEMPORAL_VIEW");
         g_t.mode = !mode ? 0 : !strcmp(mode, "probe") ? MODE_PROBE : !strcmp(mode, "taa") ? MODE_TAA : 0;
         g_t.view = view && view[0] >= '1' && view[0] <= '4' && !view[1] ? view[0] - '0' : 0;
         /* the probe has views 1 and 2, the anti-aliasing 3 and 4 */
         if ((g_t.mode == MODE_PROBE && g_t.view > 2) || (g_t.mode == MODE_TAA && g_t.view < 3)) g_t.view = 0;
         const char* history = getenv("SNX_ARCEUS_TEMPORAL_HISTORY");
-        const char* clamp = getenv("SNX_ARCEUS_TEMPORAL_CLAMP");
-        const char* blend = getenv("SNX_ARCEUS_TEMPORAL_BLEND");
-        const char* nearest = getenv("SNX_ARCEUS_TEMPORAL_NEAREST");
+        const char* clamp = arceus_graphics("SNX_ARCEUS_TEMPORAL_CLAMP");
+        const char* blend = arceus_graphics("SNX_ARCEUS_TEMPORAL_BLEND");
+        const char* nearest = arceus_graphics("SNX_ARCEUS_TEMPORAL_NEAREST");
         const char* luma = getenv("SNX_ARCEUS_TEMPORAL_LUMA");
         g_t.options = (history && !strcmp(history, "catmull") ? 1 : 0) |
                       (clamp && !strcmp(clamp, "variance") ? 2 : 0) | (blend && !strcmp(blend, "adaptive") ? 4 : 0) |
@@ -364,11 +367,11 @@ static int temporal_on(void) {
                            isfinite(g_t.mip_bias);
         if (!(g_t.mip_bias < 0.0f)) g_t.mip_bias = 0.0f;
         if (g_t.mip_bias < -2.0f) g_t.mip_bias = -2.0f;
-        const char* vectors = getenv("SNX_ARCEUS_TEMPORAL_VECTORS");
+        const char* vectors = arceus_graphics("SNX_ARCEUS_TEMPORAL_VECTORS");
         g_t.objects = g_t.mode && vectors && !strcmp(vectors, "object");
         const char* links = getenv("SNX_ARCEUS_TEMPORAL_LINKS");
         g_t.links = g_t.objects && links && !strcmp(links, "1");
-        const char* reject = getenv("SNX_ARCEUS_TEMPORAL_REJECT");
+        const char* reject = arceus_graphics("SNX_ARCEUS_TEMPORAL_REJECT");
         g_t.reject = g_t.objects && reject && !strcmp(reject, "1");
         const char* rect = getenv("SNX_ARCEUS_TEMPORAL_RECT");
         g_t.rect = g_t.mode && rect && !strcmp(rect, "1");
@@ -604,6 +607,25 @@ void vk_temporal_multiply(const float a[16], const float b[16], float out[16]) {
         }
 }
 
+/* The clip of this frame to the clip of the frame before, from the camera's inverse and the kept matrix. out is the
+   product in both cases; 1 when the frame before's matrix is known, which the first frame and a reset lack. The
+   motion pass and the AO both call it. */
+static int vk_temporal_reprojection(float out[16]) {
+    if (out == NULL) return 0;
+    vk_temporal_multiply(g_t.inverse, g_t.before, out);
+    return g_t.have_before;
+}
+
+/* 1 when the camera cut the screen's middle at a depth of ten moved by more than a quarter of the screen. The TAA
+   resolve and the AO both call it. */
+static int vk_temporal_camera_cut(const float reproject[16]) {
+    if (reproject == NULL) return 1;
+    const float w = 0.01f * reproject[11] + reproject[15];
+    const float x = 0.01f * reproject[8] + reproject[12];
+    const float y = 0.01f * reproject[9] + reproject[13];
+    return !(w > 0.0f) || fabsf(x) > 0.5f * w || fabsf(y) > 0.5f * w;
+}
+
 static void block_read(u64 address, float out[16]) {
     for (u32 w = 0; w < 16; w++) {
         const u32 bits = gmem_r32(address + 4 * w);
@@ -680,6 +702,8 @@ static void camera_take(const GpuChannel* ch, Surf* zt) {
     if (had) memcpy(g_t.kept, g_t.now, sizeof g_t.kept);
     block_read(address, g_t.now);
     block_read(address + CAMERA_INVERSE, g_t.inverse);
+    block_read(address + 0x80, g_t.projection);
+    g_t.have_projection = size >= 0x80 + 64;
     if (address != g_t.camera_address[0]) {
         if (address != g_t.camera_address[1]) g_t.camera_new_at = frame;
         g_t.camera_address[1] = g_t.camera_address[0];
@@ -779,6 +803,21 @@ static int rect_geometry(TemporalRectState* out) {
 static int rect_line(u64 n) { return n <= 4 || n % 600 == 0; }
 /* 1 when the rectangle's gate let this frame be drawn with jitter */
 static int rect_accepted(u32 frame) { return g_t.rect_gate.decided_at == frame && g_t.rect_gate.accepted; }
+/* The rectangle's gate holds for the hook of this frame: accepted and confirmed, with the scene's own target and
+   viewport. The temporal passes and the AO both ask this, so neither copies the rule. */
+static int rect_hook_ok(const Surf* scene, u32 frame) {
+    if (!g_t.rect || !scene) return 0;
+    const TemporalRectGate* rg = &g_t.rect_gate;
+    const TemporalViewport hook_view = {g_t.viewport.x, g_t.viewport.y, g_t.viewport.width, g_t.viewport.height};
+    return temporal_rect_steady(rg, frame) && rg->now.target_w == (int)scene->sw &&
+           rg->now.target_h == (int)scene->sh && temporal_viewport_same(&hook_view, &rg->now.viewport);
+}
+
+/* 1 at the draw where camera_take runs: the scene depth with 3 or more colour targets, in a frame that has not
+   taken the camera yet. The hook and the probe both ask this. */
+int vk_temporal_gbuffer_draw(const Surf* zt, u32 colours) {
+    return g_t.depth != 0 && zt != NULL && zt->gva == g_t.depth && colours >= 3 && g_t.camera_at != g_vk_present + 1;
+}
 
 /* Our passes could not be made or run, or a draw could not be given its jitter, in a frame that was accepted,
    confirmed yet or not: its picture is shown as drawn, jittered in whole or in part. That must not repeat, so
@@ -1581,14 +1620,14 @@ void vk_temporal_recorded(const VkViewport* viewport, const VkRect2D* scissor) {
 void vk_temporal_draw(GpuChannel* ch, const VkSh* vs, const VkSh* fs0, Surf* const* sampled,
                       const u32* const* tic, const u32* const* tsc, int nt, Surf* const* rt, u32 n, Surf* zt) {
     const u32 frame = g_vk_present + 1;
-    spatial_now(frame); /* a frame's first draw settles the one before, before this frame is decided */
+    if (temporal_on()) spatial_now(frame); /* a frame's first draw settles the one before, before this frame is decided */
     g_t.draw_zt = zt;
     g_t.draw_r3d = ch->r3d;
     g_t.draw_ch = ch;
     g_t.draw_vs = vs;
     g_t.draw_fs = fs0;
     if (!fs0) nt = 0;
-    readers_note(frame, ch, vs, fs0, sampled, tic, tsc, nt, rt, n);
+    if (temporal_on()) readers_note(frame, ch, vs, fs0, sampled, tic, tsc, nt, rt, n);
     u32 colours = 0;
     int writes_scene = 0;
     const Surf* scene_colour = NULL;
@@ -1630,8 +1669,8 @@ void vk_temporal_draw(GpuChannel* ch, const VkSh* vs, const VkSh* fs0, Surf* con
                 (unsigned long long)rt[0]->gva);
         }
     }
-    if (g_t.depth && zt && zt->gva == g_t.depth && colours >= 3 && g_t.camera_at != frame) camera_take(ch, zt);
-    if (g_t.scene && !writes_scene && g_t.written_at == frame && g_t.reader_at != frame)
+    if (vk_temporal_gbuffer_draw(zt, colours)) camera_take(ch, zt);
+    if (temporal_on() && g_t.scene && !writes_scene && g_t.written_at == frame && g_t.reader_at != frame)
         for (int i = 0; i < nt; i++)
             if (sampled[i] && sampled[i]->gva == g_t.scene) {
                 g_t.reader_at = frame;
@@ -3963,6 +4002,42 @@ static void upscaler_start(void) {
     }
 }
 
+/* What the AO reads of this frame, and no rule of its own: the scene colour and depth, the camera's projection
+   without the jitter, the viewport's depth range, the reprojection, this frame's jitter and the camera cut. 1 when
+   the scene, its camera and the projection are known; have_reproject tells whether a frame before exists. */
+int vk_temporal_probe_read(VkAoProbe* out) {
+    if (out == NULL) return 0;
+    *out = (VkAoProbe){0};
+    const u32 frame = g_vk_present + 1;
+    if (g_t.camera_at != frame || g_t.written_at != frame || !g_t.scene_rt || !g_t.depth_rt || !g_t.have_projection)
+        return 0;
+    out->scene = g_t.scene_rt;
+    out->depth = g_t.depth_rt;
+    memcpy(out->projection, g_t.projection, sizeof out->projection);
+    out->depth_translate = g_t.depth_translate;
+    out->depth_scale = g_t.depth_scale;
+    out->viewport[0] = g_t.viewport.x;
+    out->viewport[1] = g_t.viewport.y;
+    out->viewport[2] = g_t.viewport.width;
+    out->viewport[3] = g_t.viewport.height;
+    out->have_reproject = vk_temporal_reprojection(out->reproject);
+    if (out->have_reproject) out->camera_cut = vk_temporal_camera_cut(out->reproject);
+    {
+        double jx, jy;
+        frame_jitter(frame, &jx, &jy);
+        out->jitter[0] = (float)jx;
+        out->jitter[1] = (float)jy;
+    }
+    out->use_area = rect_hook_ok(g_t.scene_rt, frame);
+    if (out->use_area) {
+        out->area_x = g_t.rect_gate.now.rect.x;
+        out->area_y = g_t.rect_gate.now.rect.y;
+        out->area_w = g_t.rect_gate.now.rect.w;
+        out->area_h = g_t.rect_gate.now.rect.h;
+    }
+    return 1;
+}
+
 void vk_temporal_before(u64 fs0_hash) {
     if (!temporal_on() || !g_t.reader || fs0_hash != g_t.reader) return;
     const u32 frame = g_vk_present + 1;
@@ -4001,8 +4076,7 @@ void vk_temporal_before(u64 fs0_hash) {
        resolve, no sharpen, no numbers, no view, and no history for the frame after. */
     const TemporalRectGate* rg = &g_t.rect_gate;
     const TemporalViewport hook_view = {g_t.viewport.x, g_t.viewport.y, g_t.viewport.width, g_t.viewport.height};
-    const int rect_ok = g_t.rect && temporal_rect_steady(rg, frame) && rg->now.target_w == (int)scene->sw &&
-                        rg->now.target_h == (int)scene->sh && temporal_viewport_same(&hook_view, &rg->now.viewport);
+    const int rect_ok = rect_hook_ok(scene, frame);
     if (g_t.rect && !rect_ok) {
         if (rect_line(++g_t.rect_left))
             LOG("arceus-temporal-rect: frame left as drawn (%s), %llu so far\n",
@@ -4065,7 +4139,7 @@ void vk_temporal_before(u64 fs0_hash) {
     Constants pc = {.viewport = {g_t.viewport.x, g_t.viewport.y, g_t.viewport.width, g_t.viewport.height},
                     .depth = {g_t.depth_translate, g_t.depth_scale, 0, 0},
                     .size = {(float)scene->sw, (float)scene->sh, (float)g_t.view, 40.0f}};
-    vk_temporal_multiply(g_t.inverse, g_t.before, pc.reproject);
+    vk_temporal_reprojection(pc.reproject);
     {
         double jx, jy;
         frame_jitter(frame, &jx, &jy);
@@ -4214,9 +4288,7 @@ void vk_temporal_before(u64 fs0_hash) {
         Image* kept = &g_t.history[g_t.history_newest];
         Image* made = &g_t.history[!g_t.history_newest];
         /* a cut: the screen's middle at a depth of ten moved by more than a quarter of the screen */
-        const float* m = pc.reproject;
-        const float w = 0.01f * m[11] + m[15], x = 0.01f * m[8] + m[12], y = 0.01f * m[9] + m[13];
-        const int cut = !(w > 0.0f) || fabsf(x) > 0.5f * w || fabsf(y) > 0.5f * w;
+        const int cut = vk_temporal_camera_cut(pc.reproject);
         /* under the rectangle's gate the history is the frame before's only with the same stamp */
         const int had = g_t.rect ? temporal_rect_history(rg, frame, &stamp) : g_t.resolved_at + 1 == frame;
         const int usable = had && !cut;

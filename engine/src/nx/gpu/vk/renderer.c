@@ -23,6 +23,7 @@
 #include "nx/gpu/vk/vk.h"
 #include "nx/gpu/perf_times.h"
 #include "nx/gpu/frame_log.h"
+#include "nx/gpu/vk/ao.h"
 #include "nx/gpu/vk/scale.h"
 #include "nx/gpu/vk/shot.h"
 #include "nx/gpu/vk/debug_stats.h"
@@ -1012,6 +1013,7 @@ static void vkr_reset(void) {
     vk_surf_forget_all();
     vk_buf_forget_all();
     vk_query_forget_all();
+    vk_ao_free(); /* the AO's images are of the scene the state replaces */
     if (g_cpu_img) {
         vk_defer_image(g_cpu_img->img, g_cpu_img->mem, VK_NULL_HANDLE, g_cpu_img->att);
         free(g_cpu_img);

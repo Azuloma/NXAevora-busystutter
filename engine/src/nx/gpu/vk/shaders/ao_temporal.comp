@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the NXAevora contributors
+// The AO history of the temporal pass: each pixel is reprojected to the frame before in image space, its history
+// bound by the frame's 3x3 AO and the history's 3x3 depths, and the two blended with a weight that grows with the
+// motion. Red is the AO, green the current view depth.
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D u_ao;      // the denoised AO, this frame
+layout(set = 0, binding = 1) uniform sampler2D u_depth;   // the scene's depth, this frame
+layout(set = 0, binding = 2) uniform sampler2D u_history; // the frame before: AO and view depth
+layout(set = 0, binding = 3, rg16f) uniform image2D u_out;
+layout(push_constant) uniform T {
+    mat4 reproject; // image NDC of this frame to image NDC of the frame before
+    vec4 viewport;  // DepthUnpackConsts x and y, then the AO area's origin x and y
+    vec4 depth;     // translate, scale, 1 when the history is dropped, the moving frame weight in the blend
+    vec4 size;      // AO width, AO height, scene width, scene height
+    vec4 jitter;    // x, y: this frame's jitter in image NDC; z: 1 at half size
+} pc;
+const float AO_FRAME_WEIGHT_STILL = 0.05;       // ao_math.h's named constant
+const float AO_FRAME_WEIGHT_MOTION_PX = 2.0;    // ao_math.h's named constant
+const float AO_HISTORY_DEPTH_WIDEN = 0.1;       // ao_math.h's named constant
+const float AO_HISTORY_DEPTH_EPSILON = 0.00001; // ao_math.h's named constant
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 ao_size = ivec2(pc.size.xy);
+    if (pix.x >= ao_size.x || pix.y >= ao_size.y) return;
+    ivec2 last = ao_size - ivec2(1);
+    // AO pixel p is scene pixel origin + p * (half ? 2 : 1); the reprojection uses that scene pixel's uv.
+    ivec2 origin = ivec2(pc.viewport.zw);
+    int stride = pc.jitter.z > 0.5 ? 2 : 1;
+    ivec2 scene_pix = origin + pix * stride;
+    vec2 scene_size = pc.size.zw;
+    vec2 uv = (vec2(scene_pix) + 0.5) / scene_size;
+    float current = texelFetch(u_ao, pix, 0).r;
+    float stored = texelFetch(u_depth, scene_pix, 0).r;
+    // The matrix takes the NDC depth; the stored green uses the view depth.
+    float ndc_z = max((stored - pc.depth.x) / pc.depth.y, 0.0);
+    float view_z = pc.viewport.x / (pc.viewport.y - stored);
+    if (pc.depth.z > 0.5 || !(stored > 0.0)) {
+        imageStore(u_out, pix, vec4(current, view_z, 0.0, 0.0));
+        return;
+    }
+    // The frame's 3x3 AO bounds the history (temporal_resolve.frag's neighbourhood clamp).
+    float low = current, high = current;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            float c = texelFetch(u_ao, clamp(pix + ivec2(x, y), ivec2(0), last), 0).r;
+            low = min(low, c);
+            high = max(high, c);
+        }
+    // The pixel was drawn with the jitter: both ends of the move are without it (temporal_camera_points).
+    vec2 ndc = uv * 2.0 - 1.0 - pc.jitter.xy;
+    vec4 before = pc.reproject * vec4(ndc, ndc_z, 1.0);
+    float ao = current;
+    vec2 old_uv = vec2(-1.0);
+    if (before.w > 0.0) old_uv = before.xy / before.w * 0.5 + 0.5;
+    bool on_screen = before.w > 0.0 && all(greaterThanEqual(old_uv, vec2(0.0))) &&
+                     all(lessThanEqual(old_uv, vec2(1.0)));
+    if (on_screen) {
+        ivec2 old_pix = (ivec2(old_uv * scene_size) - origin) / stride;
+        old_pix = clamp(old_pix, ivec2(0), last);
+        // The expected old view depth must lie in the 3x3 history depths, a tenth wider (temporal_resolve.frag:146).
+        float ndc_old = before.z / before.w;
+        float stored_old = ndc_old * pc.depth.y + pc.depth.x;
+        float denom = pc.viewport.y - stored_old;
+        float view_old = denom != 0.0 ? pc.viewport.x / denom : 0.0;
+        float nearest = 1e9, farthest = 0.0;
+        int used = 0;
+        for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++) {
+                float had = texelFetch(u_history, clamp(old_pix + ivec2(x, y), ivec2(0), last), 0).g;
+                if (had > 0.0) {
+                    nearest = min(nearest, had);
+                    farthest = max(farthest, had);
+                    used++;
+                }
+            }
+        bool accepted = used > 0 && view_old > 0.0 &&
+                        view_old >= nearest * (1.0 - AO_HISTORY_DEPTH_WIDEN) - AO_HISTORY_DEPTH_EPSILON &&
+                        view_old <= farthest * (1.0 + AO_HISTORY_DEPTH_WIDEN) + AO_HISTORY_DEPTH_EPSILON;
+        if (accepted) {
+            float motion_px = length((old_uv - uv) * scene_size);
+            float weight = mix(AO_FRAME_WEIGHT_STILL, pc.depth.w,
+                               clamp(motion_px / AO_FRAME_WEIGHT_MOTION_PX, 0.0, 1.0));
+            ao = mix(clamp(texelFetch(u_history, old_pix, 0).r, low, high), current, weight);
+        }
+    }
+    // Green is always the current view depth, so the history does not keep an old one.
+    imageStore(u_out, pix, vec4(ao, view_z, 0.0, 0.0));
+}
