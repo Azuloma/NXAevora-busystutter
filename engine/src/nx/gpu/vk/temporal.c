@@ -3528,10 +3528,11 @@ static int spatial_now(u32 frame) {
         }
         if (!(frame % 600))
             LOG("arceus-upscaler: spatial at frame %u: %llu frames replaced, %llu left as drawn (the first: %s), "
-                "%llu consumers not replaced (the first: %s)%s\n", frame, (unsigned long long)g_s.replaced,
-                (unsigned long long)g_s.as_drawn, g_s.reason[0] ? g_s.reason : "none",
-                (unsigned long long)g_s.consumers, g_s.consumer[0] ? g_s.consumer : "none",
-                g_s.latch.off ? ", off" : "");
+                "%llu consumers not replaced (the first: %s), the larger texture %dx%d with the picture part %dx%d "
+                "(0x0 before the first)%s\n", frame, (unsigned long long)g_s.replaced, (unsigned long long)g_s.as_drawn,
+                g_s.reason[0] ? g_s.reason : "none", (unsigned long long)g_s.consumers,
+                g_s.consumer[0] ? g_s.consumer : "none", g_s.M, g_s.N, g_s.part[0], g_s.part[1],
+                g_s.latch.off ? ", off" : ""); /* #188: M x N for the VERIFY-MATRIX */
     }
     return !g_s.latch.off;
 }
