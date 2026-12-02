@@ -215,15 +215,6 @@ static void touch_lift(void) { /* under input_lock */
     if (!g_settings.touch_screen) g_hle.hid.touch.down = 0;
     if (g_settings.touch_screen != 2) touch_up(&g_hle.hid.touch, g_touch_ids, SNX_TOUCH_MOUSE);
 }
-/* from the in-game menu, under ui_lock: the mode as the .ini clamps it, saved */
-void backend_touch_set(int mode) {
-    const IniOpt* o = ini_find(g_backend_ini, "touch");
-    char v[16];
-    snprintf(v, sizeof v, "%d", mode);
-    ini_read(o, v);
-    ini_format(o, v, sizeof v);
-    ini_set("touch", v);
-}
 int backend_ini(const char* k, const char* v) {
     const IniOpt* o = ini_find(g_backend_ini, k);
     int known;
@@ -1150,10 +1141,6 @@ void overlay_menu_close(void) {
 static void overlay_do(int action) {
     if (action == OVERLAY_TYPE) g_typing.again = 1; /* a tap on the box's line: the system's keyboard again */
     if (action == OVERLAY_CLOSE) menu_open(0);
-    if (action == OVERLAY_EDIT) {
-        menu_open(0);
-        vpad_edit(1);
-    }
 }
 /* the keyboard's box, under no menu: the text typed, Backspace, Return and Esc, a paste (Ctrl+V, the system key's V
    on a Mac), and no other key, which would reach the game or a hotkey; Alt+Return still switches fullscreen */

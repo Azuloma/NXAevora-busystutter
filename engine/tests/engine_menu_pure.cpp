@@ -20,6 +20,7 @@
 
 #include "imgui.h"
 #include "nx/gpu/vk/engine_menu.h"
+#include "nx/gpu/vk/engine_menu_controls.h"
 #include "nx/gpu/vk/engine_menu_debug.h"
 #include "nx/gpu/vk/engine_menu_game.h"
 #include "nx/gpu/vk/engine_menu_input.h"
@@ -313,6 +314,43 @@ void CheckSaveStates() {
     EngineMenuGameCellUv(0, nullptr, nullptr, nullptr, nullptr);
 }
 
+// The On-screen controls page's "All" row (src/nx/gpu/vk/engine_menu_controls.cpp): the 17 controls of settings.txt's
+// list controls, in vpad.h's VPAD_CONTROLS order. The values come from that list, not from the code under test.
+void CheckOnScreenControls() {
+    constexpr int kControlCount = 17;
+    static const char* const controls[kControlCount] = {
+        "l",       "r",       "zl",      "zr",     "minus", "plus",   "capture", "home", "l3",
+        "r3",      "dpad",    "stick_l", "stick_r", "a",     "b",      "x",       "y",
+    };
+    Check(ENGINE_MENU_CONTROL_COUNT == kControlCount, "the page has the 17 controls");
+    for (int control = 0; control < kControlCount; ++control)
+        Check(controls[control] != nullptr, "a control of the 17");
+
+    bool shown[kControlCount];
+    for (int control = 0; control < kControlCount; ++control) shown[control] = true;
+    Check(EngineMenuControlsAllShown(shown), "all 17 on is all on");
+
+    // One off: the last control of the list.
+    shown[kControlCount - 1] = false;
+    Check(!EngineMenuControlsAllShown(shown), "16 on and 1 off is not all on");
+
+    for (int control = 0; control < kControlCount; ++control) shown[control] = false;
+    Check(!EngineMenuControlsAllShown(shown), "all off is not all on");
+
+    EngineMenuControlsSetAll(shown, true);
+    for (int control = 0; control < kControlCount; ++control)
+        Check(shown[control], "a change of All to on sets each control");
+    Check(EngineMenuControlsAllShown(shown), "set all on is all on");
+
+    EngineMenuControlsSetAll(shown, false);
+    for (int control = 0; control < kControlCount; ++control)
+        Check(!shown[control], "a change of All to off clears each control");
+    Check(!EngineMenuControlsAllShown(shown), "set all off is not all on");
+
+    Check(!EngineMenuControlsAllShown(nullptr), "a null list is not all on");
+    EngineMenuControlsSetAll(nullptr, true);
+}
+
 } // namespace
 
 int main() {
@@ -394,6 +432,7 @@ int main() {
     CheckDebugPage();
     CheckGamePage();
     CheckSaveStates();
+    CheckOnScreenControls();
 
     std::puts("engine_menu: ok");
     return 0;
