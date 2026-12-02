@@ -130,6 +130,7 @@ extern "C" EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float f
 
 #include "imgui_internal.h"
 #include "nx/gpu/vk/debug_stats.h"
+#include "nx/gpu/vk/engine_menu_controls.h"
 #include "nx/gpu/vk/engine_menu_debug.h"
 #include "nx/gpu/vk/engine_menu_game.h"
 #include "nx/gpu/vk/engine_menu_input.h"
@@ -159,6 +160,7 @@ constexpr int kPagePerformance = 3;
 constexpr int kPageMouse = 4;
 constexpr int kPageKeyboard = 5;
 constexpr int kPageControllers = 6;
+constexpr int kPageOnScreenControls = 7;
 constexpr int kPageDebug = 8;
 
 constexpr float kTopBarHeightPx = 64.0f;
@@ -795,6 +797,10 @@ bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
         EngineMenuDrawGamePage();
         return false;
     }
+    if (page == kPageOnScreenControls) {
+        EngineMenuDrawOnScreenControlsPage();
+        return false;
+    }
     md3::CardBegin("##page_card");
     md3::SectionTitle(kRailLabels[page]);
     if (page == kPageDisplay) {
@@ -1087,6 +1093,8 @@ bool engine_menu_draw(ImguiFrame* f) {
 // page with this menu's widget code, so the helper keeps one copy here.
 
 void EngineMenuDrawSettingsPage(const char* model_page_name) { DrawSettingsPage(model_page_name); }
+
+void EngineMenuDrawSettingsRow(const ImguiSettingRow& row) { DrawSettingRow(row); }
 
 void EngineMenuDrawDebugSettingRow(const ImguiSettingRow& row) { DrawSettingRow(row); }
 

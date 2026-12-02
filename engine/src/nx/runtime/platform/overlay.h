@@ -12,7 +12,7 @@
 #define OVERLAY_ROWS     16 /* the tallest page's: the others are as tall as their items */
 /* what a menu action leaves to its caller: the keyboard's box answered (overlay_keyboard_take), or a tap on its line,
    which asks for the system's keyboard again */
-enum { OVERLAY_NONE, OVERLAY_CLOSE, OVERLAY_EDIT, OVERLAY_KEYBOARD, OVERLAY_TYPE };
+enum { OVERLAY_NONE, OVERLAY_CLOSE, OVERLAY_KEYBOARD, OVERLAY_TYPE };
 
 /* The engine menu's actions that the frontend's thread must do: its frame draws on the renderer's thread, where the
    game's pause and g_quit do not belong. Each press waits here, and video_poll (the frontend's thread) does it with

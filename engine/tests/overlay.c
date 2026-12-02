@@ -54,7 +54,6 @@ void options_language_set(const IniOpt* o, const char* v) {
 void pm_lock(PMutex* m) { (void)m; }
 void pm_unlock(PMutex* m) { (void)m; }
 static int touch = 1;
-void backend_touch_set(int mode) { touch = mode; }
 /* and the gamepads' settings and names, as backend/gamepad.c keeps them; their rows and touch's name them */
 static SnxGamepadConfig pads; /* the maps; the settings are g_settings' */
 static const int* pad_stored;
@@ -392,15 +391,15 @@ int main(void) {
     overlay_toggle();
     assert(overlay_shown());
     /* letters half the screen's height at most, in whole steps, in the middle: a phone held wide, a small window. The
-       page is as tall as its items (three here, under three rows of head, over a blank one), at the scale of the
+       page is as tall as its items (two here, under three rows of head, over a blank one), at the scale of the
        tallest page, and as wide as three quarters of the picture hold, between 40 and 72 columns */
     overlay_place(SW, SH, &px, &py, &s);
     C = overlay_cols(SW, s);
-    assert(s == 2 && C == OVERLAY_COLS_MAX && px == (SW - C * 16) / 2 && py == (SH - 7 * 32) / 2);
+    assert(s == 2 && C == OVERLAY_COLS_MAX && px == (SW - C * 16) / 2 && py == (SH - 6 * 32) / 2);
     assert(overlay_cols(1280, 2) == 60 && overlay_cols(500, 1) == 46 && overlay_cols(400, 1) == OVERLAY_COLS &&
            overlay_cols(3840, 4) == OVERLAY_COLS_MAX);
     overlay_place(500, 152, &x, &y, &sc);
-    assert(sc == 1 && x == (500 - 46 * 8) / 2 && y == 20);
+    assert(sc == 1 && x == (500 - 46 * 8) / 2 && y == (152 - 6 * 16) / 2);
     /* a phone's display scale: the Poco F8 (408 dpi, 2510x1156) and the Pixel 9 (420 dpi) at 3x, where half the
        picture gave 2x; a 4K picture at 100% keeps the 4x half of it gives */
     overlay_set_display_scale(408.0f / 160);
@@ -416,33 +415,32 @@ int main(void) {
     /* the first page: the title on a band of ink, the items under it, the focused one on a band; the page hides the
        game, whose text would show through it */
     draw();
-    assert(list.q[0].w == (float)(C * 16) && list.q[0].h == 7 * 32 && list.q[1].rgba == ink && list.q[1].h == 32);
+    assert(list.q[0].w == (float)(C * 16) && list.q[0].h == 6 * 32 && list.q[1].rgba == ink && list.q[1].h == 32);
     assert(list.q[0].rgba >> 24 == 0xFFu);
-    assert(text_at(C - 2, 3, ">") && text_at(C - 2, 4, ">")); /* a page under each */
+    assert(text_at(C - 2, 3, ">") && !text_at(C - 2, 4, ">")); /* Controllers opens a page; Stats shows a value */
     /* each item its marker, its icon in two cells and one, its name */
-    assert(text_at(1, 0, "SCARLETNX  /  MENU") && text_at(1, 3, "\xFE") && icon_at(3, 3, GUI_ICON_POINTER) &&
-           text_at(6, 3, "On-screen controls") && icon_at(3, 4, GUI_ICON_GAMEPAD_2) && text_at(6, 4, "Controllers") &&
-           icon_at(3, 5, GUI_ICON_ACTIVITY) && text_at(6, 5, "Stats"));
-    assert(!text_at(1, 3, "\xFE On-screen controls"));
+    assert(text_at(1, 0, "SCARLETNX  /  MENU") && text_at(1, 3, "\xFE") && icon_at(3, 3, GUI_ICON_GAMEPAD_2) &&
+           text_at(6, 3, "Controllers") && icon_at(3, 4, GUI_ICON_ACTIVITY) && text_at(6, 4, "Stats"));
+    assert(!text_at(1, 3, "\xFE Controllers"));
     /* Stats: a tap steps the level up and keeps it in the game's .ini, as F12 does */
-    assert(text_at(C - 4, 5, "Off") && !g_settings.stats);
-    assert(tap(2, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_MINIMAL && !strcmp(stored, "stats"));
+    assert(text_at(C - 4, 4, "Off") && !g_settings.stats);
+    assert(tap(1, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_MINIMAL && !strcmp(stored, "stats"));
     draw();
-    assert(text_at(C - 8, 5, "Minimal"));
-    assert(tap(2, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_STANDARD);
+    assert(text_at(C - 8, 4, "Minimal"));
+    assert(tap(1, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_STANDARD);
     draw();
-    assert(text_at(C - 9, 5, "Standard"));
-    assert(tap(2, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_DETAILED);
+    assert(text_at(C - 9, 4, "Standard"));
+    assert(tap(1, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_DETAILED);
     draw();
-    assert(text_at(C - 9, 5, "Detailed"));
-    assert(tap(2, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_OFF);
+    assert(text_at(C - 9, 4, "Detailed"));
+    assert(tap(1, 3) == OVERLAY_NONE && g_settings.stats == STATS_LEVEL_OFF);
     /* the tap left the focus on Stats: step -1 from Off wraps to Detailed, then step 1 back to Off */
     overlay_side(-1);
     assert(g_settings.stats == STATS_LEVEL_DETAILED);
     overlay_side(1);
     assert(g_settings.stats == STATS_LEVEL_OFF);
     /* a tap past the last item does nothing; on the title, nothing; outside the panel, it closes */
-    assert(tap(3, 3) == OVERLAY_NONE && tap(-3, 3) == OVERLAY_NONE);
+    assert(tap(2, 3) == OVERLAY_NONE && tap(-3, 3) == OVERLAY_NONE);
     assert(overlay_tap(5.0f, 5.0f, SW, SH) == OVERLAY_CLOSE);
     /* the focus goes round, from the last item to the first and back over the top; the first item opens its page */
     overlay_move(1);
@@ -450,101 +448,20 @@ int main(void) {
     overlay_move(1);
     assert(overlay_select() == OVERLAY_NONE);
     draw();
-    assert(text_at(1, 0, "SCARLETNX  /  CONTROLS"));
+    assert(text_at(1, 0, "SCARLETNX  /  CONTROLLERS"));
     assert(overlay_back() == OVERLAY_NONE);
     assert(overlay_back() == OVERLAY_CLOSE); /* Back on the first page closes the menu */
     assert(overlay_shown()); /* overlay_back leaves the menu open on MENU for the checks below */
 
-    /* the controls' page: each setting shown with its value, changed and kept */
-    assert(tap(0, 3) == OVERLAY_NONE);
-    draw();
-    assert(text_at(1, 0, "SCARLETNX  /  CONTROLS") && text_at(1, 3, "\xFE Show controls"));
-    assert(list.q[0].h == 16 * 32 && text_at(C - 2, 12, ">")); /* twelve items: the tallest; Buttons opens a page */
-    /* named as the .ini's rows name them, in the launcher's order, the game's own actions among them */
-    assert(text_at(1, 4, "\xFE Edit layout") && text_at(1, 5, "\xFE Snap to grid") &&
-           text_at(1, 8, "\xFE Relative stick center"));
-    assert(text_at(1, 11, "\xFE Touch screen") && text_at(1, 12, "\xFE Buttons") &&
-           text_at(1, 13, "\xFE Reset layout"));
-    g_settings.show_controls = 0;
-    draw();
-    assert(text_at(C - 4, 3, "Off"));
-    assert(tap(0, 3) == OVERLAY_NONE && g_settings.show_controls && !strcmp(stored, "controls"));
-    draw();
-    assert(text_at(C - 3, 3, "On"));
-    /* Scale's arrows: the left one down, the right one up, by tens, between 50% and 150% */
-    assert(g_settings.controls_scale == 50);
-    draw();
-    assert(text_at(C - 9, 6, "< 100% >"));
-    tap(3, C - 2);
-    assert(g_settings.controls_scale == 60 && !strcmp(stored, "controls_scale"));
-    tap(3, C - 9);
-    tap(3, C - 9);
-    assert(g_settings.controls_scale == 40);
-    for (x = 0; x < 9; ++x) tap(3, C - 9);
-    assert(g_settings.controls_scale == 0);
-    g_settings.controls_scale = 50;
-    /* the keys: down from Scale to Opacity, left steps it */
-    overlay_move(1);
-    overlay_side(-1);
-    assert(g_settings.controls_opacity == 90 && !strcmp(stored, "controls_opacity"));
-    overlay_side(1);
-    /* the toggles; the touch screen goes round its three */
-    tap(2, 3);
-    assert(g_settings.snap_to_grid && !strcmp(stored, "controls_snap"));
-    tap(2, 3);
-    tap(5, 3);
-    assert(!g_settings.relative_stick_center && !strcmp(stored, "controls_rel_center"));
-    tap(5, 3);
-    tap(8, 3);
-    assert(touch == 2);
-    draw();
-    assert(text_at(C - 1 - (int)strlen("Fingers and mouse"), 11, "Fingers and mouse"));
-    tap(8, 3);
-    assert(touch == 0);
-    draw();
-    assert(text_at(C - 4, 11, "Off"));
-    tap(8, 3);
-    /* Edit layout is the caller's to do */
-    assert(tap(1, 3) == OVERLAY_EDIT);
-
-    /* the buttons' page: one hidden and kept, All shows them again; it scrolls to its last item */
-    assert(tap(9, 3) == OVERLAY_NONE);
-    draw();
-    assert(text_at(1, 0, "SCARLETNX  /  BUTTONS") && text_at(1, 4, "\xFE L"));
-    log_[0] = 0;
-    tap(1, 3);
-    assert(!g_settings.control_shown[SNX_VPAD_L] && !strcmp(log_, "controls_l_shown=0;")); /* its place stays */
-    draw();
-    assert(text_at(C - 7, 4, "Hidden") && text_at(C - 12, 3, "Some hidden"));
-    tap(0, 3);
-    assert(g_settings.control_shown[SNX_VPAD_L]);
-    tap(0, 3); /* all shown: All hides them */
-    assert(!g_settings.control_shown[SNX_VPAD_A] && !g_settings.control_shown[SNX_VPAD_L]);
-    tap(0, 3);
-    overlay_move(-1); /* round to Back, at the bottom */
-    draw();
-    assert(text_at(1, 3 + 11, "\xFE Back") && text_at(C - 1, 3, "\x18") && !text_at(C - 1, 14, "\x19"));
-    /* the wheel stops at the ends: up past All, and down past Back, where Back still goes up a page */
-    overlay_scroll(-20);
-    draw();
-    assert(text_at(1, 3, "\xFE All") && !text_at(C - 1, 3, "\x18") && text_at(C - 1, 14, "\x19"));
-    overlay_scroll(20);
-    overlay_scroll(1);
-    /* Back on it, and the key Back, go up a page each */
-    assert(overlay_select() == OVERLAY_NONE);
-    draw();
-    assert(text_at(1, 0, "SCARLETNX  /  CONTROLS"));
-    assert(overlay_back() == OVERLAY_NONE);
-    draw();
-    assert(text_at(1, 0, "SCARLETNX  /  MENU"));
     /* a pad's buttons, as the game reads them: the D-pad and the left stick move, A selects, B goes back, the rest do
        nothing */
     {
         static const i32 still[4], down[4] = {0, -20000, 0, 0}, left[4] = {-20000, 0, 0, 0};
         int marker;
-        assert(overlay_pad(1ull << 15) == OVERLAY_NONE && overlay_pad(1ull << 19) == OVERLAY_NONE);
-        assert(overlay_pad(1ull << 13) == OVERLAY_NONE && overlay_pad(1ull << 2) == OVERLAY_NONE); /* X */
-        assert(overlay_pad(1ull << 0) == OVERLAY_NONE);                                            /* Controllers */
+        assert(overlay_pad(1ull << 15) == OVERLAY_NONE && overlay_pad(1ull << 19) == OVERLAY_NONE); /* down, round */
+        assert(overlay_pad(1ull << 13) == OVERLAY_NONE && overlay_pad(1ull << 15) == OVERLAY_NONE); /* up, down */
+        assert(overlay_pad(1ull << 2) == OVERLAY_NONE);                                            /* X */
+        assert(overlay_pad(1ull << 0) == OVERLAY_NONE);                                            /* A: its page */
         draw();
         assert(text_at(1, 0, "SCARLETNX  /  CONTROLLERS"));
         assert(overlay_pad(1ull << 1) == OVERLAY_NONE);
@@ -557,25 +474,30 @@ int main(void) {
         assert(overlay_controls(0, down, 1000) == OVERLAY_NONE);  /* to Stats */
         assert(overlay_controls(0, down, 1000 + SNX_OVERLAY_REPEAT_DELAY - 1) == OVERLAY_NONE);
         draw();
-        marker = glyph_at(1, 5, 0xFE);
+        marker = glyph_at(1, 4, 0xFE);
         /* the focus did not move before the delay: its marker is the light one on Stats */
         assert(marker >= 0 && list.q[marker].rgba == LIGHT_RGBA);
         /* the last item wraps to the first: a page opens on it */
         assert(overlay_controls(0, down, 1000 + SNX_OVERLAY_REPEAT_DELAY) == OVERLAY_NONE);
         assert(overlay_controls(1ull << 0, down, 1001 + SNX_OVERLAY_REPEAT_DELAY) == OVERLAY_NONE); /* a page */
         draw();
-        assert(text_at(1, 0, "SCARLETNX  /  CONTROLS"));
+        assert(text_at(1, 0, "SCARLETNX  /  CONTROLLERS"));
         assert(overlay_controls(1ull << 1, still, 2000) == OVERLAY_NONE);  /* B: back to the menu, on its first */
-        assert(overlay_controls(1ull << 15, still, 2001) == OVERLAY_NONE); /* the D-pad down: Controllers */
-        assert(overlay_controls(1ull << 15, still, 2001 + SNX_OVERLAY_REPEAT_DELAY) == OVERLAY_NONE); /* Stats */
+        assert(overlay_controls(1ull << 15, still, 2001) == OVERLAY_NONE); /* the D-pad down: Stats */
+        assert(overlay_controls(1ull << 15, still, 2001 + SNX_OVERLAY_REPEAT_DELAY) == OVERLAY_NONE); /* round */
         assert(overlay_controls(1ull << 15, still, 2001 + SNX_OVERLAY_REPEAT_DELAY + SNX_OVERLAY_REPEAT_MS - 1) ==
                OVERLAY_NONE);
-        assert(overlay_controls(1ull << 0, still, 3000) == OVERLAY_NONE &&
+        assert(overlay_controls(1ull << 0, still, 3000) == OVERLAY_NONE); /* A: its page */
+        draw();
+        assert(text_at(1, 0, "SCARLETNX  /  CONTROLLERS"));
+        assert(overlay_controls(1ull << 1, still, 3001) == OVERLAY_NONE);  /* B: the menu */
+        assert(overlay_controls(1ull << 15, still, 3002) == OVERLAY_NONE); /* down to Stats */
+        assert(overlay_controls(1ull << 0, still, 3003) == OVERLAY_NONE &&
                g_settings.stats == STATS_LEVEL_MINIMAL); /* A on it */
         g_settings.stats = 0;
-        assert(overlay_controls(1ull << 13, still, 3001) == OVERLAY_NONE &&
-               overlay_controls(0, left, 3002) == OVERLAY_NONE);
-        assert(overlay_controls(1ull << 1, still, 3003) == OVERLAY_CLOSE);
+        assert(overlay_controls(1ull << 13, still, 3004) == OVERLAY_NONE); /* up to Controllers */
+        assert(overlay_controls(0, left, 3005) == OVERLAY_NONE);           /* left on an action: nothing */
+        assert(overlay_controls(1ull << 1, still, 3006) == OVERLAY_CLOSE);
         overlay_toggle(); /* closed: the pads are the game's */
         assert(!overlay_shown() && overlay_controls(1ull << 1, still, 3004) == OVERLAY_NONE);
         overlay_toggle(); /* B still held as it opens */
@@ -591,6 +513,7 @@ int main(void) {
             u64 b;
             i32 st[4];
             assert(vpad_ini("controls", "1"));
+            overlay_move(1); /* on Stats: the D-pad down rounds to Controllers */
             overlay_pointer_down(SNX_TOUCH_MOUSE, dx, dy, area);
             vpad_state(&b, st);
             assert(b == 1ull << 15 && overlay_controls(b, still, 4000) == OVERLAY_NONE); /* to Controllers */
@@ -614,7 +537,7 @@ int main(void) {
 
     /* the controllers' page: the ones connected, the Player row (every player's, or one's own), Swap A/B, the dead
        zone by fives, the vibration by tens down to Off and the background input, each kept */
-    assert(tap(1, 3) == OVERLAY_NONE);
+    assert(tap(0, 3) == OVERLAY_NONE);
     draw();
     assert(text_at(1, 0, "SCARLETNX  /  CONTROLLERS") && text_at(1, 1, "None connected."));
     assert(list.q[0].h == 11 * 32 && text_at(1, 3, "\xFE Player") && shows("< All >"));

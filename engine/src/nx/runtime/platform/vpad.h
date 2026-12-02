@@ -63,9 +63,6 @@ void vpad_defaults(SnxVpadConfig* c); /* the default layout */
 void vpad_reset_layout(void);
 /* the settings' tables (settings.h): g_vpad_ini, controls, controls_scale..., a control's place (controls_a); and
    g_vpad_shown_ini, a control shown or not (controls_a_shown), in the order of SNX_VPAD_ */
-/* the game's menu's page of these settings and its page of the buttons shown, as the launcher's Settings name them */
-#define SNX_VPAD_PAGE    "On-screen controls"
-#define SNX_VPAD_BUTTONS "Buttons"
 /* a key of the game's .ini (controls, controls_scale..., controls_a, controls_a_shown...): applied, 1; not one of
    these, 0 */
 int vpad_ini(const char* key, const char* value);
