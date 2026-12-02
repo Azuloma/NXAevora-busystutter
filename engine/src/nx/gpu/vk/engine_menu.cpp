@@ -130,6 +130,7 @@ extern "C" EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float f
 
 #include "imgui_internal.h"
 #include "nx/gpu/vk/debug_stats.h"
+#include "nx/gpu/vk/engine_menu_controls.h"
 #include "nx/gpu/vk/engine_menu_debug.h"
 #include "nx/gpu/vk/engine_menu_game.h"
 #include "nx/gpu/vk/engine_menu_input.h"
@@ -143,9 +144,10 @@ extern "C" EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float f
 #include "nx/gpu/vk/md3/md3_theme.h"
 #include "nx/gpu/vk/md3/md3_widgets.h"
 #include "nx/gpu/vk/menu_settings.h"
-// log.h holds C functions and has no extern "C" guard: a C++ unit needs the block.
+// log.h and arceus_graphics.h hold C functions and have no extern "C" guard: a C++ unit needs the block.
 extern "C" {
 #include "nx/runtime/platform/log.h"
+#include "nx/runtime/arceus_graphics.h"
 }
 
 namespace {
@@ -158,6 +160,7 @@ constexpr int kPagePerformance = 3;
 constexpr int kPageMouse = 4;
 constexpr int kPageKeyboard = 5;
 constexpr int kPageControllers = 6;
+constexpr int kPageOnScreenControls = 7;
 constexpr int kPageDebug = 8;
 
 constexpr float kTopBarHeightPx = 64.0f;
@@ -574,8 +577,23 @@ void DrawIntWordsRow(const ImguiSettingRow& row) {
         items[i] = labels[i];
         if (value == row.ivalue) index = i;
     }
+    int disabled[kMenuComboMax];
+    int disabled_count = 0;
+    const bool quality_row = row.key != nullptr && std::strcmp(row.key, "upscaling_quality") == 0;
+    int render_choice = 1; /* 1080p, the row's default */
+    if (quality_row) {
+        ImguiSettingRow render_row{};
+        if (imgui_settings_row_key("render_resolution", &render_row)) render_choice = render_row.ivalue;
+    }
+    for (int i = 0; i < count; ++i) {
+        const int value = lo + i * step;
+        const bool dlss = row.key != nullptr && std::strcmp(row.key, "upscaler") == 0 &&
+                          value == ARCEUS_UPSCALER_DLSS;
+        const bool quality = quality_row && !arceus_graphics_quality_usable(value, render_choice);
+        if (dlss || quality) disabled[disabled_count++] = i;
+    }
     int chosen = index;
-    if (!md3::Combo("##value", &chosen, items, count) || chosen == index) return;
+    if (!md3::Combo("##value", &chosen, items, count, disabled, disabled_count) || chosen == index) return;
     SetSettingInt(row, lo + chosen * step);
 }
 
@@ -777,6 +795,10 @@ bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
     }
     if (page == kPageGame) {
         EngineMenuDrawGamePage();
+        return false;
+    }
+    if (page == kPageOnScreenControls) {
+        EngineMenuDrawOnScreenControlsPage();
         return false;
     }
     md3::CardBegin("##page_card");
@@ -1071,6 +1093,8 @@ bool engine_menu_draw(ImguiFrame* f) {
 // page with this menu's widget code, so the helper keeps one copy here.
 
 void EngineMenuDrawSettingsPage(const char* model_page_name) { DrawSettingsPage(model_page_name); }
+
+void EngineMenuDrawSettingsRow(const ImguiSettingRow& row) { DrawSettingRow(row); }
 
 void EngineMenuDrawDebugSettingRow(const ImguiSettingRow& row) { DrawSettingRow(row); }
 

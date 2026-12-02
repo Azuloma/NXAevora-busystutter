@@ -609,9 +609,10 @@ snx_test_target(snx-test-debug-overlays-layout 11)
 add_test(NAME debug_overlays_layout COMMAND snx-test-debug-overlays-layout)
 
 # The engine menu's pure rules: the choice of the menu of a run, the gamepad mapping, the key capture rule, the
-# Debug page's table and the Game page's text formats (src/nx/gpu/vk/engine_menu.cpp, engine_menu_debug.cpp,
-# engine_menu_game.cpp and engine_menu_input.cpp).
+# Debug page's table, the Game page's text formats and the On-screen controls page's "All" row (src/nx/gpu/vk/
+# engine_menu.cpp, engine_menu_controls.cpp, engine_menu_debug.cpp, engine_menu_game.cpp and engine_menu_input.cpp).
 add_executable(snx-test-engine-menu engine_menu_pure.cpp "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu.cpp"
+    "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_controls.cpp"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_debug.cpp"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_game.cpp"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_input.cpp")
@@ -652,13 +653,16 @@ snx_test_target(snx-test-arceus-timing 11)
 target_link_libraries(snx-test-arceus-timing PRIVATE m)
 add_test(NAME arceus_timing COMMAND snx-test-arceus-timing)
 
-add_executable(snx-test-arceus-clock arceus_clock.c)
+add_executable(snx-test-arceus-clock arceus_clock.c
+    "${PROJECT_SOURCE_DIR}/src/nx/runtime/arceus_graphics.c")
 snx_test_target(snx-test-arceus-clock 11)
 target_link_libraries(snx-test-arceus-clock PRIVATE m)
 add_test(NAME arceus_clock COMMAND snx-test-arceus-clock)
 
-add_executable(snx-test-arceus-graphics arceus_graphics.c)
+add_executable(snx-test-arceus-graphics arceus_graphics.c arceus_graphics_unit.c
+    "${PROJECT_SOURCE_DIR}/src/nx/runtime/arceus_graphics.c")
 snx_test_target(snx-test-arceus-graphics 11)
+target_link_libraries(snx-test-arceus-graphics PRIVATE m)
 add_test(NAME arceus_graphics COMMAND snx-test-arceus-graphics)
 
 add_executable(snx-test-discord-presence discord_presence.c)

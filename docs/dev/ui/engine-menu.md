@@ -115,7 +115,15 @@ A host can load a save state only when `mem_restore_supported` is 1. That needs 
 
 The Display, Graphics and Performance pages show the rows of the settings model. The model is generated from `engine/src/nx/runtime/settings.txt`, and the engine menu and the command line read the same model. The Display page shows the rows of its table in their order. The Graphics page shows all rows of the model page Graphics in model order, with no title below the page title, the same as the Display page. The Performance page shows the rows of its table, in the groups that this part describes below. A page reads at most 64 rows of its table.
 
-The Graphics page has the row Anti-aliasing, for the setting `anti_aliasing`. Its values are Off (0), FXAA (1), SMAA (2) and TAA (3). FXAA and SMAA are present-time passes. TAA is the engine's temporal anti-aliasing, which is described in [temporal-anti-aliasing.md](../engine/temporal-anti-aliasing.md). TAA is exclusive with FXAA and SMAA, so the row runs one of them at most. The setting has the startup flag, so a change applies at the next start, and the row shows the restart mark. When the row is TAA, the engine sets six switches for the temporal pass: `SNX_ARCEUS_TEMPORAL=taa`, `SNX_ARCEUS_TEMPORAL_VECTORS=object`, `SNX_ARCEUS_TEMPORAL_REJECT=1`, `SNX_ARCEUS_TEMPORAL_CLAMP=variance`, `SNX_ARCEUS_TEMPORAL_BLEND=adaptive` and `SNX_ARCEUS_TEMPORAL_NEAREST=1`. A switch that the environment sets keeps the environment's value, so the environment wins for each of the six. The Display card of the Debug page and the performance overlay show "TAA" for value 3. If the environment sets `SNX_ARCEUS_TEMPORAL` to a value other than `taa`, the scene gets no anti-aliasing, because TAA runs no present pass.
+The Graphics page has the row Anti-aliasing, for the setting `anti_aliasing`. Its values are Off (0), FXAA (1), SMAA (2) and TAA (3). FXAA and SMAA are present-time passes. TAA is the engine's temporal anti-aliasing, which is described in [temporal-anti-aliasing.md](../engine/temporal-anti-aliasing.md). TAA is exclusive with FXAA and SMAA, so the row runs one of them at most. The setting has the startup flag, so a change applies at the next start, and the row shows the restart mark. When the row is TAA, the engine sets the TAA switches that [temporal-anti-aliasing.md](../engine/temporal-anti-aliasing.md) lists. An active upscaler (see the Upscaler row below) sets most of them too, also when the row is Off, FXAA or SMAA, as the same document describes. The environment wins for each switch. The Display card of the Debug page and the performance overlay show "TAA" for value 3. If the environment sets `SNX_ARCEUS_TEMPORAL` to a value other than `taa`, the scene gets no anti-aliasing, because TAA runs no present pass.
+
+The Graphics page has the row Upscaler, for the setting `upscaler`. Its values are Off (0), DLSS (1), FSR (2), XeSS (3) and Spatial (4). Off is the default. DLSS is greyed out in this build, so it cannot be picked, and a saved DLSS value counts as Off. A run logs one `arceus-graphics:` line for it. FSR, XeSS and Spatial scale the scene up to the render resolution, and Spatial is the engine's own scaler. [ai-upscaling.md](../engine/ai-upscaling.md) describes the upscalers and the switches that the row sets. The setting has the startup flag, so a change applies at the next start, and the row shows the restart mark.
+
+The Graphics page has the row Upscaling quality, for the setting `upscaling_quality`. Its values are Native (0), Quality (1), Balanced (2), Performance (3) and Ultra Performance (4). Quality renders the scene at 2/3 of the render size, Balanced at 3/5 and Performance at 1/2, and the upscaler brings the picture back to the render size. Native gives no scale. Ultra Performance is greyed out in this build, so it cannot be picked, and a saved Ultra Performance value counts as Native. A run logs one `arceus-graphics:` line for it. A scale applies only while the Upscaler row is FSR, XeSS or Spatial. Then it also sets `SNX_ARCEUS_FIXED_RESOLUTION` to `1`. The fixed resolution is on by default, so Native does not turn it off. The switch rules are in [ai-upscaling.md](../engine/ai-upscaling.md).
+
+The scale also depends on the Render resolution row (`render_resolution`, with the choices 720p, 1080p, 1440p and 2160p). A scale is greyed out when the render size cannot take it. The scaled width and height must be whole numbers of pixels, and the larger texture of the spatial hand-over must have whole sizes too (`temporal_spatial_size` in `engine/src/nx/gpu/vk/temporal_spatial.h`). At 720p and 1440p only Performance can be picked. At 1080p and 2160p all three scales can be picked. This greying does not depend on the Upscaler row. A saved value that is greyed out counts as Native, and the saved setting stays. When the Upscaler row is not Off and `SNX_ARCEUS_SCENE_SCALE` is not set, a run logs one line that names the value and the render resolution, for example `arceus-graphics: Upscaling quality 1 (Quality) is not a scale the upscaler can take at 1440p; it counts as Native`.
+
+Both rows apply at the next start. For each switch, a value that the environment sets wins over the row.
 
 Each row takes its widget from the model alone. The first rule that matches picks the widget:
 
@@ -159,6 +167,20 @@ Bind starts a wait for one key. The backend reads the key before ImGui does, so 
 The Controllers page first shows the rows of the model page Controllers, in model order. Then it shows the button map: a section title, a help text and one row for each of the 16 controls. Each row has a dropdown of the Switch button that the control sends. A button "Reset to the console's layout" ends the list. The button is enabled only when the map is custom. When the command line sets `gamepad_map`, the map is disabled, and a line on the page says so. This page has no button capture.
 
 The Keyboard and Controllers pages are drawn in `engine/src/nx/gpu/vk/engine_menu_input.cpp`, which also owns the capture state of the Keyboard page. The capture rule is a pure part, `EngineMenuKeyCapture`, with the host test `engine_menu`. The backend part of the capture is in `engine/src/nx/runtime/platform/backend/sdl3.c`.
+
+### On-screen controls page
+
+The On-screen controls page has three cards. The first card, On-screen controls, holds seven rows for the settings `controls`, `touch`, `controls_scale`, `controls_opacity`, `controls_rel_center`, `controls_dpad_slide` and `controls_haptics`. Each row takes its label and help from `settings.txt`, and its widget from the model, as the settings pages do. None of these settings applies at the next start, so no row shows the restart mark.
+
+The Layout card holds the button "Edit layout", the row `controls_snap` and the button "Reset layout". "Edit layout" closes the menu and starts the edit mode of the controls. In the edit mode, a control that is dragged moves, and a control that is tapped can be resized from the bar on top. The row `controls_snap` makes a dragged control land on a grid. The edit mode ends with the Done button of that bar, with Escape, or with Back, F2 or the Guide button of a gamepad. None of these inputs opens the menu again.
+
+The start is refused while the loading screen shows, because the loading screen hides the controls. The menu then stays open, and one log line says why the start was refused.
+
+"Reset layout" opens a confirm dialog with the focus on Cancel. The Reset button of the dialog calls `vpad_reset_layout`. Every control goes back to its default place and size, and every control is shown.
+
+The Buttons card holds the row "All" and one switch for each of the 17 controls. The switches follow the order of `VPAD_CONTROLS` in `engine/src/nx/runtime/platform/vpad.c`. Each switch shows the row of its setting `controls_<ID>_shown`. The row "All" is on while every control is shown. A change of "All" sets every switch to the new value, and only the controls whose value changes are written.
+
+The switches and the row "All" write through `vpad_ini` and then `vpad_store_shown`, under `ui_lock`. They do not use the backend's change queue. That queue holds 16 entries (`CHANGES_MAX` in `engine/src/nx/runtime/platform/backend/sdl3.c`), and one change of "All" writes 17 values.
 
 ### Debug page
 
@@ -315,6 +337,8 @@ These parts of the old overlay share data or input with the engine menu. Check e
 - The input gate `owned`: `imgui_sdl_event` in `imgui_sdl.c` and `imgui_sdl.h`.
 - The `imgui` setting in `settings.txt`: no menu is left with `imgui=0`. This is an open decision.
 
+The legacy menu's controls pages are deleted, and its per-player gamepad pages stay until issue #195.
+
 ## 13. Migration
 
 The base and the move of the functions are units 4 to 6 of phase 7.5 in `ROADMAP.md`.
@@ -324,5 +348,7 @@ The base and the move of the functions are units 4 to 6 of phase 7.5 in `ROADMAP
 3. Unit 6, the removal of the rest of the old UI, and the finish of the docs.
 
 The first move of unit 5 moves the Display and Performance pages to the engine menu. These two pages leave the old Display window in the same pull request, so the old window keeps only its Graphics tab. The second move of unit 5 moves the Graphics page to the engine menu, and the old Display window is deleted in the same pull request. The third move of unit 5 moves the Mouse, Keyboard and Controllers pages to the engine menu, and the old Controller&Keyboard window and its Settings menu are deleted in the same pull request. The fourth move of unit 5 moves the Debug window to the Debug page of the engine menu, and the old Debug window, the Test window and the Debug menu of the menu bar are deleted in the same pull request.
+
+The On-screen controls page is group 6 of unit 5, and the software keyboard dialog (group 7) is next.
 
 The third-party parts go into `docs/CREDITS.md` in unit 4. These parts are the HCT port and the fonts.

@@ -17,8 +17,6 @@ void frontend_frame(void); /* screenshots and the unattended limits, after each 
 /* Offers a .ini or command line setting (the touch screen's mode, whose table is settings.h's g_backend_ini) to the
    backend, the on-screen controls and the unattended options: 1 when one of them took it */
 int backend_ini(const char* k, const char* v);
-/* the touch screen's mode chosen in the game's menu, saved to the .ini: 0 off, 1 fingers, 2 fingers and the mouse */
-void backend_touch_set(int mode);
 
 /* A setting that the Settings window changes, from any thread: the main thread applies it with options_change (the
    settings that the input code reads are written there) and saves it. Of two requests for a key, the later is taken */

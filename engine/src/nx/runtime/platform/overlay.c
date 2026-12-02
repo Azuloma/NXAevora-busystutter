@@ -16,39 +16,9 @@
 #include <string.h>
 
 enum { FIRST = 3, VISIBLE = OVERLAY_ROWS - FIRST - 1 }; /* the items' first row, and how many show at once */
-enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_BUTTONS, PAGE_PADS, PAGE_MAP };
-enum { M_CONTROLS, M_PADS, M_STATS, M_COUNT }; /* the first page's items */
+enum { PAGE_MAIN, PAGE_PADS, PAGE_MAP };
+enum { M_PADS, M_STATS, M_COUNT }; /* the first page's items */
 enum { P_PLAYER, P_SWAP, P_DEADZONE, P_RUMBLE, P_BACKGROUND, P_MAP, P_BACK, P_COUNT }; /* the gamepads' page's */
-/* the controls page's items */
-enum {
-    C_SHOW,
-    C_EDIT,
-    C_SNAP,
-    C_SCALE,
-    C_OPACITY,
-    C_STICK,
-    C_DPAD,
-    C_HAPTICS,
-    C_TOUCH,
-    C_BUTTONS,
-    C_RESET,
-    C_BACK,
-    C_COUNT
-};
-/* the settings among them by their keys, which name them and their values (the .ini's tables, as the launcher's
-   Settings show them); the others, actions, by their names */
-static const char* const CONTROLS[C_COUNT] = {"controls",
-                                              "Edit layout",
-                                              "controls_snap",
-                                              "controls_scale",
-                                              "controls_opacity",
-                                              "controls_rel_center",
-                                              "controls_dpad_slide",
-                                              "controls_haptics",
-                                              "touch",
-                                              SNX_VPAD_BUTTONS,
-                                              "Reset layout",
-                                              "Back"};
 static const char* const PADS[P_COUNT] = {SNX_GAMEPAD_PLAYERS,
                                           "gamepad_swap_ab",
                                           "gamepad_deadzone",
@@ -70,12 +40,7 @@ static int pad_player; /* the player the gamepads' page shows: 0 every player's,
 #define PANEL                    SNX_OVERLAY_RGBA(SNX_GUI_THEME_YORHA_SOFT, 0x40u) /* the page a little darker */
 
 /* a page's items */
-static int items(void) {
-    return page == PAGE_MAIN       ? M_COUNT
-           : page == PAGE_CONTROLS ? C_COUNT
-           : page == PAGE_PADS     ? P_COUNT
-                                   : SNX_VPAD_COUNT + 2;
-}
+static int items(void) { return page == PAGE_MAIN ? M_COUNT : P_COUNT; }
 static void page_open(int p) {
     page = p;
     focus = top = 0;
@@ -84,17 +49,10 @@ static void keep_in_view(void) {
     if (focus < top) top = focus;
     if (focus >= top + VISIBLE) top = focus - VISIBLE + 1;
 }
-static int all_shown(void) {
-    int c;
-    for (c = 0; c < SNX_VPAD_COUNT; ++c)
-        if (!g_settings.control_shown[c]) return 0;
-    return 1;
-}
 static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 /* the setting an item is, NULL for an action */
 static const IniOpt* setting(int i) {
     if (page == PAGE_MAIN) return i == M_STATS ? ini_find(g_display_ini, "stats") : NULL;
-    if (page == PAGE_CONTROLS) return ini_find(i == C_TOUCH ? g_backend_ini : g_vpad_ini, CONTROLS[i]);
     if (page == PAGE_PADS && i == P_PLAYER) return NULL;
     if (page == PAGE_PADS && pad_player && (i == P_SWAP || i == P_RUMBLE)) { /* the player's own */
         char key[32];
@@ -102,7 +60,7 @@ static const IniOpt* setting(int i) {
         return ini_find(g_gamepad_players_ini, key);
     }
     if (page == PAGE_PADS) return ini_find(g_gamepad_ini, PADS[i]);
-    return page == PAGE_BUTTONS && i > 0 && i <= SNX_VPAD_COUNT ? &g_vpad_shown_ini[i - 1] : NULL;
+    return NULL;
 }
 /* a number, stepped by the arrows around it, not a word */
 static int arrows(const IniOpt* o) { return o && (!o->words || strchr(o->words, '#')); }
@@ -118,14 +76,9 @@ static void label(int i, char* text, size_t size, char* value, size_t vsize) {
         return;
     }
     if (page == PAGE_MAIN) {
-        static const char* const main_items[M_COUNT] = {SNX_VPAD_PAGE, SNX_GAMEPAD_PAGE, "Stats"};
+        static const char* const main_items[M_COUNT] = {SNX_GAMEPAD_PAGE, "Stats"};
         snprintf(text, size, "%s", main_items[i]);
         snprintf(value, vsize, ">");
-        return;
-    }
-    if (page == PAGE_BUTTONS) {
-        snprintf(text, size, "%s", i == 0 ? "All" : "Back");
-        if (i == 0) snprintf(value, vsize, "%s", all_shown() ? "Shown" : "Some hidden");
         return;
     }
     if (page == PAGE_PADS && i == P_PLAYER) { /* as Eden's tabs: every player's, or one's own */
@@ -136,8 +89,8 @@ static void label(int i, char* text, size_t size, char* value, size_t vsize) {
             snprintf(value, vsize, "< All >");
         return;
     }
-    snprintf(text, size, "%s", page == PAGE_PADS ? PADS[i] : CONTROLS[i]);
-    if ((page == PAGE_CONTROLS && i == C_BUTTONS) || (page == PAGE_PADS && i == P_MAP)) snprintf(value, vsize, ">");
+    snprintf(text, size, "%s", PADS[i]);
+    if (page == PAGE_PADS && i == P_MAP) snprintf(value, vsize, ">");
 }
 /* ---- the button map page: NieR's CONTROLS, pad_screen.c's layout over the picture ---- */
 static SnxPadScreen map;
@@ -248,12 +201,7 @@ static int act(int i, int step) {
     if (o) {
         int* v = (int*)o->var;
         int to = ini_step(o, *v, step ? step : 1);
-        if (page == PAGE_CONTROLS && i == C_TOUCH)
-            backend_touch_set(to);
-        else if (page == PAGE_BUTTONS) {
-            *v = to;
-            vpad_store_shown(i - 1);
-        } else if (page == PAGE_MAIN) { /* stats: the renderer's thread reads it */
+        if (page == PAGE_MAIN) { /* stats: the renderer's thread reads it */
             __atomic_store_n(v, to, __ATOMIC_RELAXED);
             vpad_store_opt(o);
         } else {
@@ -271,24 +219,11 @@ static int act(int i, int step) {
     }
     if (page == PAGE_MAIN) {
         if (step) return OVERLAY_NONE;
-        page_open(i == M_PADS ? PAGE_PADS : PAGE_CONTROLS);
+        page_open(PAGE_PADS);
         return OVERLAY_NONE;
     }
     if (step) return OVERLAY_NONE;
-    if (page == PAGE_BUTTONS && i == 0) {
-        int c, all = all_shown();
-        for (c = 0; c < SNX_VPAD_COUNT; ++c) {
-            g_settings.control_shown[c] = !all;
-            vpad_store_shown(c);
-        }
-    } else if (page == PAGE_CONTROLS && i == C_EDIT) {
-        /* not over the loading screen, which hides the controls: they would be moved unseen */
-        if (!prepare_screen_shown()) return OVERLAY_EDIT;
-    } else if (page == PAGE_CONTROLS && i == C_BUTTONS)
-        page_open(PAGE_BUTTONS);
-    else if (page == PAGE_CONTROLS && i == C_RESET)
-        vpad_reset_layout();
-    else if (page == PAGE_PADS && i == P_MAP)
+    if (page == PAGE_PADS && i == P_MAP)
         map_open();
     else /* Back */
         overlay_back();
@@ -759,16 +694,10 @@ int overlay_controls(u64 buttons, const i32 sticks[4], u64 ms) {
     return did;
 }
 int overlay_back(void) {
-    int from = page;
     if (page == PAGE_MAIN) return OVERLAY_CLOSE;
     if (page == PAGE_MAP) return map_key(SNX_PAD_KEY_BACK);
-    if (page == PAGE_BUTTONS) {
-        page_open(PAGE_CONTROLS);
-        focus = C_BUTTONS;
-    } else {
-        page_open(PAGE_MAIN);
-        focus = from == PAGE_PADS ? M_PADS : M_CONTROLS;
-    }
+    page_open(PAGE_MAIN);
+    focus = M_PADS;
     keep_in_view();
     return OVERLAY_NONE;
 }
@@ -777,10 +706,8 @@ static const char* pads_hint(char* out, size_t size);
    hint made for it */
 static void menu_dialog(Dialog* d, char (*text)[OVERLAY_COLS_MAX + 1], char (*value)[OVERLAY_COLS_MAX + 1], char* pads,
                         size_t size) {
-    static const char* const titles[] = {"SCARLETNX  /  MENU", "SCARLETNX  /  CONTROLS", "SCARLETNX  /  BUTTONS",
-                                         "SCARLETNX  /  CONTROLLERS", ""};
-    static const char* const hints[] = {"Back or Home: back to the game.", "Back: the menu.",
-                                        "Tap one to show or hide it.", "", ""};
+    static const char* const titles[] = {"SCARLETNX  /  MENU", "SCARLETNX  /  CONTROLLERS", ""};
+    static const char* const hints[] = {"Back or Home: back to the game.", "", ""};
     int r, n = items();
     memset(d, 0, sizeof *d);
     d->title = titles[page];
@@ -793,7 +720,7 @@ static void menu_dialog(Dialog* d, char (*text)[OVERLAY_COLS_MAX + 1], char (*va
     d->focus = focus;
     d->shown = n - top < VISIBLE ? n - top : VISIBLE;
     for (r = 0; r < d->shown; ++r) {
-        static const unsigned main_icons[M_COUNT] = {GUI_ICON_POINTER, GUI_ICON_GAMEPAD_2, GUI_ICON_ACTIVITY};
+        static const unsigned main_icons[M_COUNT] = {GUI_ICON_GAMEPAD_2, GUI_ICON_ACTIVITY};
         label(top + r, text[r], sizeof *text, value[r], sizeof *value);
         d->label[r] = text[r];
         d->icon[r] = page == PAGE_MAIN ? main_icons[top + r] : GUI_ICON_NONE;

@@ -6,6 +6,7 @@
 #include "nx/runtime/arceus_step.h"
 #include "nx/runtime/arceus_camera.h"
 #include "nx/runtime/arceus_scene_scale.h"
+#include "nx/runtime/arceus_graphics.h"
 #include "nx/runtime/guest_jit.h"
 #include "nx/runtime/discord_presence.h"
 #include "nx/memory/mem.h"
@@ -1588,6 +1589,16 @@ static void timing_research_init(void) {
     }
 }
 
+/* The Arceus 1.1.1 main module, by name and build id, or NULL. It needs no timing state, so it also works with the
+   timing layer off, where main_base stays 0. */
+static const SnxModInfo* find_arceus_main(void) {
+    const SnxModInfo* mod = NULL;
+    for (u32 i = 0; g_mod && i < g_mod->nmods; i++)
+        if (!strcmp(g_mod->mods[i].name, "main")) mod = &g_mod->mods[i];
+    if (!mod || memcmp(mod->build_id, arceus_main_id, sizeof arceus_main_id)) return NULL;
+    return mod;
+}
+
 /* Arceus 1.1.1's 3D resolution governor (3DBufferWidthScale/HeightScale).
    The update averages GPU duration against 33.333 ms and chooses the 0.90/0.85,
    0.85/0.80 and 0.80/0.70 scene scales. Its mode setter is separate (CC3888):
@@ -1597,11 +1608,10 @@ static void timing_research_init(void) {
    clocks, so it finds the main module itself and runs at every rate, the game's own 30 FPS included */
 static int fixed_resolution_active; /* the governor's patch went in */
 static void fixed_resolution_init(void) {
-    if (!arceus_switch_enabled("SNX_ARCEUS_FIXED_RESOLUTION", 1)) return;
-    const SnxModInfo* mod = NULL;
-    for (u32 i = 0; g_mod && i < g_mod->nmods; i++)
-        if (!strcmp(g_mod->mods[i].name, "main")) mod = &g_mod->mods[i];
-    if (!mod || memcmp(mod->build_id, arceus_main_id, sizeof arceus_main_id)) return;
+    const char* fixed = arceus_graphics("SNX_ARCEUS_FIXED_RESOLUTION");
+    if (fixed && strcmp(fixed, "1")) return;
+    const SnxModInfo* mod = find_arceus_main();
+    if (!mod) return;
     const u64 pc = mod->base + 0xcc35a4;
     int covered = 0;
     if (!g_mod->fn_lo || !g_mod->fn_len || !g_mod->stale || !g_mod->entry_fn) return;
@@ -1628,18 +1638,21 @@ static void fixed_resolution_init(void) {
 
 /* SNX_ARCEUS_SCENE_SCALE=<0.5 to below 1.0, p/q or pofq>: the game's own 3D buffer scale for its default mode. The mode
    setter (CC3888) takes the default pair from a table in the game's data, and this puts the number there, both ways the
-   same. Run before any guest code, so before the setter's first use. Rules and refusals: arceus_scene_scale.h. */
+   same. Run before any guest code, so before the setter's first use. Needs nothing of the clocks: it finds the main
+   module itself, so it runs at every rate, the game's own 30 FPS included. Rules and refusals: arceus_scene_scale.h. */
 static void scene_scale_init(void) {
     float scale;
-    const char* text = getenv("SNX_ARCEUS_SCENE_SCALE");
+    const char* text = arceus_graphics("SNX_ARCEUS_SCENE_SCALE");
     const int asked = arceus_scene_scale_parse(text, &scale);
-    if (!main_base || asked == ARCEUS_SCENE_SCALE_OFF) return;
+    if (asked == ARCEUS_SCENE_SCALE_OFF) return;
+    const SnxModInfo* mod = find_arceus_main();
+    if (!mod) return;
     if (asked == ARCEUS_SCENE_SCALE_BAD) {
         WARN("arceus-scene-scale: refused, \"%s\" is not a number from 0.5 to below 1.0, nor p/q or pofq in that "
              "range with whole numbers 1 <= p < q <= %d. Nothing changed\n", text, ARCEUS_SCENE_SCALE_PARTS);
         return;
     }
-    const u64 table = main_base + ARCEUS_SCENE_SCALE_TABLE, pair = table + 4 * ARCEUS_SCENE_SCALE_PAIR;
+    const u64 table = mod->base + ARCEUS_SCENE_SCALE_TABLE, pair = table + 4 * ARCEUS_SCENE_SCALE_PAIR;
     /* Whether the host can write there is settled before anything is written. The table is in the game's read-only
        data, but that is the guest's permission: the host commits every mapped guest page readable and writable
        (mem.c commit_nl, plat_vm_commit), as the patches to the game's code here rely on. So mapped is writable,
@@ -6005,9 +6018,250 @@ static void discord_layer_off(void) {
             "or 1\n");
 }
 
+/* Read-only probe for the field attacks the 1D91DF4 wrapper cannot see (BLUE-CIRCLE). Class 4157570's
+   slot +88 (1DB3768) calls 1D91DF4 directly, and three kinds count frames in their own slot +158.
+   Logs what each call left behind, never writes game memory. Installs at every rate, also at 30 FPS
+   where the clock layer is skipped. */
+#define CIRCLE_KINDS 4
+#define CIRCLE_OBJECTS 16
+#define CIRCLE_LINES 4000
+typedef struct {
+    const char* name;
+    u32 offset, size, at[3], word[3], patch_at, patch, counter, compare[2];
+} CircleSite;
+static const CircleSite circle_sites[CIRCLE_KINDS] = {
+    /* SUB SP,#0x40; LDR W8,[X0,#0x648]; BL 1D91DF4; B -> CBZ XZR at +44. */
+    {"4157570", 0x1db3768, 0xc4, {0, 0xc, 0x18}, {0xd10103ff, 0xb9464808, 0x97ff799d}, 0x44, 0xb4fffebf,
+     0x664, {0x654, 0x65c}},
+    /* SUB SP,#0x80; ADD X8,SP,#8; MOV X19,X0 -> ADD X19,X0,#0 (as in the others). */
+    {"4157bf0", 0x1dbc9b4, 0x510, {0, 0x20, 0x24}, {0xd10203ff, 0x910023e8, 0xaa0003f3}, 0x24, 0x91000013,
+     0x6d8, {0x6d0, 0x6d4}},
+    {"4157f30", 0x1dbd5e0, 0x7cc, {0, 0x28, 0x2c}, {0xd106c3ff, 0xb9467408, 0xaa0003f3}, 0x2c, 0x91000013,
+     0x674, {0x650, 0x678}},
+    {"4156ba8", 0x1d8a454, 0x42c, {0, 0x10, 0x14}, {0xd10183ff, 0xb9464808, 0xaa0003f3}, 0x14, 0x91000013,
+     0x690, {0x680, 0x680}},
+};
+typedef struct {
+    u64 object, first_ns, state_ns, seen_ns;
+    u32 kind, calls, state_calls, state, counter;
+} CircleObject;
+static CircleObject circle_objects[CIRCLE_OBJECTS];
+static GuestFn circle_original[CIRCLE_KINDS];
+static u64 circle_base;
+static unsigned circle_lines;
+static PMutex circle_lock = PMUTEX_INIT;
+static u64 circle_main_base(void) {
+    for (u32 i = 0; g_mod && i < g_mod->nmods; i++)
+        if (!strcmp(g_mod->mods[i].name, "main"))
+            return memcmp(g_mod->mods[i].build_id, arceus_main_id, sizeof arceus_main_id) ? 0 : g_mod->mods[i].base;
+    return 0;
+}
+/* The object's slot, *fresh when it was not seen in the last second. *gone gets the slot's old object. */
+static CircleObject* circle_slot(u64 object, u32 kind, u64 now, int* fresh, CircleObject* gone) {
+    CircleObject* oldest = &circle_objects[0];
+    *fresh = 0, gone->object = 0;
+    for (unsigned k = 0; k < CIRCLE_OBJECTS; k++) {
+        CircleObject* o = &circle_objects[k];
+        if (o->object == object && o->kind == kind && now - o->seen_ns < 1000000000ull) return o;
+        if (o->seen_ns < oldest->seen_ns) oldest = o;
+    }
+    *fresh = 1, *gone = *oldest;
+    *oldest = (CircleObject){.object = object, .kind = kind, .first_ns = now, .state_ns = now, .seen_ns = now};
+    return oldest;
+}
+/* Wrappers run on several game threads. Past the limit the counter stops near it. */
+static int circle_line(void) {
+    if (__atomic_load_n(&circle_lines, __ATOMIC_RELAXED) > CIRCLE_LINES) return 0;
+    const unsigned line = __atomic_fetch_add(&circle_lines, 1, __ATOMIC_RELAXED);
+    if (line == CIRCLE_LINES) WARN("arceus-waza-circle: line limit %u reached\n", CIRCLE_LINES);
+    return line < CIRCLE_LINES;
+}
+static void circle_values(u64 object, const CircleSite* s, char* out, size_t size) {
+    if (s != &circle_sites[0]) {
+        snprintf(out, size, "count=%d cmp=%d,%d", (int)gr32(object + s->counter), (int)gr32(object + s->compare[0]),
+                 (int)gr32(object + s->compare[1]));
+        return;
+    }
+    float scale[3] = {0}, position[3] = {0};
+    const u64 transform = trajectory_transform(object);
+    for (int k = 0; transform && k < 3; k++)
+        scale[k] = guest_float(transform + 0xb0 + 4 * k), position[k] = guest_float(transform + 0xd0 + 4 * k);
+    snprintf(out, size, "frame=%d blend=%d countdown=%d scale=%.3f,%.3f,%.3f lock=%.2f,%.2f,%.2f pos=%.2f,%.2f,%.2f",
+             (int)gr32(object + 0x664), (int)gr32(object + 0x66c), (int)gr32(object + 0x668), scale[0], scale[1],
+             scale[2], guest_float(object + 0x6a0), guest_float(object + 0x6a4), guest_float(object + 0x6a8),
+             position[0], position[1], position[2]);
+}
+static void waza_circle_probe(CPU* c, u64 entry, u32 kind) {
+    const u64 object = c->x[0];
+    circle_original[kind](c, entry);
+    if (!readable(object, 0x6f0)) return;
+    const CircleSite* s = &circle_sites[kind];
+    const u64 now = plat_ns();
+    const u32 state = gr32(object + 0x5e0);
+    int fresh, changed = 0, tick;
+    CircleObject gone, was;
+    pm_lock(&circle_lock);
+    CircleObject* o = circle_slot(object, kind, now, &fresh, &gone);
+    o->calls++, o->state_calls++, o->seen_ns = now;
+    was = *o;
+    if (fresh) o->state = state, o->state_calls = 1;
+    else if (state != o->state) changed = 1, o->state = state, o->state_calls = 1, o->state_ns = now;
+    tick = o->calls % 8 == 0;
+    pm_unlock(&circle_lock);
+    char values[200];
+    if (gone.object && gone.calls && circle_line())
+        LOG("arceus-waza-circle: gone kind=%s object=%llx calls=%u s=%.3f state=%u\n", circle_sites[gone.kind].name,
+            (unsigned long long)gone.object, gone.calls, (double)(gone.seen_ns - gone.first_ns) / 1e9, gone.state);
+    if (fresh && circle_line()) {
+        const u64 vt = readable(object, 8) ? gr64(object) : 0;
+        if (kind == 0)
+            snprintf(values, sizeof values, "mode=%d lock_until=%d grow_from=%d trail=%d grow_to=%.3f ease=%d "
+                     "scale0=%.3f,%.3f,%.3f step=%.4f", (int)gr32(object + 0x648), (int)gr32(object + 0x654),
+                     (int)gr32(object + 0x65c), (int)gr32(object + 0x660), guest_float(object + 0x690),
+                     (int)gr32(object + 0x698), guest_float(object + 0x6d0), guest_float(object + 0x6d4),
+                     guest_float(object + 0x6d8), guest_float(object + 0x650));
+        else snprintf(values, sizeof values, "mode=%d", (int)gr32(object + 0x648));
+        LOG("arceus-waza-circle: new kind=%s object=%llx vt=main+%llx state=%u %s\n", s->name,
+            (unsigned long long)object, (unsigned long long)(vt - circle_base), state, values);
+    }
+    if ((changed || tick || fresh) && circle_line()) {
+        circle_values(object, s, values, sizeof values);
+        if (changed)
+            LOG("arceus-waza-circle: state kind=%s object=%llx %u>%u after calls=%u s=%.3f total calls=%u s=%.3f %s\n",
+                s->name, (unsigned long long)object, was.state, state, was.state_calls,
+                (double)(now - was.state_ns) / 1e9, was.calls, (double)(now - was.first_ns) / 1e9, values);
+        else
+            LOG("arceus-waza-circle: call kind=%s object=%llx state=%u calls=%u s=%.3f %s\n", s->name,
+                (unsigned long long)object, state, was.calls, (double)(now - was.first_ns) / 1e9, values);
+    }
+}
+static void waza_circle_probe0(CPU* c, u64 entry) { waza_circle_probe(c, entry, 0); }
+static void waza_circle_probe1(CPU* c, u64 entry) { waza_circle_probe(c, entry, 1); }
+static void waza_circle_probe2(CPU* c, u64 entry) { waza_circle_probe(c, entry, 2); }
+static void waza_circle_probe3(CPU* c, u64 entry) { waza_circle_probe(c, entry, 3); }
+static void waza_circle_probe_init(void) {
+    static const GuestFn wrappers[CIRCLE_KINDS] = {waza_circle_probe0, waza_circle_probe1, waza_circle_probe2,
+                                                   waza_circle_probe3};
+    if (!arceus_switch_enabled("SNX_ARCEUS_WAZA_CIRCLE_PROBE", 0)) return;
+    circle_base = circle_main_base();
+    if (!circle_base) {
+        WARN("arceus-waza-circle: refused unsupported main build\n");
+        return;
+    }
+    if (!g_mod->nfns || !g_mod->fn_lo || !g_mod->fn_len || !g_mod->stale || !g_mod->entry_fn) return;
+    unsigned installed = 0;
+    for (u32 k = 0; k < CIRCLE_KINDS; k++) {
+        const CircleSite* s = &circle_sites[k];
+        const u64 pc = circle_base + s->offset;
+        int same = covers_exactly(pc, s->size) && pc >= g_code_lo && pc + s->size <= g_code_hi && readable(pc, s->size);
+        for (unsigned i = 0; same && i < 3; i++) same = gr32(pc + s->at[i]) == s->word[i];
+        if (!same) {
+            WARN("arceus-waza-circle: refused instruction/function guard for %s at main+%x\n", s->name, s->offset);
+            continue;
+        }
+        gw32(pc + s->patch_at, s->patch);
+        jit_code_changed(pc, s->size);
+        circle_original[k] = jit_wait(pc);
+        if (!circle_original[k]) {
+            WARN("arceus-waza-circle: compile failed for %s\n", s->name);
+            continue;
+        }
+        __atomic_store_n(&g_disp[(pc - g_code_lo) / 4], wrappers[k], __ATOMIC_RELEASE);
+        installed++;
+    }
+    LOG("arceus-waza-circle: read-only field attack probe installed on %u of %u kinds\n", installed, CIRCLE_KINDS);
+}
+
+/* SNX_ARCEUS_WAZA_CIRCLE_FIX, on by default: class 4156BA8's slot +158 1D8A454 adds 1 to +690 per call, and in modes
+   8, 9 and 12 (one code path) places the object at lerp(+670, +660, +690 / +680). In those modes +690 now
+   rises once per 30 Hz tick, and for the call +690 and +680 are scaled by CIRCLE_SCALE so the game's own
+   lerp runs at the count plus the tick fraction. Both words are put back. Other modes are untouched. */
+#define CIRCLE_SCALE 1024
+#define CIRCLE_LERP_MODES 0x1300u
+static GuestFn waza_circle_fix_original;
+static int waza_circle_fix;
+static void waza_circle_fix_update(CPU* c, u64 entry) {
+    const u64 object = c->x[0];
+    pm_lock(&step_lock);
+    const unsigned ticks = blink_ticks;
+    const u64 remainder = blink_remainder;
+    pm_unlock(&step_lock);
+    if (!waza_circle_fix || !writable(object, 0x694)) {
+        waza_circle_fix_original(c, entry);
+        return;
+    }
+    const u32 mode = gr32(object + 0x648);
+    const int32_t count = (int32_t)gr32(object + 0x690), total = (int32_t)gr32(object + 0x680);
+    if (mode >= 32 || !(CIRCLE_LERP_MODES >> mode & 1) || total <= 0 || total >= 0x10000 || count < 0 ||
+        count >= 0x10000000) {
+        waza_circle_fix_original(c, entry);
+        return;
+    }
+    /* The count of the last tick, plus the part of a tick since. A long step adds its ticks: at most 3, as the clock
+       caps a step at 100 ms (ARCEUS_MAX_STEP_NS), and 30 only guards. The game compares the count with +680 before it
+       adds 1, so the end comes on the same tick as at 30 FPS. */
+    const unsigned step = ticks < 30 ? ticks : 30;
+    const int32_t base = step ? count + (int32_t)step - 1 : count ? count - 1 : 0;
+    const int scaled = base < total;
+    int32_t entered = base > count ? base : count;
+    if (scaled) {
+        const u64 part = ticks || count ? remainder * CIRCLE_SCALE / ARCEUS_WHOLE_STEP_NS : 0;
+        entered = base * CIRCLE_SCALE + (int32_t)(part < CIRCLE_SCALE ? part : CIRCLE_SCALE - 1);
+        gw32(object + 0x680, (u32)(total * CIRCLE_SCALE));
+    }
+    if (entered != count) gw32(object + 0x690, (u32)entered);
+    waza_circle_fix_original(c, entry);
+    if (!writable(object, 0x694)) return;
+    if (scaled && gr32(object + 0x680) == (u32)(total * CIRCLE_SCALE)) gw32(object + 0x680, (u32)total);
+    if (gr32(object + 0x690) == (u32)entered + 1) gw32(object + 0x690, (u32)count + step);
+    else if (entered != count && gr32(object + 0x690) == (u32)entered) gw32(object + 0x690, (u32)count);
+}
+/* On by default, =0 turns it off. */
+static int waza_circle_fix_wanted(void) { return arceus_switch_enabled("SNX_ARCEUS_WAZA_CIRCLE_FIX", 1); }
+static void waza_circle_fix_init(void) {
+    if (!main_base || !waza_circle_fix_wanted()) return;
+    if (!clocks_installed) {
+        WARN("arceus-waza-circle: fix refused without elapsed-time clocks\n");
+        return;
+    }
+    if (!g_mod->nfns || !g_mod->fn_lo || !g_mod->fn_len || !g_mod->stale || !g_mod->entry_fn) return;
+    const CircleSite* s = &circle_sites[3];
+    const u64 pc = main_base + s->offset;
+    int same = covers_exactly(pc, s->size) && pc >= g_code_lo && pc + s->size <= g_code_hi && readable(pc, s->size);
+    /* At the patch site: the original MOV, or the probe's exact patch when the probe is installed. */
+    for (unsigned i = 0; same && i < 3; i++) {
+        const u32 word = gr32(pc + s->at[i]);
+        same = word == s->word[i] || (s->at[i] == s->patch_at && circle_original[3] && word == s->patch);
+    }
+    /* The words the fix relies on: +690 += 1 at +40 to +48, and the compare with +680 at +60 and +64. */
+    same = same && gr32(pc + 0x40) == 0xb9469268 && gr32(pc + 0x44) == 0x11000508 && gr32(pc + 0x48) == 0xb9069268 &&
+           gr32(pc + 0x60) == 0xb9469268 && gr32(pc + 0x64) == 0xb9468269;
+    if (!same) {
+        WARN("arceus-waza-circle: fix refused instruction/function guard\n");
+        return;
+    }
+    if (circle_original[3]) {
+        /* The probe holds the dispatch entry: the fix runs inside it, the probe logs what the fix left. */
+        waza_circle_fix_original = circle_original[3], circle_original[3] = waza_circle_fix_update;
+    } else {
+        gw32(pc + s->patch_at, s->patch);
+        jit_code_changed(pc, s->size);
+        waza_circle_fix_original = jit_wait(pc);
+        if (!waza_circle_fix_original) {
+            WARN("arceus-waza-circle: fix compile failed\n");
+            return;
+        }
+        __atomic_store_n(&g_disp[(pc - g_code_lo) / 4], waza_circle_fix_update, __ATOMIC_RELEASE);
+    }
+    waza_circle_fix = 1;
+    LOG("arceus-waza-circle: class 4156ba8 counts +690 at 30 Hz and places between ticks\n");
+}
+
 void arceus_clock_post_jit(void) {
     throw_guard_init(); /* before the master's return: the guard does not depend on it */
+    waza_circle_probe_init();
     fixed_resolution_init(); /* at every rate, outside the timing layer and its master switch */
+    scene_scale_init(); /* after the governor's patch above, at every rate, outside the timing layer */
     /* ahead of the master's return: presence without the layer, or the line saying it is off (DISCORD-30) */
     if (!timing_enabled || !clocks_installed) discord_layer_off();
     if (!arceus_switch_enabled("SNX_ARCEUS_TIMING_FIXES", 1)) return;
@@ -6019,7 +6273,6 @@ void arceus_clock_post_jit(void) {
     camera_trace_only = main_base && !target_fps_explicit && probe && !strcmp(probe, "1");
     timer_carry_fix = arceus_switch_enabled("SNX_ARCEUS_TIMER_CARRY_FIX", 1);
     if (timer_carry_fix) LOG("arceus-timer-carry: integer timer catch-up enabled, backlog capped at 1 second\n");
-    scene_scale_init(); /* after the governor's patch (top of this function), which it needs */
     /* Before the research probe, which compiles and keeps this wrapper's body. */
     physics_timestep_init();
     navigation_timestep_init();
@@ -6049,6 +6302,7 @@ void arceus_clock_post_jit(void) {
     field_waza_init();
     waza_object_init();
     waza_shot_init();
+    waza_circle_fix_init();
     event_tick_init(); /* after the event probe, which it then calls on a run */
     demo_tick_init();  /* after the demo probe, inside which it then runs */
     text_tick_init();  /* after the text probe, around whose wrappers it then goes */
