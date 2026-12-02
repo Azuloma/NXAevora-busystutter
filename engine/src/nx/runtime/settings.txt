@@ -108,6 +108,12 @@ setting Save state backup
     default 1
     words Off|On
     help 1 = the game is saved to the auto slot before each save state is loaded over it, so a load can be undone
+setting Input mode
+    key input_mode
+    int 0 2
+    default 0
+    words Auto|Keyboard and mouse|Controller
+    help Which input the game and the menu take. Auto picks Controller when a controller is connected.
 
 table g_display_ini
 setting Fullscreen

@@ -10,8 +10,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #include "imgui_internal.h"
+#include "nx/gpu/vk/imgui_text.h"
 #include "nx/gpu/vk/md3/md3_layout.h"
 #include "nx/gpu/vk/md3/md3_motion.h"
 #include "nx/gpu/vk/md3/md3_theme.h"
@@ -47,19 +49,20 @@ constexpr TweenId kExpandSalt = 0x7A3B1C4Du;
 // opens the window and the fade can close it from inside. A zero style alpha
 // makes Begin skip the window (imgui.cpp:8382).
 constexpr float kDialogMinAlpha = 1.0e-4f;
-constexpr int kDialogFadeCount = 4;
 
 // The dropdown state survives the frames of the close fade. Only one popup is
 // open at a time, so the field id is enough.
 ImGuiID g_combo_open_id = 0;
 ImGuiID g_combo_closing_id = 0;
 
-// The fade of each dialog: the popup key and the close flag.
+// The fade of each dialog: the popup key and the close flag. The list grows with
+// the dictionary of the dialogs, because DialogBegin looks up the fade on every
+// frame of every page, also while the dialog is closed.
 struct DialogFade {
     ImGuiID id;
     bool closing;
 };
-DialogFade g_dialog_fades[kDialogFadeCount]{};
+std::vector<DialogFade> g_dialog_fades;
 
 // The key and state of the DialogBegin/DialogEnd pair in progress.
 ImGuiID g_dialog_pair_id = 0;
@@ -89,14 +92,8 @@ DialogFade* FindDialogFade(ImGuiID id) {
     for (DialogFade& fade : g_dialog_fades) {
         if (fade.id == id) return &fade;
     }
-    for (DialogFade& fade : g_dialog_fades) {
-        if (fade.id == 0) {
-            fade.id = id;
-            fade.closing = false;
-            return &fade;
-        }
-    }
-    return nullptr;
+    g_dialog_fades.push_back(DialogFade{id, false});
+    return &g_dialog_fades.back();
 }
 
 // ImGui 1.93 exposes the nav cursor state as ImGuiContext::NavCursorVisible
@@ -134,6 +131,14 @@ void EncodeUtf8(uint32_t codepoint, char out[5]) {
         out[3] = static_cast<char>(0x80u | (codepoint & 0x3Fu));
         out[4] = 0;
     }
+}
+
+int Utf8Length(unsigned char lead) {
+    if ((lead & 0x80u) == 0) return 1;
+    if ((lead & 0xE0u) == 0xC0u) return 2;
+    if ((lead & 0xF0u) == 0xE0u) return 3;
+    if ((lead & 0xF8u) == 0xF0u) return 4;
+    return 1;
 }
 
 ImVec2 TextSize(const char* text, float size) {
@@ -347,6 +352,102 @@ bool IconButton(const char* id, uint32_t icon_code) {
             FadeColor(StateLayerOver(ToImU32(theme.scheme.on_surface), alpha)), rounding);
     }
     DrawIcon(icon_code, box, kIconSizePx * s, ToImU32(theme.scheme.on_surface_variant));
+    DrawFocusRing(box, rounding, theme, state.focus_visible);
+    return state.pressed;
+}
+
+bool KeyButton(const char* id, const char* label, float width, ButtonKind kind) {
+    const Theme& theme = CurrentTheme();
+    const float s = theme.scale;
+    const float height = kButtonHeightPx * s;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImRect box(origin, ImVec2(origin.x + width, origin.y + height));
+    const ImGuiID item_id = ImGui::GetID(id);
+    const ItemState state = RunItem(box, item_id);
+    const float rounding = theme.corner_small;
+
+    const ImU32 primary = ToImU32(theme.scheme.primary);
+    const ImU32 on_primary = ToImU32(theme.scheme.on_primary);
+    const ImU32 secondary_container = ToImU32(theme.scheme.secondary_container);
+    const ImU32 on_secondary_container = ToImU32(theme.scheme.on_secondary_container);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+
+    ImU32 text_color = on_secondary_container;
+    if (kind == ButtonKind::Filled) {
+        draw->AddRectFilled(box.Min, box.Max,
+                            FadeColor(LayerForState(item_id, primary, on_primary, state)), rounding);
+        text_color = on_primary;
+    } else if (kind == ButtonKind::Tonal) {
+        draw->AddRectFilled(box.Min, box.Max,
+                            FadeColor(LayerForState(item_id, secondary_container,
+                                                    on_secondary_container, state)),
+                            rounding);
+        text_color = on_secondary_container;
+    } else {
+        const bool error_kind = kind == ButtonKind::ErrorOutlined;
+        const ImU32 accent = error_kind ? ToImU32(theme.scheme.error) : primary;
+        const float alpha = TweenLayerAlpha(item_id, state);
+        if (alpha > 0.0f) {
+            draw->AddRectFilled(box.Min, box.Max, FadeColor(StateLayerOver(accent, alpha)),
+                                rounding);
+        }
+        if (kind == ButtonKind::Outlined || error_kind) {
+            draw->AddRect(box.Min, box.Max,
+                          FadeColor(error_kind ? ToImU32(theme.scheme.error)
+                                               : ToImU32(theme.scheme.outline)),
+                          rounding, 1.0f * s);
+        }
+        text_color = accent;
+    }
+    DrawTextCentered(label, box, theme.label_large, text_color);
+    DrawFocusRing(box, rounding, theme, state.focus_visible);
+    return state.pressed;
+}
+
+bool KeyIconButton(const char* id, uint32_t icon_code, float width, ButtonKind kind) {
+    const Theme& theme = CurrentTheme();
+    const float s = theme.scale;
+    const float height = kButtonHeightPx * s;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImRect box(origin, ImVec2(origin.x + width, origin.y + height));
+    const ImGuiID item_id = ImGui::GetID(id);
+    const ItemState state = RunItem(box, item_id);
+    const float rounding = theme.corner_small;
+
+    const ImU32 primary = ToImU32(theme.scheme.primary);
+    const ImU32 on_primary = ToImU32(theme.scheme.on_primary);
+    const ImU32 secondary_container = ToImU32(theme.scheme.secondary_container);
+    const ImU32 on_secondary_container = ToImU32(theme.scheme.on_secondary_container);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+
+    ImU32 icon_color = on_secondary_container;
+    if (kind == ButtonKind::Filled) {
+        draw->AddRectFilled(box.Min, box.Max,
+                            FadeColor(LayerForState(item_id, primary, on_primary, state)), rounding);
+        icon_color = on_primary;
+    } else if (kind == ButtonKind::Tonal) {
+        draw->AddRectFilled(box.Min, box.Max,
+                            FadeColor(LayerForState(item_id, secondary_container,
+                                                    on_secondary_container, state)),
+                            rounding);
+        icon_color = on_secondary_container;
+    } else {
+        const bool error_kind = kind == ButtonKind::ErrorOutlined;
+        const ImU32 accent = error_kind ? ToImU32(theme.scheme.error) : primary;
+        const float alpha = TweenLayerAlpha(item_id, state);
+        if (alpha > 0.0f) {
+            draw->AddRectFilled(box.Min, box.Max, FadeColor(StateLayerOver(accent, alpha)),
+                                rounding);
+        }
+        if (kind == ButtonKind::Outlined || error_kind) {
+            draw->AddRect(box.Min, box.Max,
+                          FadeColor(error_kind ? ToImU32(theme.scheme.error)
+                                               : ToImU32(theme.scheme.outline)),
+                          rounding, 1.0f * s);
+        }
+        icon_color = accent;
+    }
+    DrawIcon(icon_code, box, kIconSizePx * s, icon_color);
     DrawFocusRing(box, rounding, theme, state.focus_visible);
     return state.pressed;
 }
@@ -1209,8 +1310,119 @@ void FrameTimeGraph(const char* id, const float* ms, int count, float target_ms,
     }
 }
 
-bool TextField(const char* id, char* value, size_t size) {
-    if (id == nullptr || value == nullptr || size < 2 || size > kTextFieldMax) return false;
+bool ExternalTextField(const char* id, char* value, const TextFieldOptions& options) {
+    if (id == nullptr || value == nullptr) return false;
+    const Theme& theme = CurrentTheme();
+    const float s = theme.scale;
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float height = kTextFieldDialogHeightPx * s;
+    const float pad = kTextFieldDialogPaddingPx * s;
+    ImGui::PushID(id);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(width, height));
+    const ImVec2 after = ImGui::GetCursorScreenPos();
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImRect box(origin, ImVec2(origin.x + width, origin.y + height));
+    draw->AddRectFilled(box.Min, box.Max,
+                        FadeColor(ToImU32(theme.scheme.surface_container_highest)),
+                        theme.corner_small);
+    draw->AddRect(box.Min, box.Max, FadeColor(ToImU32(theme.scheme.outline)), theme.corner_small, 0,
+                  kTextFieldOutlinePx * s);
+
+    const int length = static_cast<int>(std::strlen(value));
+    int cursor = options.cursor != nullptr ? *options.cursor : length;
+    if (cursor < 0) cursor = 0;
+    if (cursor > length) cursor = length;
+    while (cursor > 0 && (static_cast<unsigned char>(value[cursor]) & 0xC0u) == 0x80u) --cursor;
+    if (options.cursor != nullptr) *options.cursor = cursor;
+
+    const bool password = options.password;
+    const float icon_size = password ? kButtonHeightPx * s : 0.0f;
+    const float icon_gap = password ? pad * 0.5f : 0.0f;
+    const float clip_right = box.Max.x - icon_size - icon_gap - pad * 0.5f;
+
+    char masked[kTextFieldExternalMax * 3 + 1];
+    const char* shown = value;
+    if (password && (options.password_shown == nullptr || !*options.password_shown)) {
+        imgui_text_mask(value, masked, sizeof masked);
+        shown = masked;
+    }
+
+    ImFont* font = ImGui::GetFont();
+    if (font == nullptr) {
+        ImGui::PopID();
+        return false;
+    }
+    const float px = theme.body_large;
+    const ImVec2 text_size = font->CalcTextSizeA(px, FLT_MAX, 0.0f, shown);
+    const float text_y = box.Min.y + (height - text_size.y) * 0.5f;
+    const float text_x = box.Min.x + pad;
+
+    draw->PushClipRect(box.Min, ImVec2(clip_right, box.Max.y), true);
+    if (shown[0] == '\0') {
+        if (options.guide != nullptr)
+            draw->AddText(font, px, ImVec2(text_x, text_y),
+                          FadeColor(ToImU32(theme.scheme.on_surface_variant)), options.guide);
+    } else {
+        draw->AddText(font, px, ImVec2(text_x, text_y),
+                      FadeColor(ToImU32(theme.scheme.on_surface)), shown);
+    }
+
+    float cursor_x = text_x;
+    if (password && (options.password_shown == nullptr || !*options.password_shown)) {
+        int before = 0;
+        for (int i = 0; i < cursor;) {
+            i += Utf8Length(static_cast<unsigned char>(value[i]));
+            ++before;
+        }
+        char prefix[kTextFieldExternalMax * 3 + 1];
+        int p = 0;
+        for (int i = 0; i < before && p + 3 < static_cast<int>(sizeof prefix); ++i) {
+            prefix[p++] = static_cast<char>(0xE2);
+            prefix[p++] = static_cast<char>(0x80);
+            prefix[p++] = static_cast<char>(0xA2);
+        }
+        prefix[p] = '\0';
+        cursor_x += font->CalcTextSizeA(px, FLT_MAX, 0.0f, prefix).x;
+    } else {
+        cursor_x += font->CalcTextSizeA(px, FLT_MAX, 0.0f, value, value + cursor).x;
+    }
+    const bool cursor_on = (static_cast<int>(ImGui::GetTime() * 2.0) % 2) == 0;
+    if (cursor_on) {
+        draw->AddRectFilled(ImVec2(cursor_x, text_y),
+                            ImVec2(cursor_x + 2.0f * s, text_y + text_size.y),
+                            FadeColor(ToImU32(theme.scheme.primary)));
+    }
+    draw->PopClipRect();
+
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    context->PlatformImeData.WantTextInput = true;
+    context->PlatformImeData.WantVisible = true;
+    context->PlatformImeData.InputPos = ImVec2(cursor_x, text_y);
+    context->PlatformImeData.InputLineHeight = text_size.y;
+    context->PlatformImeData.ViewportId = ImGui::GetMainViewport()->ID;
+
+    if (password && options.password_shown != nullptr) {
+        ImGui::SetCursorScreenPos(
+            ImVec2(box.Max.x - icon_gap - icon_size, box.Min.y + (height - icon_size) * 0.5f));
+        const uint32_t icon_code =
+            *options.password_shown ? icon::kVisibilityOff : icon::kVisibility;
+        if (IconButton("##software_keyboard_visibility", icon_code))
+            *options.password_shown = !*options.password_shown;
+        ImGui::SetCursorScreenPos(after);
+    }
+    ImGui::PopID();
+    return false;
+}
+
+bool TextField(const char* id, char* value, size_t size, const TextFieldOptions* options) {
+    if (id == nullptr || value == nullptr) return false;
+    if (options != nullptr) {
+        if (size < 2 || size > kTextFieldExternalMax) return false;
+        return ExternalTextField(id, value, *options);
+    }
+    if (size < 2 || size > kTextFieldMax) return false;
     SyncFieldContext();
     const Theme& theme = CurrentTheme();
     const float s = theme.scale;
@@ -1318,7 +1530,8 @@ void DialogClose() {
     if (DialogFade* fade = FindDialogFade(g_dialog_pair_id)) fade->closing = true;
 }
 
-bool DialogBegin(const char* id, const char* header, float content_width_px) {
+bool DialogBegin(const char* id, const char* header, float content_width_px,
+                 bool gamepad_back_closes) {
     const Theme& theme = CurrentTheme();
     const ImGuiID key = ImGui::GetID(id);
     DialogFade* fade = FindDialogFade(key);
@@ -1336,7 +1549,7 @@ bool DialogBegin(const char* id, const char* header, float content_width_px) {
     ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 center(viewport->Pos.x + viewport->Size.x * 0.5f,
                         viewport->Pos.y + viewport->Size.y * 0.5f);
-    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     // The first auto-resize frame wraps the body text at the window width of the
     // frame before it, which is empty. Fix the content width, so the wrap and the
     // height do not change after the first frame.
@@ -1361,13 +1574,14 @@ bool DialogBegin(const char* id, const char* header, float content_width_px) {
     if (open) {
         // A modal cannot be closed by its user, so the mockup starts the fade.
         if (!closing && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
-                         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))) {
+                         (gamepad_back_closes &&
+                          ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))) {
             if (fade != nullptr) fade->closing = true;
         }
         PushFontSize(kTitleMediumPx);
-        ImGui::TextUnformatted(header);
+        if (header != nullptr && header[0] != '\0') ImGui::TextUnformatted(header);
         ImGui::PopFont();
-        ImGui::Spacing();
+        if (header != nullptr && header[0] != '\0') ImGui::Spacing();
     }
     return open;
 }

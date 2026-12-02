@@ -108,6 +108,7 @@ void EngineMenuGameCellUv(int cell, float* u0, float* v0, float* u1, float* v1) 
 #ifndef ENGINE_MENU_PURE_TEST
 
 #include "imgui.h"
+#include "nx/gpu/vk/engine_menu_controls.h"
 #include "nx/gpu/vk/engine_menu_debug.h"
 #include "nx/gpu/vk/imgui_glue.h"
 #include "nx/gpu/vk/imgui_settings.h"
@@ -162,6 +163,12 @@ const char* const kAutoBackupKey = "state_auto_backup";
 const char* const kAutoBackupLabel = "Auto backup";
 const char* const kAutoBackupHelp = "Before a load, the Auto slot keeps the current game";
 constexpr float kSlotDialogWidthPx = 340.0f;
+
+// The Input card: the input_mode setting row (settings.txt: g_game_ini).
+const char* const kInputCardId = "##game_input_card";
+const char* const kInputTitle = "Input";
+const char* const kInputModeKey = "input_mode";
+
 constexpr int kSlotNameMax = 16;
 constexpr int kSlotTitleMax = 32;
 constexpr int kSlotBodyMax = 160;
@@ -422,6 +429,15 @@ void DrawSaveStatesCard() {
     if (!g_slots_failed && g_slot_count > 0) DrawSlotDialogs();
 }
 
+// The Input card: the input_mode setting row, drawn with the settings model's own rule.
+void DrawInputCard() {
+    md3::CardBegin(kInputCardId);
+    md3::SectionTitle(kInputTitle);
+    ImguiSettingRow row{};
+    if (imgui_settings_row_key(kInputModeKey, &row)) EngineMenuDrawSettingsRow(row);
+    md3::CardEnd();
+}
+
 } // namespace
 
 void EngineMenuDrawGamePage(void) {
@@ -432,6 +448,8 @@ void EngineMenuDrawGamePage(void) {
     DrawPauseRow();
     ImGui::Spacing();
     DrawExitButton();
+    ImGui::Spacing();
+    DrawInputCard();
 }
 
 #endif // ENGINE_MENU_PURE_TEST

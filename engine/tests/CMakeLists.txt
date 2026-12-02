@@ -625,6 +625,17 @@ endif()
 snx_test_target(snx-test-engine-menu 11)
 add_test(NAME engine_menu COMMAND snx-test-engine-menu)
 
+# The software keyboard's pure rules: the key grid of each layer, the line edit, the UTF-16 unit limit, the least of
+# OK and the password mask (src/nx/gpu/vk/engine_keyboard.cpp).
+add_executable(snx-test-engine-keyboard engine_keyboard_pure.cpp
+    "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_keyboard.cpp"
+    "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/imgui_text.c")
+set_target_properties(snx-test-engine-keyboard PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_compile_definitions(snx-test-engine-keyboard PRIVATE ENGINE_KEYBOARD_PURE_TEST)
+target_include_directories(snx-test-engine-keyboard PRIVATE "${PROJECT_SOURCE_DIR}/src")
+snx_test_target(snx-test-engine-keyboard 11)
+add_test(NAME engine_keyboard COMMAND snx-test-engine-keyboard)
+
 add_executable(snx-test-imgui-settings imgui_settings.c "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/imgui_settings.c"
     "${PROJECT_SOURCE_DIR}/src/nx/runtime/ini.c")
 snx_test_target(snx-test-imgui-settings 11)
@@ -904,6 +915,13 @@ add_executable(snx-test-nvn-selftest-regdiff nvn/nvn_selftest_regdiff.c
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/nvn/test/nvn_selftest_regdiff.c")
 snx_test_target(snx-test-nvn-selftest-regdiff 11)
 add_test(NAME nvn_selftest_regdiff COMMAND snx-test-nvn-selftest-regdiff)
+
+# The input mode's pure rules (src/nx/runtime/platform/input_mode.c): the Auto resolution and the input that each mode
+# takes.
+add_executable(snx-test-input-mode input_mode_pure.c "${PROJECT_SOURCE_DIR}/src/nx/runtime/platform/input_mode.c")
+snx_test_target(snx-test-input-mode 11)
+target_include_directories(snx-test-input-mode PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME input_mode COMMAND snx-test-input-mode)
 
 if(TARGET SDL3::SDL3)
     add_executable(snx-test-keybind keybind.c "${PROJECT_SOURCE_DIR}/src/nx/runtime/platform/backend/keybind.c")

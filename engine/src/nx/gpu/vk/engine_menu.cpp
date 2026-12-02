@@ -147,6 +147,7 @@ extern "C" EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float f
 // log.h and arceus_graphics.h hold C functions and have no extern "C" guard: a C++ unit needs the block.
 extern "C" {
 #include "nx/runtime/platform/log.h"
+#include "nx/runtime/platform/input_mode.h"
 #include "nx/runtime/arceus_graphics.h"
 }
 
@@ -225,6 +226,14 @@ InputDevice DeviceFromEvent(int device) {
     if (device == IMGUI_DEVICE_GAMEPAD) return InputDevice::Gamepad;
     if (device == IMGUI_DEVICE_MOUSE) return InputDevice::Mouse;
     return InputDevice::Keyboard;
+}
+
+// The hints follow the input mode, not the last device: the Controller mode shows the pad's while a pad has a player
+// slot, else the keyboard's (the mouse has none).
+InputDevice HintDeviceForInputMode() {
+    return input_mode_accept(input_mode_current(), INPUT_CLASS_GAMEPAD) && input_mode_pad_connected()
+               ? InputDevice::Gamepad
+               : InputDevice::Keyboard;
 }
 
 const uint32_t kRailIcons[kPageCount] = {
@@ -422,9 +431,10 @@ void DrawBottomBar() {
     const ImVec2 size = ImGui::GetWindowSize();
     const float center_y = origin.y + height * 0.5f;
 
-    if (g_ui.last_device != g_ui.hint_device) {
+    const InputDevice hint_owner = HintDeviceForInputMode();
+    if (hint_owner != g_ui.hint_device) {
         g_ui.hint_old_device = g_ui.hint_device;
-        g_ui.hint_device = g_ui.last_device;
+        g_ui.hint_device = hint_owner;
         g_ui.hint_fading = true;
         md3::ResetTween(kHintFadeInTweenId, 0.0f);
         md3::ResetTween(kHintFadeOutTweenId, 1.0f);

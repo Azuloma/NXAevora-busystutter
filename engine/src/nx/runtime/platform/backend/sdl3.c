@@ -18,6 +18,7 @@
 #include "nx/runtime/platform/backend/keybind.h"
 #include "nx/gpu/vk/engine_menu.h"
 #include "nx/gpu/vk/engine_menu_game.h"
+#include "nx/gpu/vk/engine_keyboard.h"
 #include "nx/runtime/platform/prepare_screen.h"
 #include "nx/gpu/vk/imgui_input.h"
 #include "nx/runtime/platform/log.h"
@@ -31,6 +32,7 @@
 #include "nx/runtime/platform/stats.h"
 #include "nx/runtime/platform/vpad.h"
 #include "nx/runtime/platform/gamepad.h"
+#include "nx/runtime/platform/input_mode.h"
 #include "common/utilities/pad_sdl.h"
 #include "common/utilities/pad_screen.h"
 #include "common/utilities/exit_codes.h"
@@ -46,6 +48,32 @@
 #include "common/utilities/window_icon.h"
 #include "nx/runtime/platform/controls_png.h"
 #include "common/utilities/build_info.h"
+
+/* the mode of this moment: the frontend resolves it after gamepad_scan and on a change of input_mode, and the renderer
+   reads it for the UI's hints. Atomic: the frontend writes it, the frontend and the renderer read it */
+static int g_input_mode = INPUT_MODE_KEYBOARD_MOUSE;
+static int g_input_mode_setting = -1; /* the input_mode setting of the last resolve */
+/* 1 when a gamepad has a player slot: the frontend updates it on a pad's add or remove and on a resolve */
+static int g_pad_connected;
+static void input_mode_release_all(void);
+int input_mode_current(void) { return __atomic_load_n(&g_input_mode, __ATOMIC_RELAXED); }
+int input_mode_pad_connected(void) { return __atomic_load_n(&g_pad_connected, __ATOMIC_RELAXED); }
+/* a pad's add or remove: the menu's rule and the hints read it, but the mode stays (Auto picks once) */
+static void input_mode_pads_changed(void) {
+    int pad = 0;
+    for (int i = 0; i < SNX_GAMEPADS; i++) pad |= gamepad_slot_connected(i);
+    __atomic_store_n(&g_pad_connected, pad, __ATOMIC_RELAXED);
+}
+static void input_mode_refresh(void) {
+    int first = g_input_mode_setting == -1, was = __atomic_load_n(&g_input_mode, __ATOMIC_RELAXED), now;
+    input_mode_pads_changed();
+    g_input_mode_setting = g_settings.input_mode;
+    now = input_mode_resolve(g_settings.input_mode, __atomic_load_n(&g_pad_connected, __ATOMIC_RELAXED));
+    __atomic_store_n(&g_input_mode, now, __ATOMIC_RELAXED);
+    /* the input of the old mode must not stay down in the new: the keys, the mouse look's buttons, the windows' keys
+       and pad buttons */
+    if (!first && now != was) input_mode_release_all();
+}
 
 static SDL_Window* g_win;
 /* the window's size in pixels, width | height << 32: the renderer reads it on its own thread, and one atomic keeps
@@ -339,6 +367,7 @@ void video_init(const char* title, const char* addons) {
     SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) fatal("SDL could not start its video: %s", SDL_GetError());
     gamepad_scan();
+    input_mode_refresh();
     /* SDL subsystem initialization belongs to the main thread, before the guest can open audout sessions. */
     g_audio_ready = SDL_InitSubSystem(SDL_INIT_AUDIO);
     if (!g_audio_ready) WARN("audio: SDL could not start its audio: %s\n", SDL_GetError());
@@ -620,9 +649,10 @@ static void window_changes_apply(void) {
     int padmap_waits = g_padmap_pending;
     SnxPadMap padmap = g_padmap_next;
     ui_unlock();
-    for (int i = 0; i < n; ++i)
+    for (int i = 0; i < n; ++i) {
         if (options_change(taken[i].key, taken[i].value) != OPTIONS_OK)
             LOG("settings: the window's change %s=%s is not taken\n", taken[i].key, taken[i].value);
+    }
     if (map_waits) keybind_apply(map);
     if (padmap_waits) padmap_apply(&padmap);
 }
@@ -1195,9 +1225,16 @@ static int menu_event(const SDL_Event* e) {
     int w, h;
     float d;
     int choice = engine_choice();
-    if ((e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat &&
-         (e->key.key == SDLK_AC_BACK || e->key.key == SDLK_F2)) ||
-        (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
+    int mode = input_mode_current();
+    /* F2 is an engine hotkey, so it opens and closes the menu in both modes; the back key is a key, the pad's Guide a
+       gamepad's input */
+    int open_key = e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.key == SDLK_AC_BACK &&
+                   input_mode_accept(mode, INPUT_CLASS_KEY);
+    int open_f2 = e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.key == SDLK_F2 &&
+                  input_mode_accept(mode, INPUT_CLASS_HOTKEY);
+    int open_pad = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE &&
+                   input_mode_accept(mode, INPUT_CLASS_GAMEPAD);
+    if (open_key || open_f2 || open_pad) {
         if (choice == ENGINE_MENU_ENGINE) {
             if (vpad_editing())
                 vpad_edit(0);
@@ -1221,13 +1258,42 @@ static int menu_event(const SDL_Event* e) {
         vpad_edit(0);
         return 1;
     }
+    if (!overlay_shown() && overlay_keyboard_shown() && overlay_windows_run()) {
+        /* the ImGui dialog takes the box's gamepad, fingers and keys before the menu's own gate; the legacy kb_pad
+           stays idle */
+        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+            /* a button's start is the mode's, its end always passes */
+            if (e->type == SDL_EVENT_GAMEPAD_BUTTON_UP || input_mode_accept(mode, INPUT_CLASS_GAMEPAD))
+                engine_keyboard_gamepad_button(e->gbutton.button, e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+            return 1;
+        }
+        if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+            /* a stick back to center is an end: it always passes */
+            if (e->gaxis.value == 0 || input_mode_accept(mode, INPUT_CLASS_GAMEPAD))
+                engine_keyboard_gamepad_axis(e->gaxis.axis, (int)e->gaxis.value);
+            return 1;
+        }
+        if (e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION ||
+            e->type == SDL_EVENT_FINGER_UP || e->type == SDL_EVENT_FINGER_CANCELED) {
+            menu_pointer_event(e);
+            return 1;
+        }
+        /* the keys and the text are already in the ImGui queue (imgui_sdl_event): they must not reach the game */
+        if (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP ||
+            e->type == SDL_EVENT_TEXT_INPUT)
+            return 1;
+    }
     if (choice == ENGINE_MENU_ENGINE) {
         /* the engine menu is the only user of the input while it shows; the ImGui queue already has the keys and mouse */
         if (!engine_menu_active()) return 0;
-        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP)
-            engine_menu_gamepad_button(e->gbutton.button, e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
-        else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
-            engine_menu_gamepad_axis(e->gaxis.axis, (int)e->gaxis.value);
+        /* the button's and the stick's ends always pass, so a press before a mode change cannot stay down */
+        if (input_mode_accept(mode, INPUT_CLASS_GAMEPAD) || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
+            (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e->gaxis.value == 0)) {
+            if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP)
+                engine_menu_gamepad_button(e->gbutton.button, e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+            else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
+                engine_menu_gamepad_axis(e->gaxis.axis, (int)e->gaxis.value);
+        }
         switch (e->type) {
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP:
@@ -1250,9 +1316,14 @@ static int menu_event(const SDL_Event* e) {
         return 0;
     }
     if (!overlay_shown() && !overlay_keyboard_shown()) return 0;
-    if (!overlay_shown() && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_TEXT_INPUT))
+    if (!overlay_shown() && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_TEXT_INPUT)) {
+        int key_class = e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_ESCAPE ? INPUT_CLASS_HOTKEY
+                                                                                  : INPUT_CLASS_KEY;
+        if (!input_mode_menu_accept(mode, key_class, input_mode_pad_connected())) return 1;
         return keyboard_event(e);
-    if (e->type == SDL_EVENT_KEY_DOWN) {
+    }
+    if (e->type == SDL_EVENT_KEY_DOWN &&
+        input_mode_accept(mode, e->key.key == SDLK_ESCAPE ? INPUT_CLASS_HOTKEY : INPUT_CLASS_KEY)) {
         switch (e->key.key) {
             case SDLK_UP: overlay_move(-1); break;
             case SDLK_DOWN: overlay_move(1); break;
@@ -1268,14 +1339,16 @@ static int menu_event(const SDL_Event* e) {
                 break;
             default: break;
         }
-    } else if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+    } else if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && input_mode_accept(mode, INPUT_CLASS_GAMEPAD)) {
         /* the pads' presses act on the menu from the poll, with their sticks and the on-screen controls'; the button
            map page waiting for one takes it as the control it is */
         overlay_press(snx_pad_of_button(e->gbutton.button));
-    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && overlay_listening() && e->gaxis.value > SNX_PAD_TRIGGER &&
+    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && input_mode_accept(mode, INPUT_CLASS_GAMEPAD) &&
+               overlay_listening() && e->gaxis.value > SNX_PAD_TRIGGER &&
                (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
         overlay_press(e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? SNX_PAD_LT : SNX_PAD_RT);
-    } else if (e->type == SDL_EVENT_MOUSE_WHEEL) { /* a notch up is a row up, as the system turns the wheel */
+    } else if (e->type == SDL_EVENT_MOUSE_WHEEL && input_mode_accept(mode, INPUT_CLASS_MOUSE)) {
+        /* a notch up is a row up, as the system turns the wheel */
         if (overlay_shown()) overlay_scroll(-e->wheel.integer_y);
     } else if (e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION ||
                e->type == SDL_EVENT_FINGER_UP) {
@@ -1292,9 +1365,10 @@ static int menu_event(const SDL_Event* e) {
             overlay_pointer_move(finger_id(&e->tfinger), x, y, safe);
         else
             overlay_do(overlay_pointer_up(finger_id(&e->tfinger), x, y, w, h));
-    } else if (((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
-                e->button.which != SDL_TOUCH_MOUSEID && e->button.button == SDL_BUTTON_LEFT) ||
-               (e->type == SDL_EVENT_MOUSE_MOTION && e->motion.which != SDL_TOUCH_MOUSEID)) {
+    } else if (input_mode_accept(mode, INPUT_CLASS_MOUSE) &&
+               (((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+                 e->button.which != SDL_TOUCH_MOUSEID && e->button.button == SDL_BUTTON_LEFT) ||
+                (e->type == SDL_EVENT_MOUSE_MOTION && e->motion.which != SDL_TOUCH_MOUSEID))) {
         /* the mouse's left button as one more finger, as touch_mouse makes it while the menu is closed */
         int safe[4];
         float x = e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.x : e->button.x,
@@ -1367,6 +1441,12 @@ static int g_use_mouse, g_mouse_captured, g_alt_held;
 static u64 g_mouse_buttons, g_mouse_poll_ns;
 static float g_mouse_dx, g_mouse_dy;
 static double g_mouse_vx, g_mouse_vy;
+/* a change of the resolved mode: let go of everything that the old mode held */
+static void input_mode_release_all(void) {
+    keys_release_all();
+    g_mouse_buttons = 0;
+    imgui_sdl_release_all();
+}
 
 /* The native mouse look (mouse_native_address): the game's code patch (recomp/patches/native-mouse-look.pchtxt) takes the
    64 bit word at that guest address (8 aligned), a float of yaw in radians and then a float of the camera's pitch
@@ -1414,10 +1494,13 @@ static void mouse_pad_input(const SDL_Event* e) {
     if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) < PAD_AXIS_SWITCH) return;
     g_use_mouse = 0;
 }
-/* captured while the mouse look is on, the mouse is in use, the window has the focus, no menu is open and Alt is up */
+/* the Controller mode hides the pointer, and shows it while Alt is held or in a menu with no gamepad player slot; else
+   captured while the mouse look is on, the mouse is in use, the window has the focus, no menu is open and Alt is up */
 static void mouse_capture_update(int menu_shown) {
-    int want = g_settings.mouse_look && g_use_mouse && !g_opt_headless && !menu_shown && !g_alt_held &&
-               (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS);
+    int want = input_mode_accept(input_mode_current(), INPUT_CLASS_GAMEPAD)
+                   ? !g_opt_headless && !g_alt_held && !(menu_shown && !input_mode_pad_connected())
+                   : g_settings.mouse_look && g_use_mouse && !g_opt_headless && !menu_shown && !g_alt_held &&
+                         (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS);
     if (want == g_mouse_captured) return;
     g_mouse_captured = want;
     SDL_SetWindowRelativeMouseMode(g_win, want != 0);
@@ -1541,7 +1624,7 @@ static int press_event(const SDL_Event* e) {
             return 0;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: {
-            int was;
+            int was, ok = input_mode_accept(input_mode_current(), INPUT_CLASS_GAMEPAD);
             if (e->gbutton.button >= 30 || !(held = press_pad(e->gbutton.which))) return 0;
             was = (*held >> e->gbutton.button) & 1;
             if (e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
@@ -1550,13 +1633,14 @@ static int press_event(const SDL_Event* e) {
             }
             *held |= 1u << e->gbutton.button;
             /* not Home (the guide button), which opens the menu */
-            if (!listening || was || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) return 0;
+            if (!ok || !listening || was || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) return 0;
             g_press.kind = PRESS_BUTTON;
             g_press.code = e->gbutton.button;
             return 1;
         }
         case SDL_EVENT_GAMEPAD_AXIS_MOTION: { /* ZL and ZR, as far as the game holds them (SNX_PAD_TRIGGER) */
             int over = e->gaxis.value >= SNX_PAD_TRIGGER;
+            int ok = input_mode_accept(input_mode_current(), INPUT_CLASS_GAMEPAD);
             if (e->gaxis.axis != SDL_GAMEPAD_AXIS_LEFT_TRIGGER && e->gaxis.axis != SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
                 return 0;
             if (!(held = press_pad(e->gaxis.which))) return 0;
@@ -1567,13 +1651,14 @@ static int press_event(const SDL_Event* e) {
             }
             if ((*held >> bit) & 1) return 0;
             *held |= 1u << bit;
-            if (!listening) return 0;
+            if (!ok || !listening) return 0;
             g_press.kind = PRESS_TRIGGER;
             g_press.code = bit == 30 ? 'L' : 'R';
             return 1;
         }
         case SDL_EVENT_KEY_DOWN:
-            if (!listening || !press_key(&e->key)) return 0;
+            if (!input_mode_accept(input_mode_current(), INPUT_CLASS_KEY) || !listening || !press_key(&e->key))
+                return 0;
             g_press.kind = PRESS_KEY;
             g_press.code = e->key.scancode;
             return 1;
@@ -1582,7 +1667,7 @@ static int press_event(const SDL_Event* e) {
            focus arrives as one, and so does the pen's. While the screen listens every pointer is its own: the
            on-screen controls it hides (Home, Capture) take none */
         case SDL_EVENT_FINGER_DOWN:
-            if (!listening) return 0;
+            if (!input_mode_accept(input_mode_current(), INPUT_CLASS_FINGER) || !listening) return 0;
             if (!g_press.finger && SDL_GetTouchDeviceType(e->tfinger.touchID) == SDL_TOUCH_DEVICE_DIRECT) {
                 g_press.kind = PRESS_TOUCH;
                 g_press.touch = e->tfinger.touchID;
@@ -1592,6 +1677,7 @@ static int press_event(const SDL_Event* e) {
         case SDL_EVENT_FINGER_MOTION:
         case SDL_EVENT_FINGER_UP:
         case SDL_EVENT_FINGER_CANCELED:
+            if (!input_mode_accept(input_mode_current(), INPUT_CLASS_FINGER)) return 0;
             if (g_press.finger && e->tfinger.fingerID == g_press.finger && e->tfinger.touchID == g_press.touch) {
                 if (e->type != SDL_EVENT_FINGER_MOTION) g_press.finger = 0;
                 return 1;
@@ -1601,7 +1687,8 @@ static int press_event(const SDL_Event* e) {
             return listening && e->type == SDL_EVENT_FINGER_MOTION;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_MOTION:
-        case SDL_EVENT_MOUSE_WHEEL: return listening;
+        case SDL_EVENT_MOUSE_WHEEL:
+            return input_mode_accept(input_mode_current(), INPUT_CLASS_MOUSE) && listening;
     }
     return 0;
 }
@@ -1673,13 +1760,29 @@ void video_poll(void) {
        gives the box's line) is in this poll's state */
     int menu_had = overlay_shown() || vpad_editing() || overlay_keyboard_shown() || engine_menu_active();
     window_changes_apply();
+    /* the window's change and an .ini reload both set g_settings.input_mode: resolve it again when it changed, before
+       the first gate of this poll */
+    if (g_settings.input_mode != g_input_mode_setting) input_mode_refresh();
     overlay_actions_apply();
     while (!g_opt_headless && SDL_PollEvent(&e)) {
         alt_track(&e);
-        if (keycap_event(&e)) continue;
+        /* SDL3 puts the clipboard on the main thread: read a Ctrl+V of the software keyboard's ImGui dialog here and
+           give it to the dialog as text, so the paste follows the same insert rule as the typed text */
+        if (input_mode_menu_accept(input_mode_current(), INPUT_CLASS_KEY, input_mode_pad_connected()) &&
+            e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_V &&
+            (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) && !overlay_shown() &&
+            overlay_keyboard_shown() && overlay_windows_run()) {
+            char* paste = SDL_GetClipboardText();
+            if (paste != NULL) {
+                imgui_input_push_text(paste);
+                SDL_free(paste);
+            }
+        }
+        if (keycap_event(&e)) continue; /* a key capture is the user's explicit action: it works in both modes */
         if (imgui_sdl_event(&e, imgui_density(), g_mouse_captured,
-                            engine_menu_active() || (!overlay_shown() && !prepare_screen_shown()),
-                            engine_menu_active()))
+                            engine_menu_active() || overlay_keyboard_shown() ||
+                                (!overlay_shown() && !prepare_screen_shown()),
+                            engine_menu_active(), overlay_keyboard_shown() && overlay_windows_run()))
             continue;
         if (press_event(&e)) continue;
         if (overlay_event(&e)) continue;
@@ -1706,10 +1809,12 @@ void video_poll(void) {
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP:
             case SDL_EVENT_MOUSE_MOTION:
-                if (!mouse_look_event(&e)) touch_mouse(&e);
+                if (input_mode_accept(input_mode_current(), INPUT_CLASS_MOUSE) && !mouse_look_event(&e)) touch_mouse(&e);
                 break;
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-            case SDL_EVENT_GAMEPAD_AXIS_MOTION: mouse_pad_input(&e); break;
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+                if (input_mode_accept(input_mode_current(), INPUT_CLASS_GAMEPAD)) mouse_pad_input(&e);
+                break;
             case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
                 g_fullscreen = 1;
                 wsafe_set();
@@ -1718,8 +1823,9 @@ void video_poll(void) {
                 g_fullscreen = 0;
                 wsafe_set();
                 break;
-            case SDL_EVENT_KEY_DOWN:
-                if (keymap(e.key.scancode) && g_settings.mouse_look) g_use_mouse = 1;
+            case SDL_EVENT_KEY_DOWN: {
+                int key_ok = input_mode_accept(input_mode_current(), INPUT_CLASS_KEY);
+                if (key_ok && keymap(e.key.scancode) && g_settings.mouse_look) g_use_mouse = 1;
                 if (e.key.key == SDLK_ESCAPE) { /* a fresh press: the repeats of the Esc that closed the menu don't */
                     if (!e.key.repeat) g_quit = 1;
                     break;
@@ -1732,11 +1838,12 @@ void video_poll(void) {
                 if (!e.key.repeat && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) hotkey(e.key.key);
                 /* a repeat doesn't press again: a key held as the menu closed (which cleared keys_held) stays from
                    the game until it is let go */
-                if (!e.key.repeat) {
+                if (key_ok && !e.key.repeat) {
                     g_key_bits[e.key.scancode] = keymap(e.key.scancode);
                     keys_held |= g_key_bits[e.key.scancode];
                 }
                 break;
+            }
             case SDL_EVENT_KEY_UP:
                 keys_held &= ~g_key_bits[e.key.scancode];
                 g_key_bits[e.key.scancode] = 0;
@@ -1754,13 +1861,18 @@ void video_poll(void) {
                    that took the focus: the game's touch from the mouse lifts now (a later release finds it up) */
                 touch_set(TOUCH_UP, SNX_TOUCH_MOUSE, NULL, 0, 0);
                 break;
-            case SDL_EVENT_JOYSTICK_ADDED: gamepad_detect(e.jdevice.which); break;
+            case SDL_EVENT_JOYSTICK_ADDED:
+                gamepad_detect(e.jdevice.which);
+                input_mode_pads_changed();
+                break;
             case SDL_EVENT_GAMEPAD_ADDED:
                 gamepad_open(e.gdevice.which);
+                input_mode_pads_changed();
                 press_pad_held(e.gdevice.which, 1);
                 break;
             case SDL_EVENT_GAMEPAD_REMOVED:
                 gamepad_close(e.gdevice.which);
+                input_mode_pads_changed();
                 press_pads_held();
                 break;
         }
@@ -1773,7 +1885,11 @@ void video_poll(void) {
         mouse_capture_update(overlay_shown() || vpad_editing() || overlay_keyboard_shown() || engine_menu_active() ||
                              imgui_input_wants().release);
     }
-    u64 s = unattended_buttons(), k = keys_held | s | g_mouse_buttons;
+    int mode = input_mode_current();
+    int key_ok = input_mode_accept(mode, INPUT_CLASS_KEY);
+    int mouse_ok = input_mode_accept(mode, INPUT_CLASS_MOUSE);
+    int pad_ok = input_mode_accept(mode, INPUT_CLASS_GAMEPAD);
+    u64 s = unattended_buttons(), k = (key_ok ? keys_held : 0) | s | (mouse_ok ? g_mouse_buttons : 0);
     if (s & ~script_was & SNX_SCRIPT_HOME) {
         ui_lock();
         game_menu_toggle();
@@ -1807,6 +1923,10 @@ void video_poll(void) {
             previous_ids[i] = id;
         }
         gamepad_state_slot(i, &one_buttons, one_sticks);
+        if (!pad_ok) { /* the Keyboard and mouse mode: the pad has no effect on the game */
+            one_buttons = 0;
+            one_sticks[0] = one_sticks[1] = one_sticks[2] = one_sticks[3] = 0;
+        }
         gamepad_rumble_slot(i, __atomic_load_n(&player->rumble[0], __ATOMIC_RELAXED),
                             __atomic_load_n(&player->rumble[1], __ATOMIC_RELAXED));
         /* each player as its settings say: seen or not, and the kind of controller the game sees */
@@ -1821,9 +1941,14 @@ void video_poll(void) {
         player->rx = one_sticks[2];
         player->ry = one_sticks[3];
         gamepad_motion(i, player->motion);
+        if (!pad_ok) memset(player->motion, 0, sizeof player->motion);
         if (i == 0) memcpy(pad0, one_sticks, sizeof pad0);
     }
     gamepad_state(&pb, pad); /* the combined state drives the menu and its held-control display */
+    if (!pad_ok) {           /* the Keyboard and mouse mode: no pad drives the game's menu */
+        pb = 0;
+        pad[0] = pad[1] = pad[2] = pad[3] = 0;
+    }
     if (!lx && !ly) {
         lx = pad0[0];
         ly = pad0[1];
@@ -1832,8 +1957,8 @@ void video_poll(void) {
         rx = pad0[2];
         ry = pad0[3];
     }
-    int mouse_used;
-    {
+    int mouse_used = 0;
+    if (mouse_ok) {
         i32 mx, my;
         mouse_stick(&mx, &my);
         mouse_used = mx || my;

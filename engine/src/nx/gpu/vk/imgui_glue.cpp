@@ -132,8 +132,9 @@ extern "C" int imgui_glue_vk_failed(void) { return g_vk_failed; }
 extern "C" int imgui_glue_frame(ImguiFrame* f) {
     if (!g_ready) return 0;
     ImGuiIO& io = ImGui::GetIO();
-    /* the menu's navigation is on only while its panel shows, so the windows keep their behavior */
-    const bool menu_shows = engine_menu_visible();
+    /* the menu's navigation is on only while its panel shows or the software keyboard's dialog shows, so the windows
+       keep their behavior */
+    const bool menu_shows = engine_menu_visible() || f->kb.shown != 0;
     if (menu_shows) {
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
