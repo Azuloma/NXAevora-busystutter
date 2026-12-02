@@ -168,6 +168,20 @@ The Controllers page first shows the rows of the model page Controllers, in mode
 
 The Keyboard and Controllers pages are drawn in `engine/src/nx/gpu/vk/engine_menu_input.cpp`, which also owns the capture state of the Keyboard page. The capture rule is a pure part, `EngineMenuKeyCapture`, with the host test `engine_menu`. The backend part of the capture is in `engine/src/nx/runtime/platform/backend/sdl3.c`.
 
+### On-screen controls page
+
+The On-screen controls page has three cards. The first card, On-screen controls, holds seven rows for the settings `controls`, `touch`, `controls_scale`, `controls_opacity`, `controls_rel_center`, `controls_dpad_slide` and `controls_haptics`. Each row takes its label and help from `settings.txt`, and its widget from the model, as the settings pages do. None of these settings applies at the next start, so no row shows the restart mark.
+
+The Layout card holds the button "Edit layout", the row `controls_snap` and the button "Reset layout". "Edit layout" closes the menu and starts the edit mode of the controls. In the edit mode, a control that is dragged moves, and a control that is tapped can be resized from the bar on top. The row `controls_snap` makes a dragged control land on a grid. The edit mode ends with the Done button of that bar, with Escape, or with Back, F2 or the Guide button of a gamepad. None of these inputs opens the menu again.
+
+The start is refused while the loading screen shows, because the loading screen hides the controls. The menu then stays open, and one log line says why the start was refused.
+
+"Reset layout" opens a confirm dialog with the focus on Cancel. The Reset button of the dialog calls `vpad_reset_layout`. Every control goes back to its default place and size, and every control is shown.
+
+The Buttons card holds the row "All" and one switch for each of the 17 controls. The switches follow the order of `VPAD_CONTROLS` in `engine/src/nx/runtime/platform/vpad.c`. Each switch shows the row of its setting `controls_<ID>_shown`. The row "All" is on while every control is shown. A change of "All" sets every switch to the new value, and only the controls whose value changes are written.
+
+The switches and the row "All" write through `vpad_ini` and then `vpad_store_shown`, under `ui_lock`. They do not use the backend's change queue. That queue holds 16 entries (`CHANGES_MAX` in `engine/src/nx/runtime/platform/backend/sdl3.c`), and one change of "All" writes 17 values.
+
 ### Debug page
 
 The Debug page shows its cards in this order:
@@ -323,6 +337,8 @@ These parts of the old overlay share data or input with the engine menu. Check e
 - The input gate `owned`: `imgui_sdl_event` in `imgui_sdl.c` and `imgui_sdl.h`.
 - The `imgui` setting in `settings.txt`: no menu is left with `imgui=0`. This is an open decision.
 
+The legacy menu's controls pages are deleted, and its per-player gamepad pages stay until issue #195.
+
 ## 13. Migration
 
 The base and the move of the functions are units 4 to 6 of phase 7.5 in `ROADMAP.md`.
@@ -332,5 +348,7 @@ The base and the move of the functions are units 4 to 6 of phase 7.5 in `ROADMAP
 3. Unit 6, the removal of the rest of the old UI, and the finish of the docs.
 
 The first move of unit 5 moves the Display and Performance pages to the engine menu. These two pages leave the old Display window in the same pull request, so the old window keeps only its Graphics tab. The second move of unit 5 moves the Graphics page to the engine menu, and the old Display window is deleted in the same pull request. The third move of unit 5 moves the Mouse, Keyboard and Controllers pages to the engine menu, and the old Controller&Keyboard window and its Settings menu are deleted in the same pull request. The fourth move of unit 5 moves the Debug window to the Debug page of the engine menu, and the old Debug window, the Test window and the Debug menu of the menu bar are deleted in the same pull request.
+
+The On-screen controls page is group 6 of unit 5, and the software keyboard dialog (group 7) is next.
 
 The third-party parts go into `docs/CREDITS.md` in unit 4. These parts are the HCT port and the fonts.
