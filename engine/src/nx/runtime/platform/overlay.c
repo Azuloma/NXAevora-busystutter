@@ -324,7 +324,6 @@ static struct {
     OverlayKeyboard kb;
     u32 units;
     int kb_shown, refused, answer;
-    int pad_answer; /* with the window drawing the box: the controller's A or B, for the window to answer in order with the text */
     DialogRows event_rows;
 } g_overlay;
 /* d on a picture sw x sh, into l (NULL: only where it all goes, in out): the head, each paragraph after a blank row,
@@ -462,7 +461,6 @@ void overlay_keyboard_show(const OverlayKeyboard* k) {
     kb_add(k->text);
     g_overlay.refused = 0;
     g_overlay.answer = KB_WAITING;
-    g_overlay.pad_answer = -1;
     __atomic_store_n(&g_overlay.kb_shown, 1, __ATOMIC_RELEASE);
 }
 void overlay_keyboard_hide(u32 ticket) {
@@ -492,8 +490,6 @@ int overlay_keyboard_view(OverlayKeyboardView* v) {
     memcpy(v->guide, k->guide, sizeof v->guide);
     memcpy(v->ok, k->ok, sizeof v->ok);
     memcpy(v->text, k->text, sizeof v->text);
-    v->pad_answer = g_overlay.pad_answer;
-    g_overlay.pad_answer = -1;
     return 1;
 }
 int overlay_keyboard_apply(u32 ticket, const char* text, int key) {
@@ -605,13 +601,10 @@ static int kb_tap(float x, float y, int sw, int sh) {
     if (overlay_error_hit(&at.item[1], x, y)) return overlay_keyboard_key(OVERLAY_KEY_CANCEL);
     return OVERLAY_NONE;
 }
-/* a button pressed on the box (one HidNpadButton bit): A gives the line, B cancels */
+/* a button pressed on the box (one HidNpadButton bit): A gives the line, B cancels. The ImGui dialog takes its own
+   gamepad events (engine_keyboard.h), so this path does nothing while the windows run */
 static int kb_pad(u64 button) {
-    if (kb_external()) { /* in order with the text that the window still has to take: it answers */
-        if (button == 1ull << 0) g_overlay.pad_answer = OVERLAY_KEY_ENTER;
-        if (button == 1ull << 1) g_overlay.pad_answer = OVERLAY_KEY_CANCEL;
-        return OVERLAY_NONE;
-    }
+    if (kb_external()) return OVERLAY_NONE;
     if (button == 1ull << 0) return overlay_keyboard_key(OVERLAY_KEY_ENTER);
     if (button == 1ull << 1) return overlay_keyboard_key(OVERLAY_KEY_CANCEL);
     return OVERLAY_NONE;

@@ -37,13 +37,12 @@ int imgui_glue_vk_failed(void); /* the backend got a Vulkan error since init: th
    sizes are those of the box's texts */
 enum { IMGUI_KB_HEADER = 193, IMGUI_KB_SUB = 385, IMGUI_KB_GUIDE = 769, IMGUI_KB_OK = 25, IMGUI_KB_TEXT = 3073 };
 enum { IMGUI_KB_NONE, IMGUI_KB_ENTER, IMGUI_KB_CANCEL };
-typedef struct {
+typedef struct ImguiKeyboard {
     int shown;
     unsigned ticket, units, min, max;
     int password, numbers;
     char header[IMGUI_KB_HEADER], sub[IMGUI_KB_SUB], guide[IMGUI_KB_GUIDE], ok[IMGUI_KB_OK];
     char text[IMGUI_KB_TEXT]; /* in: the box's line. out: the window's, when text_changed */
-    int pad_answer;           /* in: a controller's A or B (IMGUI_KB_ENTER or IMGUI_KB_CANCEL), not yet answered */
     int text_changed, answer; /* out: the line to take, and IMGUI_KB_ENTER or IMGUI_KB_CANCEL */
 } ImguiKeyboard;
 typedef struct {

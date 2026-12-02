@@ -136,7 +136,6 @@ typedef struct {
     int password, numbers;
     char header[sizeof(((OverlayKeyboard*)0)->header)], sub[sizeof(((OverlayKeyboard*)0)->sub)],
         guide[sizeof(((OverlayKeyboard*)0)->guide)], ok[sizeof(((OverlayKeyboard*)0)->ok)];
-    int pad_answer; /* a controller's A (OVERLAY_KEY_ENTER) or B (OVERLAY_KEY_CANCEL) since the last view, else -1 */
     char text[OVERLAY_KB_TEXT];
 } OverlayKeyboardView;
 int overlay_keyboard_view(OverlayKeyboardView* v);

@@ -44,6 +44,21 @@ int main(void) {
     check(imgui_text_fit_units(KANA, 2, 10) == 0, "a character that the length cuts");
     check(imgui_text_fit_units(A KANA, 3, 10) == 1, "the whole characters before it stay");
 
+    /* the password mask: one dot for each character, and it stops at the NUL of a cut sequence */
+    {
+        char mask[64];
+        imgui_text_mask("ab" KANA EMOJI, mask, sizeof mask);
+        check(strcmp(mask, "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2") == 0,
+              "one dot for each character");
+        imgui_text_mask(KANA A, mask, sizeof mask);
+        check(strcmp(mask, "\xE2\x80\xA2\xE2\x80\xA2") == 0,
+              "two dots for a multibyte character and ASCII");
+        /* the bytes after the NUL must not be read: a cut sequence stops the mask */
+        const char cut[] = {A[0], (char)0xE3, (char)0x81, '\0', (char)0x82, '\0'};
+        imgui_text_mask(cut, mask, sizeof mask);
+        check(strcmp(mask, "\xE2\x80\xA2") == 0, "the mask stops at the NUL of a cut sequence");
+    }
+
     puts("imgui_text: ok");
     return 0;
 }

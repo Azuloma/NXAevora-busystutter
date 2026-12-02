@@ -130,7 +130,6 @@ static void keyboard_view(ImguiKeyboard* k) {
     memcpy(k->guide, v.guide, sizeof k->guide);
     memcpy(k->ok, v.ok, sizeof k->ok);
     memcpy(k->text, v.text, sizeof k->text);
-    k->pad_answer = v.pad_answer == OVERLAY_KEY_ENTER ? IMGUI_KB_ENTER : v.pad_answer == OVERLAY_KEY_CANCEL ? IMGUI_KB_CANCEL : IMGUI_KB_NONE;
 }
 
 /* what the window answered, for the request that it showed: the line, then the key. The box takes it only while that

@@ -66,6 +66,11 @@ pull requests, a design decision, a recompile or several game scenes.
 `priority: high` is a crash, a blocker for play or a broken CI. `priority: medium` is a visible bug or work of the
 current roadmap phase. `priority: low` is an optional improvement or a clean-up.
 
+`icebox` is not one of the three groups. It marks an improvement or a low-priority item that the project does not
+schedule now. An `icebox` issue still has a type, a size and a priority. It does not count in the work-in-progress
+limit of open issues, and its priority does not schedule it. A maintainer checks the `icebox` list at each phase end. A
+bug never gets `icebox`.
+
 A maintainer checks the labels of a pull request in the review. An issue without these labels gets `needs-triage`
 until a maintainer labels it.
 

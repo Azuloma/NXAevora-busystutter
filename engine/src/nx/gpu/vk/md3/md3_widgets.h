@@ -39,6 +39,11 @@ inline constexpr uint32_t kRestart = 0xE5D5;          // refresh
 inline constexpr uint32_t kArrowDropDown = 0xE5C5;    // arrow_drop_down
 inline constexpr uint32_t kArrowDropUp = 0xE5C7;      // arrow_drop_up
 inline constexpr uint32_t kExpandMore = 0xE5CF;       // expand_more
+inline constexpr uint32_t kVisibility = 0xE8F4;       // visibility
+inline constexpr uint32_t kVisibilityOff = 0xE8F5;    // visibility_off
+inline constexpr uint32_t kBackspace = 0xE14A;        // backspace
+inline constexpr uint32_t kChevronLeft = 0xE5CB;      // chevron_left
+inline constexpr uint32_t kChevronRight = 0xE5CC;     // chevron_right
 } // namespace icon
 
 // Sizes in pixels at 1080p. Each one is multiplied by the theme scale.
@@ -92,6 +97,11 @@ inline constexpr float kDropdownIndicatorActivePx = 2.0f;
 // Outline and caret of the number field, 1px at 1080p.
 inline constexpr float kTextFieldOutlinePx = 1.0f;
 inline constexpr float kTextFieldCaretPx = 1.0f;
+// The field of the software keyboard's dialog: the mockup's height and inner padding, and the longest line it takes
+// (OVERLAY_KB_TEXT, the game's box).
+inline constexpr float kTextFieldDialogHeightPx = 56.0f;
+inline constexpr float kTextFieldDialogPaddingPx = 16.0f;
+inline constexpr size_t kTextFieldExternalMax = 3073;
 inline constexpr float kMenuCornerPx = 4.0f;
 inline constexpr float kMenuItemHeightPx = 40.0f;
 inline constexpr float kMenuItemPaddingPx = 12.0f;
@@ -126,6 +136,12 @@ bool Button(const char* id, const char* label, ButtonKind kind);
 
 // Draws a round icon button of 36x36 at 1080p.
 bool IconButton(const char* id, uint32_t icon_code);
+
+// Draws a key of the software keyboard's grid: the same box as IconButton but
+// of the given width and the corner of the MD3 buttons. Returns true when the
+// key is pressed.
+bool KeyButton(const char* id, const char* label, float width, ButtonKind kind);
+bool KeyIconButton(const char* id, uint32_t icon_code, float width, ButtonKind kind);
 
 // A row of the save state list: the slot's thumbnail at the left and its name and detail at the right. A used slot
 // draws its atlas cell through thumbnail and the cell's uv0/uv1; a used slot with no texture, and an empty slot,
@@ -193,7 +209,23 @@ void FrameTimeGraph(const char* id, const float* ms, int count, float target_ms,
 // page change commits the edit and a menu close cancels it. Returns true on a
 // commit whose text differs from value. A size above kTextFieldMax draws
 // nothing and returns false.
-bool TextField(const char* id, char* value, size_t size);
+//
+// The options draw the field of the software keyboard's dialog instead: the
+// caller owns the line and its byte cursor, the field draws them and only the
+// visibility button changes the state. guide is the hint of an empty line,
+// password hides each character as a dot, max_units is the UTF-16 unit limit of
+// the line, and password_shown toggles the visibility button. A null cursor
+// draws the caret at the end of the line. A size above kTextFieldExternalMax
+// draws nothing.
+struct TextFieldOptions {
+    const char* guide;
+    bool password;
+    unsigned max_units;
+    bool* password_shown;
+    int* cursor;
+};
+
+bool TextField(const char* id, char* value, size_t size, const TextFieldOptions* options = nullptr);
 
 // An MD3 outlined number field of the dropdown height. A click, Enter or A
 // starts the edit. Enter or a loss of focus commits, Esc cancels, and only
@@ -211,8 +243,10 @@ void DialogOpen(const char* id);
 void DialogClose();
 // content_width_px fixes the content width before the first measure frame, so the
 // wrapped body text has its final width when the window sizes itself. 0 keeps the
-// width from the measured content.
-bool DialogBegin(const char* id, const char* header, float content_width_px = 0.0f);
+// width from the measured content. gamepad_back_closes starts the close fade on
+// the gamepad's B; the software keyboard's dialog passes false, where B is Backspace.
+bool DialogBegin(const char* id, const char* header, float content_width_px = 0.0f,
+                 bool gamepad_back_closes = true);
 // Must be called once for each DialogBegin; it pops only what BeginPopup pushed.
 void DialogEnd(bool open);
 
