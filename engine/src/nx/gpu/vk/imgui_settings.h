@@ -88,7 +88,6 @@ typedef struct {
     int locked;                     /* the command line holds gamepad_map: the map does not change */
 } ImguiPadMap;
 void imgui_padmap_view(ImguiPadMap* v);
-const char* imgui_padmap_control_name(int control);
 enum { IMGUI_PADMAP_NONE = -1 }; /* the bit of a control that sends nothing */
 const char* imgui_padmap_button_name(int bit);
 /* control sends bit; the control that sent it gets control's button */

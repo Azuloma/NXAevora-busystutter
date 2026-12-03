@@ -35,22 +35,13 @@ typedef struct {
     SnxPadMap own; /* the player's map, SNX_PAD_UNSET where a control sends the button in its place */
 } SnxGamepadConfig;
 SnxGamepadConfig* gamepad_config(void);
-void gamepad_store(const int* setting);    /* one of g_settings' (&g_settings.vibration), to the .ini, and applied */
-void gamepad_store_map(void);              /* the custom map, to the .ini */
 void gamepad_store_player_map(int player); /* a player's own (0 to SNX_GAMEPADS - 1), to the .ini */
-/* the i-th open gamepad's face labels and whether its sticks sit side by side: 1, 0 past the last. Under ui_lock */
-int gamepad_layout(int i, int labels[4], int* symmetric);
-/* the controls (pad_map.h's) the i-th open gamepad held at the last gamepad_state, a bit each; every one's for -1.
-   Under ui_lock */
-unsigned gamepad_held(int i);
 /* the open gamepads' names, from 0 on: NULL past the last. Under ui_lock */
 const char* gamepad_name(int i);
 /* the i that slot's gamepad (its player's) is in the three above, -1 for none. Under ui_lock */
 int gamepad_of_player(int slot);
-/* their tables (settings.h): g_gamepad_ini, keys gamepad_*; g_gamepad_map_ini, gamepad_map, the player's map that
-   SNX_GAMEPAD_MAP's screen sets; g_gamepad_players_ini, gamepad_p<N>_*, their page in the menus */
-#define SNX_GAMEPAD_PAGE "Controllers"   /* their page in the game's menu and the launcher's Settings */
-#define SNX_GAMEPAD_MAP  "Button map"    /* and the screen of what each button sends */
+/* their tables (settings.h): g_gamepad_ini, keys gamepad_*; g_gamepad_map_ini, gamepad_map; g_gamepad_players_ini,
+   gamepad_p<N>_*, their page in the menus */
 /* each player's own, as Eden has them, in the game's .ini as gamepad_p<N>_* (N from 1); one left at its default takes
    the setting every player shares. Their values are g_settings' arrays by player: player_controller ("" the next to
    connect, else its SDL GUID, "/2" for the second alike), player_connected (0: the game never sees this player; player
@@ -61,9 +52,15 @@ typedef struct {
     SnxPadMap own;   /* its map, SNX_PAD_UNSET where a control sends the button in its place */
 } SnxPlayerConfig;
 SnxPlayerConfig* gamepad_player(int player); /* 0 to SNX_GAMEPADS - 1 */
+/* the player's controller's name, NULL when it has none. Under ui_lock */
+const char* gamepad_player_name(int player);
+/* the player's map as the menu shows it: its own over the every-player map, the positions filled, A and B swapped as its
+   setting says; and its own map again or the every-player one (has_own 0). Under ui_lock. The map is too long for the
+   window's settings queue, so these write it directly, as the legacy page did */
+void gamepad_player_map_view(int player, SnxPadMap* shown, int* has_own, int* swap_ab);
+void gamepad_player_map_store(int player, const SnxPadMap* own, int has_own);
 int gamepad_player_seen(int slot);           /* whether the game sees the player whose pad is in slot */
 int gamepad_player_kind(int slot, int kind); /* the PadKind it sees for that player: its type's, else kind */
-#define SNX_GAMEPAD_PLAYERS "Player"
 int gamepad_ini(const char* key, const char* value); /* a key of the game's .ini: applied, 1; not one of these, 0 */
 
 #endif
