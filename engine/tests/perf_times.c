@@ -52,13 +52,24 @@ static void test_line(void) {
     CHECK(strstr(line, " rel_lock_all=0.000/0.000 src_walk=1.500/3.000 class_walk=0.000/0.000"
                        " compose_empty=0.000/0.000 compose_copy=0.000/0.000 compose_w_empty=0.000/0.000"
                        " compose_w_copy=0.500/1.000 tail_submit="));
-    CHECK(strstr(line, " win_outputs=0.0 src_walks=2.0 src_results=1650.0 tail_ungated=0 "));
+    CHECK(strstr(line, " win_outputs=0.0 handoffs=0.0 src_walks=2.0 src_results=1650.0 tail_ungated=0 "));
     perf_times_line(&p, 2, line, sizeof line); /* the next window starts empty */
     CHECK(strstr(line, " start_end=0.000/0.000 "));
     CHECK(!strstr(line, "[vk_lock")); /* a name with no wait this window is left out */
     CHECK(strstr(line, " wb_outputs=0.0 "));
     CHECK(strstr(line, " src_walk=0.000/0.000 ") && strstr(line, " src_walks=0.0 src_results=0.0 "));
     CHECK(strstr(line, " overlaps=0 named_lost=0"));
+}
+
+static void test_line_handoffs(void) {
+    static PerfTimes p;
+    char line[2048];
+    memset(&p, 0, sizeof p);
+    perf_count(&p, PC_VKLOCK_HANDOFFS, 6);
+    perf_times_line(&p, 2, line, sizeof line);
+    CHECK(strstr(line, " handoffs=3.0 ")); /* six handoffs over two frames */
+    perf_times_line(&p, 2, line, sizeof line); /* the next window starts empty */
+    CHECK(strstr(line, " handoffs=0.0 "));
 }
 
 static void test_named_full(void) {
@@ -1349,6 +1360,7 @@ int main(void) {
     test_tail_line();
     test_tail_threads();
     test_line();
+    test_line_handoffs();
     test_named_full();
     test_small_buffers();
     test_copies();
