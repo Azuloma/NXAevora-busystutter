@@ -19,8 +19,6 @@
 
 static SDL_Gamepad* g_pads[SNX_GAMEPADS];
 static char g_names[SNX_GAMEPADS][64]; /* theirs, for the game's menu, which the renderer draws on its thread */
-static int g_labels[SNX_GAMEPADS][4], g_symmetric[SNX_GAMEPADS]; /* and how its button map screen draws them */
-static unsigned g_held[SNX_GAMEPADS]; /* the controls each holds, a bit each, as last polled */
 #define UNSET SNX_PAD_UNSET
 /* what the settings' maps read into (their values in g_settings) */
 static SnxGamepadConfig g_cfg = {
@@ -104,49 +102,12 @@ int gamepad_ini(const char* key, const char* value) {
     return o != NULL;
 }
 SnxGamepadConfig* gamepad_config(void) { return &g_cfg; }
-void gamepad_store(const int* setting) {
-    const IniOpt* o;
-    char v[16];
-    int t;
-    for (t = 0; t < 2; t++) /* every player's, then each player's own */
-        for (o = t ? g_gamepad_players_ini : g_gamepad_ini; o->key; o++)
-            if (o->var == setting) {
-                ini_format(o, v, sizeof v);
-                ini_set(o->key, v);
-                if (o->set) o->set(o, v);
-            }
-}
 void gamepad_store_player_map(int player) {
     char key[32], text[SNX_PAD_MAP_TEXT];
     if (player < 0 || player >= SNX_GAMEPADS) return;
     snprintf(key, sizeof key, "gamepad_p%d_map", player + 1);
     snx_pad_map_write(&g_players[player].own, text, sizeof text);
     ini_set(key, text);
-}
-void gamepad_store_map(void) {
-    char text[SNX_PAD_MAP_TEXT];
-    snx_pad_map_write(&g_cfg.own, text, sizeof text);
-    ini_set("gamepad_map", text);
-}
-int gamepad_layout(int i, int labels[4], int* symmetric) {
-    int k, c;
-    for (k = 0; k < SNX_GAMEPADS; k++)
-        if (g_names[k][0] && !i--) {
-            for (c = 0; c < 4; c++) labels[c] = g_labels[k][c];
-            *symmetric = g_symmetric[k];
-            return 1;
-        }
-    return 0;
-}
-unsigned gamepad_held(int i) {
-    unsigned held = 0;
-    int k;
-    for (k = 0; k < SNX_GAMEPADS; k++)
-        if (i < 0)
-            held |= __atomic_load_n(&g_held[k], __ATOMIC_RELAXED);
-        else if (g_names[k][0] && !i--)
-            return __atomic_load_n(&g_held[k], __ATOMIC_RELAXED);
-    return held;
 }
 const char* gamepad_name(int i) {
     int k;
@@ -159,6 +120,44 @@ int gamepad_of_player(int slot) {
     if (slot < 0 || slot >= SNX_GAMEPADS || !g_names[slot][0]) return -1;
     for (k = 0; k < slot; k++) i += g_names[k][0] != 0;
     return i;
+}
+/* the player's controller's name, NULL when it has none. Under ui_lock */
+const char* gamepad_player_name(int player) {
+    int i = gamepad_of_player(player);
+    return i >= 0 ? gamepad_name(i) : NULL;
+}
+/* the map of a player (player < 0: no player's): its own over the every-player map, the positions filled, then A and B
+   swapped as its setting says, else as every player's. The swap it used is written to *swap_ab when that is not NULL */
+static void player_map(int player, SnxPadMap* map, int* swap_ab) {
+    const SnxPlayerConfig* p = player >= 0 && player < SNX_GAMEPADS ? &g_players[player] : NULL;
+    SnxPadMap placed;
+    const int swap =
+        p && g_settings.player_swap_a_b[player] >= 0 ? g_settings.player_swap_a_b[player] : g_settings.swap_a_b;
+    snx_pad_map_position(&placed);
+    *map = p && p->has_map ? p->own : g_cfg.own;
+    snx_pad_map_fill(map, &placed);
+    if (swap) snx_pad_map_swap_ab(map);
+    if (swap_ab) *swap_ab = swap;
+}
+/* the player's map as the menu shows it: player_map's. Under ui_lock */
+void gamepad_player_map_view(int player, SnxPadMap* shown, int* has_own, int* swap_ab) {
+    if (!shown || !has_own || !swap_ab || player < 0 || player >= SNX_GAMEPADS) return;
+    *has_own = g_players[player].has_map;
+    player_map(player, shown, swap_ab);
+}
+/* the player's own map from now on (a full copy), or the every-player map's again (has_own 0); to the .ini. Under
+   ui_lock */
+void gamepad_player_map_store(int player, const SnxPadMap* own, int has_own) {
+    SnxPlayerConfig* p = gamepad_player(player);
+    if (!p) return;
+    if (has_own && own) {
+        p->own = *own;
+        p->has_map = 1;
+    } else {
+        snx_pad_map_unset(&p->own);
+        p->has_map = 0;
+    }
+    gamepad_store_player_map(player);
 }
 
 static int is_open(SDL_JoystickID id) {
@@ -321,8 +320,6 @@ void gamepad_open(u32 id) {
     ui_lock();
     snprintf(g_names[i], sizeof g_names[i], "%s",
              SDL_GetGamepadName(g_pads[i]) ? SDL_GetGamepadName(g_pads[i]) : "Gamepad");
-    snx_pad_labels(g_pads[i], g_labels[i]);
-    g_symmetric[i] = snx_pad_symmetric(g_pads[i]);
     ui_unlock();
 }
 void gamepad_close(u32 id) {
@@ -359,17 +356,8 @@ static void dz(i32* x, i32* y) {
 /* SDL's Y axes point down, the Switch's up */
 static i32 up(i32 v) { return v == -32768 ? 32767 : -v; }
 
-/* what each control of the pad in slot sends (-1: no player's): the button in its place, the map over that (its
-   player's, else every player's), then A and B swapped as its player says, else as every player's */
-static void map_of(int slot, SnxPadMap* map) {
-    const SnxPlayerConfig* p = slot >= 0 && slot < SNX_GAMEPADS ? &g_players[slot] : NULL;
-    SnxPadMap placed;
-    snx_pad_map_position(&placed);
-    *map = p && p->has_map ? p->own : g_cfg.own;
-    snx_pad_map_fill(map, &placed);
-    if (p && g_settings.player_swap_a_b[slot] >= 0 ? g_settings.player_swap_a_b[slot] : g_settings.swap_a_b)
-        snx_pad_map_swap_ab(map);
-}
+/* what each control of the pad in slot sends (-1: no player's): player_map's */
+static void map_of(int slot, SnxPadMap* map) { player_map(slot, map, NULL); }
 /* how strongly the pad in slot vibrates, in percent: its player's, else every player's */
 static u32 strength(int slot) { return (u32)(g_settings.player_vibration[slot] >= 0 ? g_settings.player_vibration[slot] : g_settings.vibration); }
 static int joycon_button_bit(int button, int right) {
@@ -476,12 +464,6 @@ void gamepad_state(u64* buttons, i32 sticks[4]) {
         SDL_Gamepad* g = g_pads[i];
         u64 one;
         i32 axes[4];
-        unsigned held = 0;
-        int c;
-        if (g)
-            for (c = 0; c < SNX_PAD_CONTROLS; c++)
-                if (snx_pad_held(g, c)) held |= 1u << c;
-        __atomic_store_n(&g_held[i], held, __ATOMIC_RELAXED); /* the renderer's thread draws them */
         if (!g) continue;
         gamepad_state_slot(i, &one, axes);
         b |= one;

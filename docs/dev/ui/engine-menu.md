@@ -176,11 +176,52 @@ The Mouse page shows all rows of the model page Mouse in model order, with no ti
 
 The Keyboard page has no rows of the model. Its only setting, `keyboard_map`, is not drawn as a row, and the page shows the key bindings instead. The page has a section title, a help text and one row for each of the 24 buttons, with the keys that send the button. A key that is the default of its button has the mark (default) after it. Each row has the buttons Bind, None and Default. The Bind button shows Cancel during the capture of its row. The Default button is enabled only for a custom bind. A button "Reset all to the defaults" ends the list. When the command line sets `keyboard_map`, the list is disabled, and a line on the page says so.
 
-Bind starts a wait for one key. The backend reads the key before ImGui does, so Esc cancels the wait and does not close the menu. F1 to F12, Pause and Alt cannot be bound. A key without a name that `keyboard_map` can hold is refused, and the page shows a note. The wait ends in the first frame after a frame in which the Keyboard page did not draw, for example after a page change or the close of the menu. A reset of the ImGui windows ends it too. The wait also ends when the menu starts to close, by any path, and Bind is disabled until the menu is open again. The backend also cancels the wait when the window loses the focus.
+Bind starts a wait for one key. The backend reads the key before ImGui does, so Esc cancels the wait and does not close the menu. A left click cancels the wait too, and the click does not press a button of the page. F1 to F12, Pause and Alt cannot be bound. A press of one of them is ignored and the wait goes on, except F2, which closes the menu and so ends the wait. A key without a name that `keyboard_map` can hold is refused, and the page shows a note. The rules that end a wait are in [Capture rules](#capture-rules). Bind is disabled while the menu is not open.
 
-The Controllers page first shows the rows of the model page Controllers, in model order. Then it shows the button map: a section title, a help text and one row for each of the 16 controls. Each row has a dropdown of the Switch button that the control sends. A button "Reset to the console's layout" ends the list. The button is enabled only when the map is custom. When the command line sets `gamepad_map`, the map is disabled, and a line on the page says so. This page has no button capture.
+The Controllers page has three cards, from the top: Player, Settings and Button map.
 
-The Keyboard and Controllers pages are drawn in `engine/src/nx/gpu/vk/engine_menu_input.cpp`, which also owns the capture state of the Keyboard page. The capture rule is a pure part, `EngineMenuKeyCapture`, with the host test `engine_menu`. The backend part of the capture is in `engine/src/nx/runtime/platform/backend/sdl3.c`.
+The Player card has a dropdown with All players and Player 1 to Player 8. The item of a player shows the player's number and the name of its controller, or No controller when the player has none. A change of the item ends a capture that waits.
+
+The Settings card shows the rows of the model page Controllers, in model order, for All players. For one player, it shows these rows instead:
+
+- Swap A and B, with the values As All, Off and On, for `gamepad_pN_swap_ab`. The value -1 is As All.
+- Rumble source, with the values As All and Own, for `gamepad_pN_rumble`. The value -10 is As All.
+- Rumble, a slider from 0 to 100. It shows only when the source is Own.
+
+A line under these rows says that the dead zone applies to all players.
+
+The Button map card shows the map that the player uses. For All players, it is the map of every player, which `gamepad_map` sets. For one player, it is the player's own map when the player has one. Otherwise, the player uses the map of All players, and a line says so. A change of a player's map stores the map that the player uses, with the change, as the player's own map (`gamepad_pN_map`). When the player has an own map, the card shows the button Use the All map. It opens the dialog Use the All map?, with the focus on Cancel. The button Use All in that dialog deletes the own map, and the player uses the map of All players again.
+
+The card has one row for each of the 16 console buttons, named by the button. The chip of a row names the control that sends the button now, or None when no control sends it. The chip names the four D-pad controls D-pad Up, D-pad Down, D-pad Left and D-pad Right, because the fonts of the menu have no glyph for the old arrow characters. Each row has two text buttons:
+
+- Bind starts a capture of the row. While the row waits, the button reads Cancel, and the chip reads Press a button...
+- Clear makes the control that sends the button send no button. It is disabled when the chip reads None.
+
+A captured control sends the row's button. If another control sent that button, the two controls swap, so no button is lost (`snx_pad_map_assign`). For All players, the button Reset to the console's layout clears the every-player map. It is enabled only when the map is custom. When the command line sets `gamepad_map`, the All players rows and the reset are disabled, and a line on the page says so.
+
+The Keyboard and Controllers pages are drawn in `engine/src/nx/gpu/vk/engine_menu_input.cpp`, which also owns the capture state of both pages. The pure rule of one event is `input_capture_decide` in `engine/src/nx/runtime/platform/input_capture.c`, with the host test `input_capture`. The backend calls it for each event in `engine/src/nx/runtime/platform/backend/sdl3.c`. The capture state rules and the chip and Clear rules of the Controllers page are pure too, with the host test `engine_menu`.
+
+### Capture rules
+
+A Bind starts a capture of its row. A new Bind replaces a capture that waits. The press or click that started a capture is not an event of that capture, so it cannot fill it or cancel it. A capture takes the events of one device, the keyboard or a gamepad. The backend decides each event as follows.
+
+A gamepad capture takes these presses from any connected gamepad:
+- a press of a button that has a control. That control becomes the row's control.
+- a rise of the left or right trigger (LT or RT) past its threshold. A trigger that is held when the capture starts counts only after it is released and pressed again.
+
+A gamepad capture consumes a press of a button that has no control, a stick that is past its dead zone, and a trigger that stays past its threshold. A consumed event reaches neither the menu nor the game, and while the capture waits, the pad poll gives the menu and the game no pad input either. A gamepad capture lets these events pass: a release of a button, a trigger or a stick that returns to rest, the Guide button, and a keyboard key other than Esc. The Guide button keeps its function, so a press that closes the menu also ends the capture. While a gamepad capture waits, a line under the rows says Press a gamepad button. Escape or a click cancels.
+
+A keyboard capture takes the first key press that is not a repeat. A repeat is consumed, and the events of a gamepad pass to the menu. The reserved keys and F2 follow the rule of the Keyboard page above.
+
+Esc on either device cancels a capture, and so does a left click. The click is consumed, so it does not press a button on the page. Neither the Esc nor the click is stored.
+
+A capture also ends, without a bind, when:
+- the Cancel button of its row is pressed,
+- the page changes, or a frame passes in which the page is not drawn,
+- a player is picked on the Controllers page,
+- a popup or a dialog opens,
+- the menu closes, by any path, or the ImGui windows are reset,
+- the window loses the focus.
 
 ### On-screen controls page
 
@@ -376,12 +417,12 @@ These parts of the old overlay share data or input with the engine menu. Check e
 
 - The keyboard box: `overlay_keyboard_*` in `overlay.c`. The software keyboard dialog reads its request, and the box's own taps and gamepad buttons stay idle while the windows run.
 - The open rule of the old menu: `overlay_menu_opens` in `overlay.c` and `overlay.h`, with the `legacy_menu` setting in `settings.txt`.
-- `gamepad_map`: the old GUI and the ImGui settings both edit it (`gamepad.c`, `imgui_settings.c`, `sdl3.c`, `settings.txt`).
+- `gamepad_map` and the `gamepad_pN_*` keys: the Controllers page changes them, and the `.ini` file keeps them (`gamepad.c`, `imgui_settings.c`, `sdl3.c`, `engine_menu_input.cpp`, `settings.txt`). The legacy overlay no longer changes them.
 - `stats` and `showcase`: the F12 and F6 hotkeys in `sdl3.c`, the legacy menu and the rows of the Debug page set them.
 - The input gate `owned`: `imgui_sdl_event` in `imgui_sdl.c` and `imgui_sdl.h`.
 - The `imgui` setting in `settings.txt`: no menu is left with `imgui=0`. This is an open decision.
 
-The legacy menu's controls pages are deleted, and its per-player gamepad pages stay until issue #195.
+The legacy menu's controls pages are deleted, and so are its per-player gamepad pages. Their functions are on the Controllers page, in section 4.
 
 ## 13. Migration
 
@@ -393,6 +434,6 @@ The base and the move of the functions are units 4 to 6 of phase 7.5 in `ROADMAP
 
 The first move of unit 5 moves the Display and Performance pages to the engine menu. These two pages leave the old Display window in the same pull request, so the old window keeps only its Graphics tab. The second move of unit 5 moves the Graphics page to the engine menu, and the old Display window is deleted in the same pull request. The third move of unit 5 moves the Mouse, Keyboard and Controllers pages to the engine menu, and the old Controller&Keyboard window and its Settings menu are deleted in the same pull request. The fourth move of unit 5 moves the Debug window to the Debug page of the engine menu, and the old Debug window, the Test window and the Debug menu of the menu bar are deleted in the same pull request.
 
-The On-screen controls page is group 6 of unit 5. The software keyboard dialog is group 7 of unit 5, and it is done. The per-player gamepad pages (issue #195) are next.
+The On-screen controls page is group 6 of unit 5. The software keyboard dialog is group 7 of unit 5, and it is done. The per-player gamepad pages (issue #195) are group 8 of unit 5. Their functions are on the Controllers page, in section 4.
 
 The third-party parts go into `docs/CREDITS.md` in unit 4. These parts are the HCT port and the fonts.

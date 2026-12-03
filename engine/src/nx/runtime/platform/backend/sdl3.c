@@ -32,6 +32,7 @@
 #include "nx/runtime/platform/stats.h"
 #include "nx/runtime/platform/vpad.h"
 #include "nx/runtime/platform/gamepad.h"
+#include "nx/runtime/platform/input_capture.h"
 #include "nx/runtime/platform/input_mode.h"
 #include "common/utilities/pad_sdl.h"
 #include "common/utilities/pad_screen.h"
@@ -657,24 +658,63 @@ static void window_changes_apply(void) {
     if (padmap_waits) padmap_apply(&padmap);
 }
 
-/* The key the window waits for: the next press is taken here and goes nowhere else. Esc cancels, losing the focus
-   cancels, and a key the runtime keeps (keybind_key_reserved) is not taken. A key that has no name that gives the same key back
-   cannot be written in keyboard_map: the capture ends with KEYCAP_UNNAMED */
+/* The capture that the window waits for: a keyboard key or a gamepad control. The event rule is input_capture.c; this
+   file only fills its fields and turns its answer into the state. Esc, a left click and a loss of the focus cancel it,
+   a key the runtime keeps (keybind_key_reserved) is held back and not taken, and a key that has no name that gives the
+   same key back cannot be written in keyboard_map: that capture ends with KEYCAP_UNNAMED */
 enum { KEYCAP_OFF, KEYCAP_WAIT, KEYCAP_GOT, KEYCAP_CANCEL, KEYCAP_UNNAMED };
-static int g_keycap;
+static int g_keycap;         /* atomic */
+static int g_keycap_device;  /* INPUT_CAPTURE_..., written before KEYCAP_WAIT */
 static char g_keycap_name[48]; /* written before KEYCAP_GOT is published */
-void backend_key_capture(int on) { __atomic_store_n(&g_keycap, on ? KEYCAP_WAIT : KEYCAP_OFF, __ATOMIC_RELEASE); }
+static int g_keycap_control;   /* written before KEYCAP_GOT is published */
+/* the sticks' travel that the menu's axes take as a deflection: below it a stick is inside its dead zone */
+#define KEYCAP_STICK_REST 16384
+/* the triggers of each open pad, followed even while no capture waits: one already above the threshold when a capture
+   begins waits for it to go below, so only a rise counts */
+typedef struct {
+    SDL_JoystickID id;
+    int above[2];
+} KeycapPad;
+static KeycapPad g_keycap_pads[SNX_GAMEPADS];
+static int g_keycap_pad_count;
+static void keycap_begin(int device) {
+    g_keycap_device = device;
+    g_keycap_control = -1;
+    g_keycap_name[0] = 0;
+    __atomic_store_n(&g_keycap, KEYCAP_WAIT, __ATOMIC_RELEASE);
+}
+void backend_key_capture(int on) {
+    if (on)
+        keycap_begin(INPUT_CAPTURE_KEYBOARD);
+    else
+        __atomic_store_n(&g_keycap, KEYCAP_OFF, __ATOMIC_RELEASE);
+}
+void backend_pad_capture(int on) {
+    if (on)
+        keycap_begin(INPUT_CAPTURE_GAMEPAD);
+    else
+        __atomic_store_n(&g_keycap, KEYCAP_OFF, __ATOMIC_RELEASE);
+}
 int backend_key_captured(char* name, size_t n) {
     int state = __atomic_load_n(&g_keycap, __ATOMIC_ACQUIRE);
-    if (state < KEYCAP_GOT) return 0;
+    if (state < KEYCAP_GOT || __atomic_load_n(&g_keycap_device, __ATOMIC_RELAXED) != INPUT_CAPTURE_KEYBOARD)
+        return 0;
     if (state == KEYCAP_GOT) snprintf(name, n, "%s", g_keycap_name);
     __atomic_store_n(&g_keycap, KEYCAP_OFF, __ATOMIC_RELEASE);
     return state == KEYCAP_GOT ? 1 : state == KEYCAP_CANCEL ? -1 : -2;
 }
-static void keycap_cancel(void) {
-    int waiting = KEYCAP_WAIT;
-    __atomic_compare_exchange_n(&g_keycap, &waiting, KEYCAP_CANCEL, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+int backend_pad_captured(int* control) {
+    int state = __atomic_load_n(&g_keycap, __ATOMIC_ACQUIRE);
+    if (state < KEYCAP_GOT || __atomic_load_n(&g_keycap_device, __ATOMIC_RELAXED) != INPUT_CAPTURE_GAMEPAD) return 0;
+    if (state == KEYCAP_GOT && control) *control = g_keycap_control;
+    __atomic_store_n(&g_keycap, KEYCAP_OFF, __ATOMIC_RELEASE);
+    return state == KEYCAP_GOT ? 1 : state == KEYCAP_CANCEL ? -1 : -2;
 }
+static void keycap_from_wait(int state) {
+    int waiting = KEYCAP_WAIT;
+    __atomic_compare_exchange_n(&g_keycap, &waiting, state, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+static void keycap_cancel(void) { keycap_from_wait(KEYCAP_CANCEL); }
 /* the key's name for keyboard_map (a space is written as _), or NULL for a key that cannot be written */
 static const char* keycap_name(SDL_Scancode k) {
     const char* name = SDL_GetScancodeName(k);
@@ -682,21 +722,96 @@ static const char* keycap_name(SDL_Scancode k) {
         return NULL;
     return name;
 }
-static int keycap_event(const SDL_Event* e) {
-    if (e->type != SDL_EVENT_KEY_DOWN || __atomic_load_n(&g_keycap, __ATOMIC_ACQUIRE) != KEYCAP_WAIT) return 0;
-    if (e->key.repeat) return 1;
-    if (e->key.scancode == SDL_SCANCODE_ESCAPE) {
-        keycap_cancel();
-    } else if (!keybind_key_reserved(e->key.scancode)) {
-        const char* name = keycap_name(e->key.scancode);
-        if (name) {
-            for (size_t i = 0; i <= strlen(name); ++i) g_keycap_name[i] = name[i] == ' ' ? '_' : name[i];
-            __atomic_store_n(&g_keycap, KEYCAP_GOT, __ATOMIC_RELEASE);
-        } else {
-            __atomic_store_n(&g_keycap, KEYCAP_UNNAMED, __ATOMIC_RELEASE);
+/* whether a gamepad capture waits for a control or its result is not taken yet: the pad is the capture's meanwhile */
+static int keycap_pad_hold(void) {
+    int state = __atomic_load_n(&g_keycap, __ATOMIC_ACQUIRE);
+    return (state == KEYCAP_WAIT || state == KEYCAP_GOT) &&
+           __atomic_load_n(&g_keycap_device, __ATOMIC_RELAXED) == INPUT_CAPTURE_GAMEPAD;
+}
+/* the trigger state of one pad, added below the threshold on its first event */
+static KeycapPad* keycap_pad(SDL_JoystickID id) {
+    for (int i = 0; i < g_keycap_pad_count; ++i)
+        if (g_keycap_pads[i].id == id) return &g_keycap_pads[i];
+    if (g_keycap_pad_count >= SNX_GAMEPADS) return NULL;
+    KeycapPad* pad = &g_keycap_pads[g_keycap_pad_count++];
+    pad->id = id;
+    pad->above[0] = pad->above[1] = 0;
+    return pad;
+}
+/* a pad that goes away leaves its state: a new pad takes a new id, so the table would fill up */
+static void keycap_pad_remove(SDL_JoystickID id) {
+    for (int i = 0; i < g_keycap_pad_count; ++i)
+        if (g_keycap_pads[i].id == id) {
+            g_keycap_pads[i] = g_keycap_pads[--g_keycap_pad_count];
+            return;
         }
+}
+static int keycap_event(const SDL_Event* e) {
+    const int waiting = __atomic_load_n(&g_keycap, __ATOMIC_ACQUIRE) == KEYCAP_WAIT;
+    const int trigger_axis = e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                             (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ||
+                              e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    /* a trigger's state is followed even while no capture waits, so its edge stays its own */
+    int trigger_index = 0, trigger_above = 0, trigger_was = 0;
+    KeycapPad* trigger_pad = NULL;
+    if (trigger_axis) {
+        trigger_index = e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? 0 : 1;
+        trigger_above = e->gaxis.value > SNX_PAD_TRIGGER;
+        trigger_pad = keycap_pad(e->gaxis.which);
+        trigger_was = trigger_pad != NULL ? trigger_pad->above[trigger_index] : trigger_above;
+        if (trigger_pad != NULL) trigger_pad->above[trigger_index] = trigger_above;
     }
-    return 1;
+    if (!waiting) return 0;
+    InputCaptureEvent event = {0};
+    event.device = __atomic_load_n(&g_keycap_device, __ATOMIC_RELAXED);
+    event.control = -1;
+    if (e->type == SDL_EVENT_KEY_DOWN) {
+        event.kind = INPUT_CAPTURE_EVENT_KEY_DOWN;
+        event.escaped = e->key.key == SDLK_ESCAPE;
+        event.reserved = keybind_key_reserved(e->key.scancode);
+        event.repeat = e->key.repeat;
+        event.f2 = e->key.key == SDLK_F2;
+    } else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.which != SDL_TOUCH_MOUSEID &&
+               e->button.button == SDL_BUTTON_LEFT) {
+        event.kind = INPUT_CAPTURE_EVENT_MOUSE_DOWN;
+    } else if (event.device == INPUT_CAPTURE_GAMEPAD && e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        event.kind = INPUT_CAPTURE_EVENT_PAD_BUTTON_DOWN;
+        event.guide = e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE;
+        event.control = snx_pad_of_button(e->gbutton.button);
+    } else if (event.device == INPUT_CAPTURE_GAMEPAD && e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        event.kind = INPUT_CAPTURE_EVENT_PAD_AXIS;
+        if (trigger_axis) {
+            event.trigger = 1;
+            event.control = trigger_index == 0 ? SNX_PAD_LT : SNX_PAD_RT;
+            event.above = trigger_above;
+            event.was_above = trigger_was;
+        } else {
+            event.above = abs(e->gaxis.value) >= KEYCAP_STICK_REST;
+        }
+    } else if (event.device == INPUT_CAPTURE_GAMEPAD && e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+        event.kind = INPUT_CAPTURE_EVENT_PAD_END;
+    } else {
+        event.kind = INPUT_CAPTURE_EVENT_OTHER;
+    }
+    switch (input_capture_decide(&event)) {
+        case INPUT_CAPTURE_CONSUME: return 1;
+        case INPUT_CAPTURE_CANCEL: keycap_cancel(); return 1;
+        case INPUT_CAPTURE_TAKE_KEY: {
+            const char* name = keycap_name(e->key.scancode);
+            if (name) {
+                for (size_t i = 0; i <= strlen(name); ++i) g_keycap_name[i] = name[i] == ' ' ? '_' : name[i];
+                keycap_from_wait(KEYCAP_GOT);
+            } else {
+                keycap_from_wait(KEYCAP_UNNAMED);
+            }
+            return 1;
+        }
+        case INPUT_CAPTURE_TAKE_CONTROL:
+            g_keycap_control = event.control;
+            keycap_from_wait(KEYCAP_GOT);
+            return 1;
+        default: return 0;
+    }
 }
 
 /* g_fullscreen follows the window: also set from the fullscreen events, for a change the window manager made */
@@ -1340,13 +1455,7 @@ static int menu_event(const SDL_Event* e) {
             default: break;
         }
     } else if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && input_mode_accept(mode, INPUT_CLASS_GAMEPAD)) {
-        /* the pads' presses act on the menu from the poll, with their sticks and the on-screen controls'; the button
-           map page waiting for one takes it as the control it is */
-        overlay_press(snx_pad_of_button(e->gbutton.button));
-    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && input_mode_accept(mode, INPUT_CLASS_GAMEPAD) &&
-               overlay_listening() && e->gaxis.value > SNX_PAD_TRIGGER &&
-               (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
-        overlay_press(e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? SNX_PAD_LT : SNX_PAD_RT);
+        /* the pads' presses act on the menu from the poll: a button stays out of the game while it shows */
     } else if (e->type == SDL_EVENT_MOUSE_WHEEL && input_mode_accept(mode, INPUT_CLASS_MOUSE)) {
         /* a notch up is a row up, as the system turns the wheel */
         if (overlay_shown()) overlay_scroll(-e->wheel.integer_y);
@@ -1871,6 +1980,7 @@ void video_poll(void) {
                 press_pad_held(e.gdevice.which, 1);
                 break;
             case SDL_EVENT_GAMEPAD_REMOVED:
+                keycap_pad_remove(e.gdevice.which);
                 gamepad_close(e.gdevice.which);
                 input_mode_pads_changed();
                 press_pads_held();
@@ -1949,6 +2059,12 @@ void video_poll(void) {
         pb = 0;
         pad[0] = pad[1] = pad[2] = pad[3] = 0;
     }
+    /* a waiting gamepad capture takes the pad: neither the menu nor the game sees it from the poll */
+    const int capture_pad = keycap_pad_hold();
+    if (capture_pad) {
+        pb = 0;
+        pad[0] = pad[1] = pad[2] = pad[3] = 0;
+    }
     if (!lx && !ly) {
         lx = pad0[0];
         ly = pad0[1];
@@ -2020,6 +2136,11 @@ void video_poll(void) {
             g_menu_held_extra[i] &= g_hle.hid.pad_extra[i].buttons;
             g_hle.hid.pad_extra[i].buttons &= ~g_menu_held_extra[i];
         }
+    }
+    if (capture_pad) {
+        /* the pad is the capture's until it ends, and its held buttons stay out until let go */
+        b = 0;
+        lx = ly = rx = ry = 0;
     }
     g_hle.hid.pad1.buttons = b;
     g_hle.hid.pad1.lx = lx;

@@ -799,6 +799,7 @@ void DrawPerformanceSettings() {
 }
 
 bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
+    EngineMenuInputPage(page == kPageKeyboard, page == kPageControllers);
     if (page == kPageDebug) {
         EngineMenuDrawDebugPage(frame);
         return true;
@@ -809,6 +810,10 @@ bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
     }
     if (page == kPageOnScreenControls) {
         EngineMenuDrawOnScreenControlsPage();
+        return false;
+    }
+    if (page == kPageControllers) {
+        EngineMenuDrawControllersPage(kControllersPageName, menu_open);
         return false;
     }
     md3::CardBegin("##page_card");
@@ -828,8 +833,6 @@ bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
         DrawSettingsPage(kMousePageName);
     } else if (page == kPageKeyboard) {
         EngineMenuDrawKeyboardPage(menu_open);
-    } else if (page == kPageControllers) {
-        EngineMenuDrawControllersPage(kControllersPageName);
     } else {
         md3::BodyText(PAGE_PLACEHOLDER);
     }

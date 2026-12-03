@@ -5,9 +5,10 @@
 // value comes from the decisions: the legacy menu without the Dear ImGui windows or with legacy_menu, the engine menu
 // only with imgui=1 and legacy_menu=0 and the windows running, no menu when they did not start, the physical face
 // positions (south = activate, east = back), and only the first finger driving the pointer.
-// The key capture rule (src/nx/gpu/vk/engine_menu_input.cpp): a capture stays while the Keyboard page draws in each
-// frame and the menu is open, stops in the first frame after a frame without the page or when the menu is not open, a
-// reset stops it, and a new start clears the note that the last key has no name. The save states' rules
+// The capture rule (src/nx/gpu/vk/engine_menu_input.cpp): a capture stays while its page draws in each frame and the
+// menu is open, stops in the first frame after a frame without the page or when the menu is not open, a reset stops
+// it, and a new start clears the note that the last key has no name. A button map row's chip names the control that
+// sends its button, "None" when no control does, and Clear is enabled only then. The save states' rules
 // (src/nx/gpu/vk/engine_menu_game.cpp): the slot names, the buttons of a slot from its copy, the dialogs' texts with
 // and without the auto backup, and the cells of the thumbnail atlas.
 
@@ -74,40 +75,103 @@ void CheckCellUv(int cell, float u0, float v0, float u1, float v1, const char* w
           what);
 }
 
-void CheckKeyCapture() {
-    EngineMenuKeyCapture capture{kEngineMenuKeyCaptureNone, false, false};
+void CheckCaptures() {
+    EngineMenuCapture capture{kEngineMenuCaptureNone, ENGINE_MENU_CAPTURE_NONE, false, false};
 
     /* a new start clears the note that the last key has no name */
     capture.unnamed = true;
-    EngineMenuKeyCaptureStart(capture, 3);
-    Check(capture.row == 3 && !capture.unnamed, "a new capture clears the no name note");
+    EngineMenuCaptureStart(capture, ENGINE_MENU_CAPTURE_KEYBOARD, 3);
+    Check(capture.row == 3 && capture.device == ENGINE_MENU_CAPTURE_KEYBOARD && !capture.unnamed,
+          "a new capture clears the no name note");
     Check(capture.drawn, "a new capture marks the page as drawn");
 
     /* an open menu marks the page as drawn and does not stop the capture */
-    Check(!EngineMenuKeyCaptureDrawn(capture, true), "an open menu does not stop the capture");
+    Check(!EngineMenuCaptureDrawn(capture, ENGINE_MENU_CAPTURE_KEYBOARD, true),
+          "an open menu does not stop the capture");
     Check(capture.drawn, "an open menu marks the page as drawn");
 
     /* the page draws in each frame: the capture stays */
-    Check(!EngineMenuKeyCaptureFrame(capture), "a capture stays while the page draws in each frame");
-    EngineMenuKeyCaptureDrawn(capture, true);
-    Check(!EngineMenuKeyCaptureFrame(capture), "a capture stays in the second drawn frame");
+    Check(!EngineMenuCaptureFrame(capture), "a capture stays while the page draws in each frame");
+    EngineMenuCaptureDrawn(capture, ENGINE_MENU_CAPTURE_KEYBOARD, true);
+    Check(!EngineMenuCaptureFrame(capture), "a capture stays in the second drawn frame");
 
     /* a running capture stops when the menu is not open */
-    Check(EngineMenuKeyCaptureDrawn(capture, false), "a running capture stops when the menu is not open");
+    Check(EngineMenuCaptureDrawn(capture, ENGINE_MENU_CAPTURE_KEYBOARD, false),
+          "a running capture stops when the menu is not open");
 
     /* the page does not draw: the next frame stops the capture */
-    Check(EngineMenuKeyCaptureFrame(capture), "a capture stops in the first frame after a frame with no draw");
-    EngineMenuKeyCaptureStop(capture);
-    Check(capture.row == kEngineMenuKeyCaptureNone, "a stopped capture waits for no key");
+    Check(EngineMenuCaptureFrame(capture), "a capture stops in the first frame after a frame with no draw");
+    EngineMenuCaptureStop(capture);
+    Check(capture.row == kEngineMenuCaptureNone, "a stopped capture waits for no key");
 
     /* no capture with the menu not open does not stop */
-    Check(!EngineMenuKeyCaptureDrawn(capture, false), "no capture with the menu not open does not stop");
+    Check(!EngineMenuCaptureDrawn(capture, ENGINE_MENU_CAPTURE_KEYBOARD, false),
+          "no capture with the menu not open does not stop");
+
+    /* a gamepad capture waits on the Controllers page only */
+    EngineMenuCaptureStart(capture, ENGINE_MENU_CAPTURE_GAMEPAD, 5);
+    Check(capture.row == 5 && capture.device == ENGINE_MENU_CAPTURE_GAMEPAD, "a gamepad capture names its row");
+    capture.drawn = false;
+    Check(!EngineMenuCaptureDrawn(capture, ENGINE_MENU_CAPTURE_KEYBOARD, true),
+          "the keyboard page does not keep a gamepad capture");
+    Check(EngineMenuCaptureFrame(capture), "a gamepad capture stops when its page did not draw");
+    EngineMenuCaptureStart(capture, ENGINE_MENU_CAPTURE_GAMEPAD, 5);
+    Check(!EngineMenuCaptureDrawn(capture, ENGINE_MENU_CAPTURE_GAMEPAD, true),
+          "a drawn Controllers page does not stop the gamepad capture");
+    Check(capture.drawn, "a drawn Controllers page marks the capture as drawn");
+    Check(EngineMenuCaptureDrawn(capture, ENGINE_MENU_CAPTURE_GAMEPAD, false),
+          "a gamepad capture stops when the menu is not open");
 
     /* a reset stops the capture */
-    EngineMenuKeyCaptureStart(capture, 1);
-    EngineMenuKeyCaptureReset(capture);
-    Check(capture.row == kEngineMenuKeyCaptureNone && !capture.drawn && !capture.unnamed,
+    EngineMenuCaptureStart(capture, ENGINE_MENU_CAPTURE_KEYBOARD, 1);
+    EngineMenuCaptureReset(capture);
+    Check(capture.row == kEngineMenuCaptureNone && capture.device == ENGINE_MENU_CAPTURE_NONE && !capture.drawn &&
+              !capture.unnamed,
           "a reset stops the capture");
+}
+
+void CheckPadRows() {
+    SnxPadMap map{};
+    for (int control = 0; control < SNX_PAD_CONTROLS; ++control) map.bit[control] = SNX_PAD_NONE;
+    map.bit[SNX_PAD_SOUTH] = SNX_PAD_BUTTONS - 1;
+    map.bit[SNX_PAD_EAST] = 0;
+    Check(std::strcmp(EngineMenuPadChipText(&map, SNX_PAD_BUTTONS - 1), "A") == 0,
+          "a chip names the control that sends the button");
+    Check(std::strcmp(EngineMenuPadChipText(&map, 0), "B") == 0, "a chip names the other control");
+    const struct {
+        int control;
+        const char* text;
+    } kDpad[] = {{SNX_PAD_UP, "D-pad Up"},
+                 {SNX_PAD_DOWN, "D-pad Down"},
+                 {SNX_PAD_LEFT, "D-pad Left"},
+                 {SNX_PAD_RIGHT, "D-pad Right"}};
+    for (const auto& dpad : kDpad) {
+        SnxPadMap one{};
+        for (int control = 0; control < SNX_PAD_CONTROLS; ++control) one.bit[control] = SNX_PAD_NONE;
+        one.bit[dpad.control] = 0;
+        Check(std::strcmp(EngineMenuPadChipText(&one, 0), dpad.text) == 0, "a chip names the D-pad in words");
+    }
+    Check(std::strcmp(EngineMenuPadChipText(&map, SNX_PAD_BUTTONS - 2), "None") == 0,
+          "a button that no control sends has no chip");
+    Check(EngineMenuPadClearEnabled(&map, SNX_PAD_BUTTONS - 1), "Clear is enabled while a control sends the button");
+    Check(!EngineMenuPadClearEnabled(&map, SNX_PAD_BUTTONS - 2), "Clear is disabled when no control sends it");
+    Check(std::strcmp(EngineMenuPadChipText(nullptr, 0), "None") == 0, "no map has no chip");
+    Check(!EngineMenuPadClearEnabled(nullptr, 0), "no map has no Clear");
+}
+
+/* The pure lookup of the Clear path (snx_pad_map_find): the control that sends the button in the map that the locked
+   write uses, so a reload that moves the button clears its new control, not the one the page showed. */
+void CheckPadClearLookup() {
+    SnxPadMap map{};
+    for (int control = 0; control < SNX_PAD_CONTROLS; ++control) map.bit[control] = SNX_PAD_NONE;
+    map.bit[SNX_PAD_SOUTH] = 0; /* A */
+    Check(snx_pad_map_find(&map, 0) == SNX_PAD_SOUTH, "the lookup returns the control that sends the button");
+
+    map.bit[SNX_PAD_SOUTH] = 0; /* A after the reload */
+    map.bit[SNX_PAD_EAST] = 1;  /* B */
+    Check(snx_pad_map_find(&map, 1) == SNX_PAD_EAST, "after a remap the lookup returns the new control of the button");
+
+    Check(snx_pad_map_find(&map, 2) == SNX_PAD_NONE, "a button on no control has no lookup result");
 }
 
 // The keys of the Debug section of settings.txt, but imgui, legacy_menu and
@@ -351,6 +415,61 @@ void CheckOnScreenControls() {
     EngineMenuControlsSetAll(nullptr, true);
 }
 
+// The Controllers page's pure rules (src/nx/gpu/vk/engine_menu_input.cpp): the player selector's items, the swap and
+// rumble value mappings, and the first change of a player's map row.
+void CheckControllersPage() {
+    char text[64];
+    EngineMenuPlayerItem(0, nullptr, text, sizeof text);
+    Check(std::strcmp(text, "All players") == 0, "All players is the first item");
+    EngineMenuPlayerItem(1, "Xbox Controller", text, sizeof text);
+    Check(std::strcmp(text, "Player 1 - Xbox Controller") == 0, "a player's item names its controller");
+    EngineMenuPlayerItem(8, nullptr, text, sizeof text);
+    Check(std::strcmp(text, "Player 8 - No controller") == 0, "a player with no controller says so");
+    EngineMenuPlayerItem(2, "", text, sizeof text);
+    Check(std::strcmp(text, "Player 2 - No controller") == 0, "an empty name is no controller");
+    EngineMenuPlayerItem(0, nullptr, nullptr, 0);
+
+    // Swap A/B: -1 As All, 0 Off, 1 On, in the dropdown's order.
+    Check(EngineMenuSwapIndex(-1) == 0 && EngineMenuSwapIndex(0) == 1 && EngineMenuSwapIndex(1) == 2,
+          "the swap dropdown's three values");
+    Check(EngineMenuSwapIndex(-4) == 0 && EngineMenuSwapIndex(4) == 2, "a swap value out of range clamps");
+    Check(EngineMenuSwapValue(0) == -1 && EngineMenuSwapValue(1) == 0 && EngineMenuSwapValue(2) == 1,
+          "the swap dropdown's values back");
+    Check(EngineMenuSwapValue(-1) == -1 && EngineMenuSwapValue(3) == 1, "a swap index out of range clamps");
+
+    // Rumble: -10 As All (source 0), 0 to 100 Own (source 1); Own starts from the every-player value.
+    Check(EngineMenuRumbleSource(-10) == 0 && EngineMenuRumbleSource(0) == 1 && EngineMenuRumbleSource(100) == 1,
+          "the rumble source's two states");
+    Check(EngineMenuRumbleValue(0, 50, 100) == -10, "As All is -10 whatever the player's value");
+    Check(EngineMenuRumbleValue(1, -10, 60) == 60, "Own starts from the every-player value");
+    Check(EngineMenuRumbleValue(1, 40, 60) == 40, "Own keeps the player's value");
+
+    // The first change of a row: without an own map the player's map becomes a full copy of the every-player one.
+    SnxPadMap shown;
+    snx_pad_map_position(&shown);
+    shown.bit[SNX_PAD_SOUTH] = SNX_PAD_BUTTONS - 1; // Down, where the position sends B
+    SnxPadMap own;
+    int has_own = 0;
+    EngineMenuPlayerMapEdit(&own, &has_own, &shown, 0, SNX_PAD_LT, SNX_PAD_NONE);
+    Check(has_own == 1, "a change makes the map the player's own");
+    for (int control = 0; control < SNX_PAD_CONTROLS; ++control)
+        Check(own.bit[control] != SNX_PAD_UNSET, "a change copies the whole map");
+    Check(own.bit[SNX_PAD_LT] == SNX_PAD_NONE, "the changed row takes its button");
+    Check(own.bit[SNX_PAD_SOUTH] == SNX_PAD_BUTTONS - 1, "the other rows keep the every-player map");
+    Check(own.bit[SNX_PAD_EAST] == shown.bit[SNX_PAD_EAST], "the other rows keep the every-player map");
+
+    // With the swap, the shown map has A and B swapped; the own map is kept without the swap.
+    snx_pad_map_position(&shown);
+    Check(shown.bit[SNX_PAD_SOUTH] == 1 && shown.bit[SNX_PAD_EAST] == 0, "the position sends B south and A east");
+    snx_pad_map_swap_ab(&shown);
+    Check(shown.bit[SNX_PAD_SOUTH] == 0 && shown.bit[SNX_PAD_EAST] == 1, "the shown map has A and B swapped");
+    EngineMenuPlayerMapEdit(&own, &has_own, &shown, 1, SNX_PAD_SOUTH, 0);
+    Check(own.bit[SNX_PAD_SOUTH] == 1, "the own map keeps south without the swap");
+    Check(own.bit[SNX_PAD_EAST] == 0, "the own map keeps east without the swap");
+
+    EngineMenuPlayerMapEdit(nullptr, nullptr, nullptr, 0, 0, 0);
+}
+
 } // namespace
 
 int main() {
@@ -428,11 +547,14 @@ int main() {
     CheckTrigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0, ImGuiKey_GamepadL2, false, "left trigger up");
     CheckTrigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767, ImGuiKey_GamepadR2, true, "right trigger down");
 
-    CheckKeyCapture();
+    CheckCaptures();
+    CheckPadRows();
+    CheckPadClearLookup();
     CheckDebugPage();
     CheckGamePage();
     CheckSaveStates();
     CheckOnScreenControls();
+    CheckControllersPage();
 
     std::puts("engine_menu: ok");
     return 0;

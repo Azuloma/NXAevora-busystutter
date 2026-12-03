@@ -615,6 +615,7 @@ add_executable(snx-test-engine-menu engine_menu_pure.cpp "${PROJECT_SOURCE_DIR}/
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_controls.cpp"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_debug.cpp"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_game.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/utilities/pad_map.c"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_input.cpp")
 set_target_properties(snx-test-engine-menu PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(snx-test-engine-menu PRIVATE ENGINE_MENU_PURE_TEST)
@@ -922,6 +923,14 @@ add_executable(snx-test-input-mode input_mode_pure.c "${PROJECT_SOURCE_DIR}/src/
 snx_test_target(snx-test-input-mode 11)
 target_include_directories(snx-test-input-mode PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME input_mode COMMAND snx-test-input-mode)
+
+# The capture's pure rules (src/nx/runtime/platform/input_capture.c): what one event is to a waiting key or gamepad
+# capture.
+add_executable(snx-test-input-capture input_capture_pure.c
+    "${PROJECT_SOURCE_DIR}/src/nx/runtime/platform/input_capture.c")
+snx_test_target(snx-test-input-capture 11)
+target_include_directories(snx-test-input-capture PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME input_capture COMMAND snx-test-input-capture)
 
 if(TARGET SDL3::SDL3)
     add_executable(snx-test-keybind keybind.c "${PROJECT_SOURCE_DIR}/src/nx/runtime/platform/backend/keybind.c")

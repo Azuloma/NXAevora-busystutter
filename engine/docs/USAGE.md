@@ -702,16 +702,16 @@ type, range and help, tab-separated. Every setting, the recompiler's too, is des
 | `touch` | `2` | The game's touch screen: `2` fingers and the mouse's left button, `1` fingers, `0` off |
 | `controls` | `0` | The [on-screen controls](#on-screen-controls) shown |
 | `controls_snap`, `controls_scale`, `controls_opacity`, `controls_rel_center`, `controls_dpad_slide`, `controls_haptics` | `0`, `50`, `100`, `1`, `1`, `1` | As [On-screen controls](#on-screen-controls) describes them. `controls_scale` runs from `0` to `100` for 50% to 150% |
-| `gamepad_swap_ab` | `0` | `1` swaps a gamepad's A and B. `0` sends A, B, X and Y where the console's are |
-| `gamepad_map` | none | The player's map over that, below |
-| `gamepad_deadzone` | `20` | The sticks' dead zone, in percent of their travel (`0` to `90`) |
-| `gamepad_rumble` | `100` | How strongly gamepads vibrate when the game asks, in percent. `0` is never |
-| `gamepad_background` | `0` | `1` keeps gamepads playing while the window is not focused |
-| `gamepad_joycon_pair` | `1` | `1` plays a left and right Joy-Con together, `0` separately. Restart the game after changing it |
+| `gamepad_swap_ab` | `0` | `1` swaps a gamepad's A and B. `0` sends A, B, X and Y where the console's are. The Controllers page of the engine menu sets it for all players |
+| `gamepad_map` | none | The map of every player, which the Controllers page of the engine menu sets. A player's own map goes over it. The text below says what the map does |
+| `gamepad_deadzone` | `20` | The sticks' dead zone, in percent of their travel (`0` to `90`). The Controllers page sets it for all players |
+| `gamepad_rumble` | `100` | How strongly gamepads vibrate when the game asks, in percent. `0` is never. The Controllers page sets it for all players |
+| `gamepad_background` | `0` | `1` keeps gamepads playing while the window is not focused. The Controllers page sets it for all players |
+| `gamepad_joycon_pair` | `1` | `1` plays a left and right Joy-Con together, `0` separately. Restart the game after changing it. The Controllers page sets it for all players |
 | `gamepad_p<N>_device` (N from 1 to 8) | empty | Player N's controller: empty takes the next to connect, else its SDL GUID as the log names it, `/2` after it for the second of two alike |
 | `gamepad_p<N>_connected` | `1` | `0`: the game never sees player N. It always sees player 1, which the keyboard drives |
 | `gamepad_p<N>_type` | `0` | The controller the game sees for player N: `0` as it is, `1` Pro Controller, `2` two Joy-Cons, `3` a left Joy-Con, `4` a right one |
-| `gamepad_p<N>_swap_ab`, `gamepad_p<N>_rumble`, `gamepad_p<N>_map` | `-1`, `-10`, empty | Player N's own `gamepad_swap_ab`, `gamepad_rumble` and `gamepad_map`; at these values, every player's |
+| `gamepad_p<N>_swap_ab`, `gamepad_p<N>_rumble`, `gamepad_p<N>_map` | `-1`, `-10`, empty | Player N's own `gamepad_swap_ab`, `gamepad_rumble` and `gamepad_map`; at these values, every player's. The Controllers page sets them for the player that is picked |
 | `log` | `1` | Log detail. `2` logs everything, which adds runtime overhead |
 | `auto_stub_ipc` | `1` | A service command the runtime doesn't know answers success, logged as `[undeclared]`, and a service it doesn't have answers every command that way. `0` answers them with the console's UnknownCommandId instead, which shows the gap where the game makes the call |
 | `diag` | `0` | `1` saves the data of each new compute shader to `captures/compute`, and each new shader's snx-shaderc corpus entry to `captures/shaders`, for debugging |
@@ -739,11 +739,14 @@ renderer does not render splitters, voice biquad filters, or the delay, reverb a
 
 SDL gamepads send A, B, X and Y where the console's are (A right, B bottom, X top, Y left), as emulators do;
 `gamepad_swap_ab=1` swaps A and B. `gamepad_map` sets what any control sends, a control by where it sits and the
-button it sends, as `south:B east:A lt:ZL`; the ones it leaves out send the button in their place. The sticks'
-dead zone in `gamepad_deadzone` and the game's vibration as strong as `gamepad_rumble` (both in percent), and with
-`gamepad_background=1` still play while the window is not focused; the game's menu (Home, F2) sets them under
-*Controllers*, which names the pads connected; its *Player* row shows every player's settings (*All*) or one
-player's own Swap A/B, Vibration and Button map. Each connected gamepad uses its own player slot, up to eight.
+button it sends, as `south:B east:A lt:ZL`; the ones it leaves out send the button in their place. The sticks' dead
+zone in `gamepad_deadzone` and the game's vibration as strong as `gamepad_rumble` (both in percent), and with
+`gamepad_background=1` still play while the window is not focused. The Controllers page of the engine menu sets these
+for all players. The engine menu opens with F2, or with the Guide button of a gamepad
+([Open and close](../../docs/dev/ui/engine-menu.md#2-open-and-close)). Its *Player* dropdown picks *All players* or one
+player. For one player, the page sets that player's own *Swap A and B*, *Rumble source* and *Rumble*, and the player's
+own button map. A player's own map goes over the map of all players, and *Use the All map* deletes it. Each connected
+gamepad uses its own player slot, up to eight.
 Keyboard and on-screen controls also drive player one.
 `gamepad_joycon_pair=1` makes SDL combine a left and right Joy-Con. Set it to `0` to expose them separately and
 restart the game after changing it.
@@ -762,7 +765,7 @@ GUID,My Controller,a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,rightx:a2,righty:a3,pla
 
 Replace `GUID` and each binding with values for the device, and `Linux` with `Windows` or `FreeBSD`
 where it runs: SDL takes a line of the file only with its own platform. This SDL mapping selects physical joystick
-controls; `gamepad_map` instead selects which Switch buttons the mapped controls send. The game log reports every
+controls; `gamepad_map`, which the Controllers page sets, instead selects which Switch buttons the mapped controls send. The game log reports every
 detected joystick, whether it has an SDL mapping, and any gamepad open error. On Linux, installing
 `dist/72-scarletnx-input.rules` in `/etc/udev/rules.d/` grants desktop seat access to joystick event nodes and to
 the hidraw nodes of the console's controllers, for Joy-Con features. Reload udev rules and reconnect the controller
