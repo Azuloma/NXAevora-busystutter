@@ -12,6 +12,7 @@
 #include "nx/gpu/gpu.h"
 #include "nx/gpu/perf_times.h"
 #include "nx/gpu/vk/vk.h"
+#include "nx/gpu/vk/land_sections.h"
 #include "nx/runtime/platform/plat.h"
 #include "common/utilities/common.h"
 #include "nx/runtime/platform/backend.h"
@@ -280,12 +281,38 @@ static void timeline_wait(u64 value, int site) {
     gpu_wait_note(NULL, 0);
     if (t0) perf_time_add(&g_perf, site, plat_ns() - t0);
 }
-/* the storage results of every submission up to value, which has finished, land in guest memory, in order */
-static void land_through(u64 value) {
-    while (g_landed < value) {
-        vk_buf_frame_done(++g_landed);
-        vk_gfx_image_frame_done(g_landed);
-    }
+typedef struct {
+    int gap; /* 1: this landing may let go of vk_lock for a waiting thread */
+} LandCtx;
+static int land_one_result(void* ctx, u64 frame) {
+    (void)ctx;
+    return vk_buf_frame_land_one(frame);
+}
+static void land_frame_end(void* ctx, u64 frame) {
+    (void)ctx;
+    vk_gfx_image_frame_done(frame);
+}
+/* A gap only for the release thread: it has no state in progress at the call (release.c:188).
+   The other callers are inside a recycle or a submit: a gap there would let another thread
+   recycle or record the half-recycled slot. */
+static int land_may_yield(void* ctx) {
+    const LandCtx* c = ctx;
+    return c->gap && vk_lock_depth() == 1 && vk_lock_waiters() > 0;
+}
+static void land_yield(void* ctx) {
+    (void)ctx;
+    vk_lock_handoff();
+}
+static _Thread_local int t_landing; /* this thread's landing: a nested one lands nothing */
+/* the storage results of every submission up to value, which has finished, land in guest memory, in order.
+   A nested call on the same thread lands nothing: no path calls land_through inside a landing. */
+static void land_through(u64 value, int gap) {
+    static const LandOps ops = {land_one_result, land_frame_end, land_may_yield, land_yield};
+    LandCtx ctx = {gap};
+    if (t_landing) return;
+    t_landing = 1;
+    land_frames_through(&g_landed, value, &ops, &ctx);
+    t_landing = 0;
 }
 
 /* the frame's previous use is done, its results landed and what it held freed, before it records again */
@@ -294,7 +321,7 @@ static void frame_recycle(Frame* f) {
     SNX_ZONE(z, "vk frame recycle");
     if (done) {
         timeline_wait(done, PT_TL_RECYCLE);
-        land_through(done);
+        land_through(done, 0);
         f->last = 0;
         f->hold = 0;
     }
@@ -523,7 +550,7 @@ static void submit(const VkSemaphoreSubmitInfo* xw, const VkSemaphoreSubmitInfo*
     u64 done = 0;
     if (land && VK_OK(vkGetSemaphoreCounterValue(g_vk.dev, g_gsem, &done))) {
         if (g_perf_times) perf_sub_seen(&g_perf, done, plat_ns());
-        land_through(done < g_gval ? done : g_gval);
+        land_through(done < g_gval ? done : g_gval, 0);
     }
     SNX_ZONE_END(z_submit);
 }
@@ -559,7 +586,7 @@ void vk_finish(void) {
     perf_submit_why(SW_FINISH);
     vk_submit(VK_NULL_HANDLE, 0, VK_NULL_HANDLE);
     timeline_wait(g_gval, PT_TL_FINISH);
-    land_through(g_gval);
+    land_through(g_gval, 0);
     g_vk_finishes++;
     g_vk_finish_ns += plat_ns() - t0;
 }
@@ -615,7 +642,9 @@ int vk_submit_completed(u64* done) {
     return g_gsem && vkGetSemaphoreCounterValue(g_vk.dev, g_gsem, done) == VK_SUCCESS;
 }
 void vk_wait_submit(u64 value) { timeline_wait(value, PT_TL_SUBMIT); }
-void vk_land_through(u64 value) { land_through(value < g_gval ? value : g_gval); }
+void vk_land_through(u64 value) { land_through(value < g_gval ? value : g_gval, 0); }
+/* the release thread's landing, the only one that may let go of vk_lock for a waiting thread */
+void vk_land_through_release(u64 value) { land_through(value < g_gval ? value : g_gval, 1); }
 u64 vk_frame_id(void) { return g_frame_id; }
 void vk_frame_hold(u64 frame_id) {
     if (frame_id + 1 != g_frame_id) return; /* this frame's own rings, or an older frame's, landed when reused */

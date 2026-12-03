@@ -591,6 +591,118 @@ static void check_abort(void) {
     free_owned();
     g_perf_compare = 0;
 }
+/* a half-landed frame: two results of one frame over the same bytes (or an overlap), the second composed over the
+   first. One vk_buf_frame_land_one call lands the first; the second stays in g_out with its baseline rebased, and
+   then lands the composed result. */
+static GfxOut* half_result(u64 addr, u32 size, u64 frame) {
+    const u32 npages = (u32)(((addr + size - 1) >> 12) - (addr >> 12) + 1);
+    GfxOut* o = calloc(1, sizeof *o + 2 * (size_t)npages * sizeof(u64) + size);
+    assert(o);
+    o->pages = (u64*)(o + 1);
+    o->vmap = o->pages + npages;
+    o->npages = npages;
+    o->org = (u8*)(o->vmap + npages);
+    for (u32 i = 0; i < npages; i++) o->pages[i] = o->vmap[i] = (addr >> 12) + i;
+    o->addr = addr;
+    o->size = size;
+    o->frame = frame;
+    o->mem = (VmaAllocation)(uintptr_t)1;
+    o->ptr = own(malloc(size));
+    memcpy(o->org, guest + addr, size);
+    memcpy(o->ptr, o->org, size);
+    return o;
+}
+static void half_setup(void) {
+    g_perf_compare = 2; /* the index: gfx_gpu_src's walks go over it */
+    g_perf_landing = g_landing_masked = 0;
+    g_perf_times = g_perf_probes = 0;
+    build(0x2a, 0);
+    memset(guest, 0, GUEST);
+    g_out = g_out_tail = g_prep = g_prep_tail = NULL;
+    g_gfx_any = g_out_landing = g_walk_depth = 0, g_walk_lost = 0;
+    g_chg_for = NULL;
+}
+static GfxOut* half_commit(GfxOut* o) {
+    walk_add(o);
+    o->in_out = 1;
+    if (g_out_tail)
+        g_out_tail->next = o;
+    else
+        g_out = o;
+    g_out_tail = o;
+    g_gfx_any = 1;
+    return o;
+}
+/* the range's pending result in gfx_gpu_src's candidate list, if any */
+static GfxOut* half_candidate(u64 addr, u64 len) {
+    RangePages q;
+    range_pages(addr, len, &q);
+    src_index(&q);
+    GfxOut* seen = NULL;
+    u32 at;
+    for (GfxOut* o = src_first(&at); o; o = src_next(o, &at))
+        if (out_meets_range(o, addr, len, &q)) seen = o;
+    return seen;
+}
+/* the first call removes the head result; the second stays in g_out with its baseline rebased */
+static void check_half_land_head(void) {
+    half_setup();
+    const u64 addr = 0x2000;
+    GfxOut* e = half_result(addr, 64, 3);
+    GfxOut* o = half_result(addr + 32, 64, 3);
+    memset(e->ptr, 0x11, e->size);
+    memset(o->ptr, 0x22, o->size);
+    o->composed = 1;
+    half_commit(e);
+    half_commit(o);
+    assert(vk_buf_frame_land_one(3) == 1);
+    assert(g_out == o && g_out_tail == o && !o->next && g_gfx_any);
+    for (u32 i = 0; i < 32; i++) assert(o->org[i] == 0x11); /* e's bytes: o's baseline over the overlap */
+    for (u32 i = 32; i < 64; i++) assert(o->org[i] == 0);
+    for (u32 i = 0; i < 64; i++) assert(guest[addr + i] == 0x11);
+    assert(half_candidate(o->addr, o->size) == o); /* gfx_gpu_src's list still holds it */
+    assert(vk_buf_frame_land_one(3) == 1);
+    assert(!g_out && !g_out_tail && !g_gfx_any);
+    for (u32 i = 0; i < 32; i++) assert(guest[addr + i] == 0x11); /* first, then second over it */
+    for (u32 i = 32; i < 96; i++) assert(guest[addr + i] == 0x22);
+    assert(vk_buf_frame_land_one(3) == 0);
+    g_perf_compare = 0;
+    printf("vulkan_compare: half-landed frame, head removed first\n");
+    free_owned();
+}
+/* the same, but the removal that leaves a half frame is g_out_tail's: a result of another frame before it */
+static void check_half_land_tail(void) {
+    half_setup();
+    const u64 addr = 0x2000;
+    GfxOut* e = half_result(addr, 64, 3);
+    GfxOut* o = half_result(addr + 32, 64, 3);
+    GfxOut* x = half_result(0x4000, 32, 4);
+    memset(e->ptr, 0x11, e->size);
+    memset(o->ptr, 0x22, o->size);
+    o->composed = 1;
+    half_commit(e);
+    half_commit(o);
+    assert(vk_buf_frame_land_one(3) == 1); /* e: o is now the frame's only result */
+    assert(g_out == o && g_out_tail == o && !o->next && g_gfx_any);
+    for (u32 i = 0; i < 32; i++) assert(o->org[i] == 0x11); /* e's bytes: o's baseline over the overlap */
+    for (u32 i = 32; i < 64; i++) assert(o->org[i] == 0);
+    for (u32 i = 0; i < 64; i++) assert(guest[addr + i] == 0x11);
+    walk_add(x);
+    x->in_out = 1;
+    x->next = o;
+    g_out = x; /* o stays g_out_tail */
+    assert(g_out_tail == o);
+    assert(vk_buf_frame_land_one(3) == 1); /* o: g_out_tail, with x before it */
+    assert(g_out == x && g_out_tail == x && !x->next && g_gfx_any);
+    for (u32 i = 0; i < 32; i++) assert(guest[addr + i] == 0x11);
+    for (u32 i = 32; i < 96; i++) assert(guest[addr + i] == 0x22);
+    for (u32 i = 0; i < 32; i++) assert(guest[0x4000 + i] == 0);
+    assert(vk_buf_frame_land_one(4) == 1); /* x */
+    assert(!g_out && !g_out_tail && !g_gfx_any);
+    g_perf_compare = 0;
+    printf("vulkan_compare: half-landed frame, tail removed\n");
+    free_owned();
+}
 int main(void) {
     check_level2();
     check_found();
@@ -600,6 +712,8 @@ int main(void) {
     check_pool();
     check_bound();
     check_abort();
+    check_half_land_head();
+    check_half_land_tail();
     printf("vulkan_compare: all checks passed\n");
     return 0;
 }
@@ -641,7 +755,12 @@ def main():
     body += between(buffer, "static GfxOut** g_scand;", "/* kind: the caller")
     for sig in ("static void out_rebase_later(", "static void cap_step("):
         body += function(buffer, sig)
-    body += "static void land_count(GfxOut* d) { (void)d; }\nstatic void land_copy(void) {}\n"  # PERF-35's, apart
+    # PERF-35's per-frame probe stays apart: the landing's behavior does not use it
+    body += "static VmaAllocation g_inv_mem;\nstatic u64 g_inv_frame;\n"
+    body += "static void land_count_frame(u64 frame) { (void)frame; }\nstatic void land_copy(void) {}\n"
+    body += "static void frame_probe_begin(u64 frame) { (void)frame; }\n"
+    body += "static void frame_probe_end(u64 frame) { (void)frame; }\n"
+    body += function(buffer, "int vk_buf_frame_land_one(")
     body += function(buffer, "void vk_buf_frame_done(")
     body += "#undef malloc\n#undef realloc\n" + TESTS
     cc = sys.argv[1:] or ["cc", "-std=gnu11", "-O2"]

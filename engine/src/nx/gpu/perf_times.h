@@ -72,6 +72,7 @@ enum {
     PC_SRC_UNKNOWN,  /* of those, ones whose result's last writer was not kept (the table's slot taken) */
     PC_REL_DEPTH,    /* releases queued and not yet performed when a present's increment was queued */
     PC_WIN_OUTPUTS,  /* storage outputs the release thread landed inside a tail's window */
+    PC_VKLOCK_HANDOFFS, /* vk_lock handoffs: a hold of the outermost depth let go for a waiter (device.c) */
     PC_SRC_WALKS,    /* gfx_gpu_src calls past pend_hit (PT_SRC_WALK's) */
     PC_SRC_RESULTS,  /* the pending results those walked, the first walk's */
     /* from here on printed as totals, not a frame's mean */

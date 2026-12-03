@@ -710,9 +710,10 @@ static int land_composed_on(const GfxOut* o, u64 page) {
         if (r->page == page && r->o != o && r->o->composed) return 1;
     return 0;
 }
-static void land_count(GfxOut* done) {
+static void land_count_frame(u64 frame) {
     g_land_n = 0;
-    for (GfxOut* o = done; o; o = o->next) {
+    for (GfxOut* o = g_out; o; o = o->next) {
+        if (o->frame != frame) continue;
         __atomic_fetch_add(&g_perf_handoff.land_results, 1, __ATOMIC_RELAXED);
         const u64 base = o->addr & ~4095ull, end = o->addr + o->size;
         for (u32 i = 0; i < o->npages; i++) {
@@ -759,97 +760,111 @@ static void land_copy(void) {
     __atomic_fetch_add(&g_perf_handoff.land_copy_ns, plat_ns() - t0, __ATOMIC_RELAXED);
     g_land_n = 0;
 }
-void vk_buf_frame_done(u64 frame) {
-    GfxOut *done = NULL, *done_tail = NULL;
-    for (GfxOut** pp = &g_out; *pp;) {
-        GfxOut* o = *pp;
-        if (o->frame != frame) {
-            pp = &o->next;
-            continue;
-        }
-        *pp = o->next;
-        o->next = NULL;
-        if (g_perf_compare == 2) o->wdepth = g_walk_depth + 1, o->in_out = 0; /* in this call's list, out of g_out */
-        if (done_tail)
-            done_tail->next = o;
-        else
-            done = o;
-        done_tail = o;
+static u64 g_probe_frame; /* PERF-35: the frame an outermost landing measures, 0 when none */
+/* the frame's per-frame probe at its first result: every result's bytes, before any of them is written */
+static void frame_probe_begin(u64 frame) {
+    if (!g_perf_probes || g_out_landing || g_probe_frame == frame) return;
+    g_probe_frame = frame;
+    land_count_frame(frame);
+}
+/* its last: the plain copy of the bytes, and the masked pass's counts */
+static void frame_probe_end(u64 frame) {
+    if (!g_perf_probes || g_probe_frame != frame) return;
+    land_copy();
+    for (int k = 0; k < LMS_N; k++) {
+        __atomic_fetch_add(&g_perf_handoff.land_steps[k], g_landing_mask[k], __ATOMIC_RELAXED);
+        g_landing_mask[k] = 0;
     }
-    g_out_tail = NULL;
-    for (GfxOut* o = g_out; o; o = o->next) g_out_tail = o;
-    g_gfx_any = g_out != NULL || done != NULL;
-    VmaAllocation invalidated = VK_NULL_HANDLE;
+    g_probe_frame = 0;
+}
+static VmaAllocation g_inv_mem; /* the allocation of the last invalidation, and the frame it served */
+static u64 g_inv_frame;
+/* Lands one result of frame: 1 when one did, 0 when none is left. Under vk_lock; every list is
+   consistent at the end, and g_gfx_any says whether g_out still holds a result. */
+int vk_buf_frame_land_one(u64 frame) {
+    GfxOut* prev = NULL;
+    GfxOut* o = g_out;
+    while (o && o->frame != frame) {
+        prev = o;
+        o = o->next;
+    }
+    if (!o) {
+        frame_probe_end(frame);
+        return 0;
+    }
+    frame_probe_begin(frame); /* before the result leaves g_out: the probe counts all of them */
+    if (prev)
+        prev->next = o->next;
+    else
+        g_out = o->next;
+    if (o == g_out_tail) g_out_tail = prev;
+    o->next = NULL;
+    if (g_perf_compare == 2) o->wdepth = g_walk_depth + 1, o->in_out = 0; /* out of g_out, in this landing */
     g_out_landing++;
     if (g_perf_compare == 2) g_walk_depth++;
-    const int land_probe = g_perf_probes && g_out_landing == 1 && done; /* PERF-35, the outermost landing only */
-    if (land_probe) land_count(done);
+    const int land_probe = g_perf_probes && g_out_landing == 1; /* PERF-35, the outermost landing only */
     const u64 loop0 = land_probe ? plat_ns() : 0;
-    while (done) {
-        GfxOut* o = done;
-        done = o->next;
-        walk_remove(o); /* it leaves the lists: no walk meets it now, a nested landing's neither */
-        u64 t = g_perf_times ? plat_ns() : 0, ns[PCL_STEPS] = {0}, walk[PCW_N] = {0}, runs_t = 0; /* PERF-27 */
-        if (o->mem != invalidated) {
-            if (!VK_OK(vmaInvalidateAllocation(g_vk.vma, o->mem, 0, VK_WHOLE_SIZE)))
-                fatal("Could not invalidate a graphics storage buffer after its frame completed");
-            invalidated = o->mem;
-        }
-        if (o->initial) {
-            if (!VK_OK(vmaInvalidateAllocation(g_vk.vma, o->initial_mem, 0, VK_WHOLE_SIZE)))
-                fatal("Could not invalidate a graphics storage buffer baseline");
-            memcpy(o->org, o->initial, o->size);
-            o->initial = NULL;
-        }
-        if (t) cap_step(&t, ns, PCL_INVALIDATE);
-        if (g_perf_compare == 2) { /* 1b: the write's own pass finds the changed runs, unless a landing nested */
-            const u32 gen = ++g_chg_gen; /* every filling of g_chg counts, a nested one of this kind too */
-            g_nchg = 0;
-            g_chg_lost = 0;
-            if (vk_write_changed_found(o->addr, o->ptr, o->org, o->size, chg_put, NULL) && g_chg_gen == gen)
-                g_chg_for = o;
-        } else
-            vk_write_changed(o->addr, o->ptr, o->org, o->size);
-        if (t) cap_step(&t, ns, PCL_WRITE);
-        out_pages(o, -1);
-        if (t) cap_step(&t, ns, PCL_PAGES);
-        out_rebase_later(o, done, &runs_t, t ? walk : NULL);
-        if (t) {
-            ns[PCL_RUNS] += runs_t - t;
-            t = runs_t;
-            cap_step(&t, ns, PCL_WALK);
-        }
-        if (copy_stats_on()) {
-            g_wb_outputs++;
-            g_wb_bytes += o->size;
-        }
-        if (g_perf_times) {
-            perf_count(&g_perf, PC_WB_OUTPUTS, 1);
-            perf_count(&g_perf, PC_WB_BYTES, o->size);
-            /* PERF-25: its own guest writes taken into write tracking first, so that only a later one shows */
-            if (g_ww > 0) (void)written_since_gva(o->addr, o->size, vk_ww_now());
-            perf_landed_add(g_perf_landed, o->addr, o->size, vk_frame_id(), o->frame_id, vk_submit_number(),
-                            gpu_mem_generation(), vk_ww_now()); /* PERF-22, under vk_lock */
-            cap_step(&t, ns, PCL_OTHER);
-            perf_caps_landed(&g_perf_caps, g_perf_release_thread, ns, walk);
-        }
-        if (g_perf_probes) {
-            perf_mem_free(&g_perf_mem, g_perf_release_thread, out_block(o->npages, o->size));
-            perf_sub_landed(&g_perf, o->frame, plat_ns()); /* PERF-33: a result of that submission */
-        }
-        free(o);
+    walk_remove(o); /* it leaves the lists: no walk meets it now, a nested landing's neither */
+    u64 t = g_perf_times ? plat_ns() : 0, ns[PCL_STEPS] = {0}, walk[PCW_N] = {0}, runs_t = 0; /* PERF-27 */
+    if (o->mem && (g_inv_mem != o->mem || g_inv_frame != frame)) { /* one call for each allocation and frame */
+        if (!VK_OK(vmaInvalidateAllocation(g_vk.vma, o->mem, 0, VK_WHOLE_SIZE)))
+            fatal("Could not invalidate a graphics storage buffer after its frame completed");
+        g_inv_mem = o->mem;
+        g_inv_frame = frame;
     }
-    if (land_probe) {
-        __atomic_fetch_add(&g_perf_handoff.land_loop_ns, plat_ns() - loop0, __ATOMIC_RELAXED);
-        land_copy();
-        for (int k = 0; k < LMS_N; k++) { /* the masked pass's counts, nested landings' too, under vk_lock */
-            __atomic_fetch_add(&g_perf_handoff.land_steps[k], g_landing_mask[k], __ATOMIC_RELAXED);
-            g_landing_mask[k] = 0;
-        }
+    if (o->initial) {
+        if (!VK_OK(vmaInvalidateAllocation(g_vk.vma, o->initial_mem, 0, VK_WHOLE_SIZE)))
+            fatal("Could not invalidate a graphics storage buffer baseline");
+        memcpy(o->org, o->initial, o->size);
+        o->initial = NULL;
     }
+    if (t) cap_step(&t, ns, PCL_INVALIDATE);
+    if (g_perf_compare == 2) { /* 1b: the write's own pass finds the changed runs, unless a landing nested */
+        const u32 gen = ++g_chg_gen; /* every filling of g_chg counts, a nested one of this kind too */
+        g_nchg = 0;
+        g_chg_lost = 0;
+        if (vk_write_changed_found(o->addr, o->ptr, o->org, o->size, chg_put, NULL) && g_chg_gen == gen)
+            g_chg_for = o;
+    } else
+        vk_write_changed(o->addr, o->ptr, o->org, o->size);
+    if (t) cap_step(&t, ns, PCL_WRITE);
+    out_pages(o, -1);
+    if (t) cap_step(&t, ns, PCL_PAGES);
+    out_rebase_later(o, NULL, &runs_t, t ? walk : NULL); /* the frame's later results are still in g_out */
+    if (t) {
+        ns[PCL_RUNS] += runs_t - t;
+        t = runs_t;
+        cap_step(&t, ns, PCL_WALK);
+    }
+    if (copy_stats_on()) {
+        g_wb_outputs++;
+        g_wb_bytes += o->size;
+    }
+    if (g_perf_times) {
+        perf_count(&g_perf, PC_WB_OUTPUTS, 1);
+        perf_count(&g_perf, PC_WB_BYTES, o->size);
+        /* PERF-25: its own guest writes taken into write tracking first, so that only a later one shows */
+        if (g_ww > 0) (void)written_since_gva(o->addr, o->size, vk_ww_now());
+        perf_landed_add(g_perf_landed, o->addr, o->size, vk_frame_id(), o->frame_id, vk_submit_number(),
+                        gpu_mem_generation(), vk_ww_now()); /* PERF-22, under vk_lock */
+        cap_step(&t, ns, PCL_OTHER);
+        perf_caps_landed(&g_perf_caps, g_perf_release_thread, ns, walk);
+    }
+    if (g_perf_probes) {
+        perf_mem_free(&g_perf_mem, g_perf_release_thread, out_block(o->npages, o->size));
+        perf_sub_landed(&g_perf, o->frame, plat_ns()); /* PERF-33: a result of that submission */
+    }
+    free(o);
+    if (loop0) __atomic_fetch_add(&g_perf_handoff.land_loop_ns, plat_ns() - loop0, __ATOMIC_RELAXED);
     g_out_landing--;
     if (g_perf_compare == 2) g_walk_depth--;
     g_gfx_any = g_out != NULL;
+    return 1;
+}
+/* the single-hold path: every result of a frame in one hold. Only the test harness uses it; the engine lands
+   one result for each vk_lock section with vk_buf_frame_land_one */
+void vk_buf_frame_done(u64 frame) {
+    while (vk_buf_frame_land_one(frame)) continue;
 }
 /* At the frame's submit: its storage results are copied into host-cached memory (vk_stage_back), where landing them
    compares bytes quickly. A result whose copy can't be allocated is read where the shader wrote it. */

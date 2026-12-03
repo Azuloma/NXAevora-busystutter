@@ -132,6 +132,8 @@ int vk_lock_depth(void); /* this thread's holds of vk_lock, 0 when it has none *
 void vk_unlock(void);
 int vk_trylock(void); /* vk_lock unless another thread holds it: 1 when taken */
 u32 vk_lock_owner(void); /* the thread (plat_tid) holding vk_lock, 0 when none */
+int vk_lock_waiters(void); /* threads inside vk_lock's contended path now */
+void vk_lock_handoff(void); /* give vk_lock to a waiter, then take it again (depth 1 only) */
 
 /* memory.c. vk_mem_init once the device exists, before the allocator (VMA's blocks are kept within the cap):
    sparse_queue is whether the graphics queue's family can bind sparse memory */
@@ -239,6 +241,8 @@ void vk_wait_submit(u64 value);  /* until the GPU has done that submission (any 
    vk_lock, before an ownership readback uses the graphics queue directly. */
 void vk_submit_for_readback(void);
 void vk_land_through(u64 value); /* the results of the submissions up to value, done, into guest memory (vk_lock) */
+/* the release thread's landing: like vk_land_through, and the only one that may let go of vk_lock for a waiter */
+void vk_land_through_release(u64 value);
 void vk_barrier(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect, VkPipelineStageFlags2 src_stage,
                 VkAccessFlags2 src_access, VkImageLayout from, VkPipelineStageFlags2 dst_stage,
                 VkAccessFlags2 dst_access, VkImageLayout to);
@@ -904,7 +908,8 @@ void vk_buf_before_write(u64 gva, u64 len);
 void vk_buf_land(void);
 void vk_buf_land_syncwait(void);
 void vk_buf_land_map(void);
-void vk_buf_frame_done(u64 frame);
+int vk_buf_frame_land_one(u64 frame); /* one result of frame into guest memory: 1 landed, 0 none left (vk_lock) */
+void vk_buf_frame_done(u64 frame);    /* every result of frame in one hold (vk_lock); only the test harness uses it */
 void vk_buf_host_barrier(VkCommandBuffer cb, u64 frame);
 void vk_buf_frame(void);
 /* Land GPU-written bytes only where guest memory still matches the shader's input snapshot. */
