@@ -974,13 +974,17 @@ int snx_main(int argc, char** argv) {
         /* masked stores in the landing (gpu/vk/landing.h), 3 by default, the only level left: 1 and 2 were removed */
         g_perf_landing = perf_level(landing, 3, 3);
         g_landing_masked = g_perf_landing && landing_masked_supported(); /* the CPU and OS check, once */
+        g_landing_avx2 = g_perf_landing && landing_avx2_supported();
         if (landing && (!strcmp(landing, "1") || !strcmp(landing, "2")))
             LOG("perf-landing: level %s was removed (research 19:31), storage results land as with it =0\n",
                 landing);
         if (g_perf_landing)
             LOG("perf-landing: on (level 3), storage results land %s\n",
-                g_landing_masked ? "with 64-byte masked stores (AVX-512BW)"
-                                 : "with word compares: no AVX-512BW on this CPU or OS");
+                g_landing_masked && g_landing_avx2
+                    ? "with 64-byte masked stores (AVX-512BW), 32-byte run masks (AVX2) without a host pointer"
+                    : g_landing_masked ? "with 64-byte masked stores (AVX-512BW)"
+                                       : g_landing_avx2 ? "with 32-byte run masks (AVX2)"
+                                                        : "with word compares: no AVX2 on this CPU or OS");
         if (g_perf_times)
             LOG("perf-times: on, a line every %u presents (SNX_ARCEUS_PERF_TIMES)%s\n", PERF_TIMES_WINDOW,
                 g_perf_times > 1 ? ", with the record of every byte as written" : "");

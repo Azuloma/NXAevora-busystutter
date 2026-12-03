@@ -71,7 +71,7 @@ static int write_changed(u64 addr, const u8* res, const u8* org, u32 size, Landi
             found = 1;
         } else if (g_landing_masked && dst)
             written = landing_masked(res, org, dst, size, landing_put, g_perf_times > 1 ? landing_note : NULL, &d);
-        else /* no AVX-512BW, or no contiguous host pointer: found a word at a time */
+        else /* no contiguous host pointer: landing_runs takes the AVX2 run pass when the CPU has it, else the word path */
             written = landing_runs(res, org, cur, size, landing_put, &d);
         changed = written != 0;
     }

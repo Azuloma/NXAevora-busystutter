@@ -536,6 +536,144 @@ static void test_chg(void) {
             CHECK(told.count == n && !memcmp(told.runs, want, n * sizeof *want));
         }
 }
+/* The AVX2 pass (landing.c runs_in_avx2) against a plain byte loop of the rule: the maximal runs where res differs
+   from org and cur still holds org, each put once its end is passed. Expected values come from this loop, not from
+   the code under test. */
+typedef struct {
+    Run runs[MAX];
+    uint32_t count;
+} AvxRuns;
+static void ref_runs(const uint8_t* res, const uint8_t* org, const uint8_t* cur, uint32_t size, AvxRuns* out) {
+    out->count = 0;
+    for (uint32_t i = 0; i < size;) {
+        if (res[i] != org[i] && cur[i] == org[i]) {
+            uint32_t j = i + 1;
+            while (j < size && res[j] != org[j] && cur[j] == org[j]) j++;
+            out->runs[out->count++] = (Run){i, j - i};
+            i = j;
+        } else {
+            i++;
+        }
+    }
+}
+static void avx_put(void* ctx, uint32_t from, uint32_t n) {
+    AvxRuns* o = ctx;
+    o->runs[o->count++] = (Run){from, n};
+}
+static void compare_avx2(const uint8_t* r, const uint8_t* o, const uint8_t* c, uint32_t size) {
+    static AvxRuns want, got;
+    got.count = 0;
+    ref_runs(r, o, c, size, &want);
+    uint64_t want_total = 0;
+    for (uint32_t i = 0; i < want.count; i++) want_total += want.runs[i].n;
+    const int saved = g_landing_avx2;
+    g_landing_avx2 = 1;
+    const uint64_t total = landing_runs(r, o, c, size, avx_put, &got);
+    g_landing_avx2 = saved;
+    CHECK(total == want_total);
+    CHECK(got.count == want.count);
+    CHECK(!memcmp(got.runs, want.runs, want.count * sizeof(Run)));
+}
+static uint8_t a_org[MAX + 32], a_res[MAX + 32], a_cur[MAX + 32];
+/* one case shape: no byte lands, a run across a 32-byte block end, a split run, a block with res == org between two
+   runs, every byte of a block landing, a run cut every seventh byte, and a run that ends at size */
+static void avx_fill(uint32_t size, uint32_t off, unsigned kind) {
+    uint8_t* o = a_org + off;
+    uint8_t* r = a_res + off;
+    uint8_t* c = a_cur + off;
+    for (uint32_t i = 0; i < size; i++) o[i] = (uint8_t)(i * 13 + off), r[i] = o[i], c[i] = o[i];
+    switch (kind) {
+    case 0:
+        for (uint32_t i = 0; i < size; i += 7) r[i] = (uint8_t)(o[i] ^ 0x11);
+        break;
+    case 1:
+        for (uint32_t i = 20; i < size && i < 50; i++) r[i] = (uint8_t)(o[i] ^ 0x22);
+        break;
+    case 2:
+        for (uint32_t i = 10; i < size && i < 40; i++) r[i] = (uint8_t)(o[i] ^ 0x22);
+        if (size > 25) c[25] = (uint8_t)(o[25] ^ 0x44);
+        break;
+    case 3:
+        for (uint32_t i = 0; i < size && i < 10; i++) r[i] = (uint8_t)(o[i] ^ 0x22);
+        for (uint32_t i = size > 10 ? size - 10 : size; i < size; i++) r[i] = (uint8_t)(o[i] ^ 0x22);
+        break;
+    case 4:
+        for (uint32_t i = 0; i < size; i++) r[i] = (uint8_t)(o[i] ^ 0x22);
+        break;
+    case 5:
+        for (uint32_t i = 0; i < size; i++) {
+            r[i] = (uint8_t)(o[i] ^ 0x22);
+            if (i % 7 == 0) c[i] = (uint8_t)(o[i] ^ 0x44);
+        }
+        break;
+    default:
+        for (uint32_t i = size > 12 ? size - 12 : 0; i < size; i++) r[i] = (uint8_t)(o[i] ^ 0x22);
+        break;
+    }
+}
+/* A block with res == org reads no cur byte: the unchanged block's 32 bytes of cur are an unmapped page, so a read
+   there faults and ends the test process, which ctest reports as a failed test. */
+static void test_avx2_no_cur_read(void) {
+    const size_t page = 4096;
+#if defined(_WIN32)
+    uint8_t* map = VirtualAlloc(NULL, 3 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    DWORD was;
+    const int setup = map && VirtualProtect(map + page, page, PAGE_NOACCESS, &was);
+    CHECK(setup);
+    if (!setup) {
+        if (map) VirtualFree(map, 0, MEM_RELEASE);
+        return;
+    }
+#else
+    uint8_t* map = mmap(NULL, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const int setup = map != MAP_FAILED && !mprotect(map + page, page, PROT_NONE);
+    CHECK(setup);
+    if (!setup) {
+        if (map != MAP_FAILED) munmap(map, 3 * page);
+        return;
+    }
+#endif
+    static uint8_t r[64], o[64];
+    uint8_t* cur = map + page - 32; /* block 1's cur bytes begin at the unmapped page */
+    for (uint32_t i = 0; i < 32; i++)
+        o[i] = (uint8_t)i, r[i] = (uint8_t)(i ^ 0x5A), o[32 + i] = (uint8_t)i, r[32 + i] = (uint8_t)i, cur[i] = o[i];
+    static AvxRuns want, got;
+    got.count = 0;
+    ref_runs(r, o, cur, 64, &want); /* the reference reads no cur byte of the unchanged block either */
+    const int saved = g_landing_avx2;
+    g_landing_avx2 = 1;
+    const uint64_t total = landing_runs(r, o, cur, 64, avx_put, &got);
+    g_landing_avx2 = saved;
+    CHECK(total == 32 && want.count == 1 && want.runs[0].from == 0 && want.runs[0].n == 32);
+    CHECK(got.count == want.count && !memcmp(got.runs, want.runs, want.count * sizeof(Run)));
+#if defined(_WIN32)
+    VirtualFree(map, 0, MEM_RELEASE);
+#else
+    munmap(map, 3 * page);
+#endif
+}
+static void test_avx2(void) {
+    if (!landing_avx2_supported()) {
+        printf("vulkan_landing: AVX2 cases skipped, no AVX2 here\n");
+        return;
+    }
+    printf("vulkan_landing: AVX2 cases RUN\n");
+    static const uint32_t sizes[] = {0, 1, 31, 32, 33, 63, 64, 65, 1000, 4096, 37};
+    static const uint32_t offs[] = {0, 1, 3, 7, 13, 31};
+    for (unsigned s = 0; s < sizeof sizes / sizeof sizes[0]; s++)
+        for (unsigned kind = 0; kind < 7; kind++)
+            for (unsigned a = 0; a < sizeof offs / sizeof offs[0]; a++) {
+                avx_fill(sizes[s], offs[a], kind);
+                compare_avx2(a_res + offs[a], a_org + offs[a], a_cur + offs[a], sizes[s]);
+            }
+    for (unsigned round = 0; round < 3000; round++) {
+        const uint32_t off = round % 32, size = rnd() % 5001;
+        avx_fill(size, off, round % 7);
+        compare_avx2(a_res + off, a_org + off, a_cur + off, size);
+    }
+    test_avx2_no_cur_read();
+}
+
 /* Research 14:37: is the masked byte store what costs? A timing mode (argument "timing"), with blocks shaped like
    the bench's (829 results of 3,456 bytes, each result, original and destination its own block): ns a 64-byte step
    for the pass as it is (landing_masked), the same loop with its store left out, with a full 64-byte store in place
@@ -571,9 +709,56 @@ __attribute__((target("avx512f,avx512bw"))) static uint64_t time_loop(const uint
     }
     return total;
 }
+/* the AVX2 run pass against the word compares, some bytes of every 8-byte word changed: ns a 32-byte run step */
+static void time_avx2(void) {
+    if (!landing_avx2_supported()) {
+        printf("vulkan_landing timing: AVX2 cases skipped, no AVX2 here\n");
+        return;
+    }
+    static uint8_t *r[TIME_BLOCKS], *o[TIME_BLOCKS], *c[TIME_BLOCKS];
+    for (uint32_t b = 0; b < TIME_BLOCKS; b++) {
+        r[b] = malloc(TIME_SIZE), o[b] = malloc(TIME_SIZE), c[b] = malloc(TIME_SIZE);
+        if (!r[b] || !o[b] || !c[b]) {
+            printf("vulkan_landing timing: AVX2 allocation failed\n");
+            for (uint32_t k = 0; k <= b; k++) free(r[k]), free(o[k]), free(c[k]);
+            return;
+        }
+    }
+    for (uint32_t b = 0; b < TIME_BLOCKS; b++)
+        for (uint32_t i = 0; i < TIME_SIZE; i += 8) {
+            unsigned word = rnd() & 0xFFu;
+            if (word == 0 || word == 0xFFu) word = 0x5Au;
+            for (unsigned j = 0; j < 8; j++) {
+                o[b][i + j] = (uint8_t)rnd();
+                r[b][i + j] = word >> j & 1 ? (uint8_t)(o[b][i + j] ^ 0x5A) : o[b][i + j];
+                c[b][i + j] = o[b][i + j];
+            }
+        }
+    double best[2];
+    const int saved = g_landing_avx2;
+    for (int v = 0; v < 2; v++) {
+        g_landing_avx2 = v;
+        uint64_t low = ~0ull;
+        for (int round = 0; round < TIME_ROUNDS; round++) {
+            const uint64_t t0 = time_ns();
+            uint64_t sum = 0;
+            for (uint32_t b = 0; b < TIME_BLOCKS; b++) sum += landing_runs(r[b], o[b], c[b], TIME_SIZE, time_put, NULL);
+            const uint64_t t = time_ns() - t0;
+            time_sink += sum;
+            if (t < low) low = t;
+        }
+        best[v] = (double)low / (TIME_BLOCKS * (TIME_SIZE / 32));
+    }
+    g_landing_avx2 = saved;
+    printf("vulkan_landing timing: some bytes of every 8-byte word changed, guest equal to the original, ns a "
+           "32-byte run step (%u blocks of %u bytes, best of %d): AVX2 %.2f, word compares %.2f\n",
+           TIME_BLOCKS, TIME_SIZE, TIME_ROUNDS, best[1], best[0]);
+    for (uint32_t b = 0; b < TIME_BLOCKS; b++) free(r[b]), free(o[b]), free(c[b]);
+}
 static int timing(void) {
+    time_avx2();
     if (!landing_masked_supported()) {
-        printf("vulkan_landing timing: skipped, no AVX-512BW here\n");
+        printf("vulkan_landing timing: masked cases skipped, no AVX-512BW here\n");
         return 0;
     }
     static uint8_t *res[TIME_BLOCKS], *org[TIME_BLOCKS], *dst[TIME_BLOCKS];
@@ -641,6 +826,7 @@ int main(int argc, char** argv) {
     test_edges();
     test_random();
     test_masks();
+    test_avx2();
     test_chg();
     if (failures) {
         printf("%d failures\n", failures);
