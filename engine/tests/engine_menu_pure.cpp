@@ -159,6 +159,21 @@ void CheckPadRows() {
     Check(!EngineMenuPadClearEnabled(nullptr, 0), "no map has no Clear");
 }
 
+/* The pure lookup of the Clear path (snx_pad_map_find): the control that sends the button in the map that the locked
+   write uses, so a reload that moves the button clears its new control, not the one the page showed. */
+void CheckPadClearLookup() {
+    SnxPadMap map{};
+    for (int control = 0; control < SNX_PAD_CONTROLS; ++control) map.bit[control] = SNX_PAD_NONE;
+    map.bit[SNX_PAD_SOUTH] = 0; /* A */
+    Check(snx_pad_map_find(&map, 0) == SNX_PAD_SOUTH, "the lookup returns the control that sends the button");
+
+    map.bit[SNX_PAD_SOUTH] = 0; /* A after the reload */
+    map.bit[SNX_PAD_EAST] = 1;  /* B */
+    Check(snx_pad_map_find(&map, 1) == SNX_PAD_EAST, "after a remap the lookup returns the new control of the button");
+
+    Check(snx_pad_map_find(&map, 2) == SNX_PAD_NONE, "a button on no control has no lookup result");
+}
+
 // The keys of the Debug section of settings.txt, but imgui, legacy_menu and
 // imgui_test, which the page does not show. The list is written here because
 // the test has no settings.txt: each key must appear in the page once.
@@ -534,6 +549,7 @@ int main() {
 
     CheckCaptures();
     CheckPadRows();
+    CheckPadClearLookup();
     CheckDebugPage();
     CheckGamePage();
     CheckSaveStates();

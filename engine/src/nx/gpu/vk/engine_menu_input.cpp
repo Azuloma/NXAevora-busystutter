@@ -288,8 +288,10 @@ void DrawSwapRow(int player) {
     if (!ReadPlayerRow(key, &row)) return;
     const md3::Theme& theme = md3::CurrentTheme();
     const float s = theme.scale;
+    const bool locked = (row.flags & IMGUI_SETTING_LOCKED) != 0;
     static const char* const items[3] = {"As All", "Off", "On"};
     const int index = EngineMenuSwapIndex(row.ivalue);
+    ImGui::BeginDisabled(locked);
     md3::RowBegin("##player_swap_ab", "Swap A and B", nullptr, false, kPlayerComboWidthPx * s,
                   md3::kDropdownHeightPx * s);
     int chosen = index;
@@ -299,6 +301,7 @@ void DrawSwapRow(int player) {
         imgui_settings_set(row.key, value);
     }
     md3::RowEnd();
+    ImGui::EndDisabled();
 }
 
 void DrawRumbleRows(int player, int all_value) {
@@ -308,9 +311,11 @@ void DrawRumbleRows(int player, int all_value) {
     if (!ReadPlayerRow(key, &row)) return;
     const md3::Theme& theme = md3::CurrentTheme();
     const float s = theme.scale;
+    const bool locked = (row.flags & IMGUI_SETTING_LOCKED) != 0;
     static const char* const sources[2] = {"As All", "Own"};
     const int value = row.ivalue;
     int source = EngineMenuRumbleSource(value);
+    ImGui::BeginDisabled(locked);
     md3::RowBegin("##player_rumble_source", "Rumble source", nullptr, false, kPlayerComboWidthPx * s,
                   md3::kDropdownHeightPx * s);
     int chosen = source;
@@ -321,9 +326,11 @@ void DrawRumbleRows(int player, int all_value) {
         imgui_settings_set(row.key, text);
     }
     md3::RowEnd();
+    ImGui::EndDisabled();
     if (source == 0) return;
     const int current = EngineMenuRumbleValue(1, value, all_value);
     int shown = current;
+    ImGui::BeginDisabled(locked);
     md3::RowBegin("##player_rumble", "Rumble", nullptr, false, kPlayerSliderWidthPx * s,
                   md3::kSliderItemHeightPx * s);
     if (md3::SliderInt("##rumble", &shown, 0, 100, 10, "%d") && shown != current) {
@@ -332,6 +339,7 @@ void DrawRumbleRows(int player, int all_value) {
         imgui_settings_set(row.key, text);
     }
     md3::RowEnd();
+    ImGui::EndDisabled();
 }
 
 void DrawControllerSettings(const char* model_page_name) {
@@ -393,6 +401,26 @@ bool ApplyPlayerPadChange(int player, int control, int bit) {
     int own_flag = has_own;
     const int changed = EngineMenuPlayerMapEdit(&own, &own_flag, &shown, swap_ab, control, bit);
     if (changed) gamepad_player_map_store(player - 1, &own, 1);
+    ui_unlock();
+    return changed != 0;
+}
+
+// The Clear of a player's map: the control that sends the button and its write
+// are found and made under one ui_lock, so an .ini reload between the menu's
+// read and this call cannot clear another control. No ImGui call in the lock.
+bool ClearPlayerPadButton(int player, int bit) {
+    SnxPadMap shown{};
+    SnxPadMap own{};
+    int has_own = 0, swap_ab = 0;
+    ui_lock();
+    gamepad_player_map_view(player - 1, &shown, &has_own, &swap_ab);
+    const int control = snx_pad_map_find(&shown, bit);
+    int changed = 0;
+    if (control >= 0) {
+        int own_flag = has_own;
+        changed = EngineMenuPlayerMapEdit(&own, &own_flag, &shown, swap_ab, control, SNX_PAD_NONE);
+        if (changed) gamepad_player_map_store(player - 1, &own, 1);
+    }
     ui_unlock();
     return changed != 0;
 }
@@ -466,8 +494,7 @@ void DrawPlayerMap(int player) {
         } else if (action == kPadRowCancel) {
             CaptureStop();
         } else if (action == kPadRowClear) {
-            const int control = snx_pad_map_find(&shown, bit);
-            if (control >= 0 && ApplyPlayerPadChange(player, control, SNX_PAD_NONE)) has_own = 1;
+            if (ClearPlayerPadButton(player, bit)) has_own = 1;
         }
     }
     if (g_capture.device == ENGINE_MENU_CAPTURE_GAMEPAD) md3::BodyText(kPadCaptureHelp);
