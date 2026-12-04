@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
 /* The rules of the ambient occlusion pass without the renderer: the constants of a frame, the quality table, the AO
-   size, the draw that runs the pass, the history reset and the settings' value. Pure C, no Vulkan, no global and no
-   allocation; a refused call returns its reason and changes nothing. */
+   size, the draw that runs the pass and the settings' value. Pure C, no Vulkan, no global and no allocation; a refused
+   call returns its reason and changes nothing. */
 /* Constants and formulas from XeGTAO (Copyright (C) 2016-2021, Intel Corporation, MIT), commit a5b1686c */
 #ifndef SNX_VK_AO_MATH_H
 #define SNX_VK_AO_MATH_H
@@ -12,7 +12,7 @@
 
 #include "nx/gpu/vk/temporal_math.h"
 
-/* The XeGTAO defaults of that commit (XE_GTAO_DEFAULT_*), then the frame weight's ends and the depth test's widening. */
+/* The XeGTAO defaults of that commit (XE_GTAO_DEFAULT_*). */
 #define AO_FINAL_POWER 2.2f
 #define AO_FALLOFF_RANGE 0.615f
 #define AO_RADIUS_MULTIPLIER 1.457f
@@ -20,13 +20,9 @@
 #define AO_THIN_OCCLUDER_COMPENSATION 0.0f
 #define AO_DEPTH_MIP_OFFSET 3.30f
 #define AO_DENOISE_BLUR_BETA 1.2f
+#define AO_DENOISE_PASSES 3 /* the denoise passes of every mode, to average the fixed noise */
+#define AO_NOISE_INDEX 0    /* the fixed noise index of every mode */
 #define AO_NORMAL_BLUR_DEPTH 0.02f /* the 3x3 normal blur's depth tolerance: 2% of the center depth */
-#define AO_NOISE_PERIOD 64
-#define AO_FRAME_WEIGHT_STILL 0.05f
-#define AO_FRAME_WEIGHT 0.1f
-#define AO_FRAME_WEIGHT_MOTION_PX 2.0f
-#define AO_HISTORY_DEPTH_WIDEN 0.1f
-#define AO_HISTORY_DEPTH_EPSILON 0.00001f
 #define AO_DEPTH_MIPS 5
 /* The XeGTAO noise of the sample's SpatioTemporalNoise: the Hilbert index of a position in the 64 x 64 tile, 288
    index steps a noise index, then the R2 sequence. The main pass stores the term 1.5 smaller for the R8 target. */
@@ -70,15 +66,6 @@ static inline void ao_noise(uint32_t x, uint32_t y, int32_t noise_index, float o
     const float value_y = 0.5f + (float)index * AO_NOISE_R2_Y;
     out[0] = value_x - floorf(value_x);
     out[1] = value_y - floorf(value_y);
-}
-
-/* The frame's share of the blend: AO_FRAME_WEIGHT_STILL standing, AO_FRAME_WEIGHT from AO_FRAME_WEIGHT_MOTION_PX of
-   motion a frame on and more. A negative or NaN motion is standing. */
-static inline float ao_frame_weight(float motion_px) {
-    if (!(motion_px > 0.0f)) return AO_FRAME_WEIGHT_STILL;
-    const float t = motion_px / AO_FRAME_WEIGHT_MOTION_PX;
-    if (t >= 1.0f) return AO_FRAME_WEIGHT;
-    return AO_FRAME_WEIGHT_STILL + (AO_FRAME_WEIGHT - AO_FRAME_WEIGHT_STILL) * t;
 }
 
 /* The game lit draw's fog factor: two linear saturating ramps (distance and height), their sum clamped to 1, times the
@@ -172,21 +159,6 @@ static inline float ao_normal_blur_weight(float z_center, float z_neighbor) {
     return w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w);
 }
 
-/* The history kept between the frame's 3x3 least and greatest AO (temporal_resolve.frag's neighbourhood clamp). */
-static inline float ao_history_clamp(float history, float low, float high) {
-    if (history < low) return low;
-    if (history > high) return high;
-    return history;
-}
-
-/* 1 when the expected old view depth lies in the history's 3x3 range, the range AO_HISTORY_DEPTH_WIDEN wider, as
-   temporal_resolve.frag:146 tests it. 0 rejects the history. */
-static inline int ao_depth_accepts(float expected, float nearest, float farthest) {
-    const float low = nearest * (1.0f - AO_HISTORY_DEPTH_WIDEN) - AO_HISTORY_DEPTH_EPSILON;
-    const float high = farthest * (1.0f + AO_HISTORY_DEPTH_WIDEN) + AO_HISTORY_DEPTH_EPSILON;
-    return expected >= low && expected <= high;
-}
-
 /* The probe's reprojection in image space: from image NDC u of a scene pixel (scene_w, scene_h) to the scene
    viewport's clip NDC (V), through the probe's reprojection, then back through V. V is affine in x and y, and z and w
    stay. The frame before's viewport is taken as this frame's. The jitter goes as a direction. 0 on success, else
@@ -216,6 +188,21 @@ static inline int ao_image_reproject(const float reproject[16], const float jitt
     image_jitter[0] = jitter[0] / (float)a;
     image_jitter[1] = jitter[1] / (float)s;
     return AO_IMAGE_REPROJECT_OK;
+}
+
+/* The frame's jitter in viewport NDC to the NDC of the AO source: jitter * viewport size / source size. A negative
+   viewport height keeps its sign. 0 on success, else AO_JITTER_INPUT. */
+enum { AO_JITTER_OK = 0, AO_JITTER_INPUT = 102 };
+static inline int ao_jitter_source(const float jitter[2], const float viewport[4], int source_w, int source_h,
+                                   float out[2]) {
+    if (jitter == NULL || viewport == NULL || out == NULL) return AO_JITTER_INPUT;
+    if (source_w < 1 || source_h < 1) return AO_JITTER_INPUT;
+    if (!isfinite(jitter[0]) || !isfinite(jitter[1])) return AO_JITTER_INPUT;
+    if (!isfinite(viewport[0]) || !isfinite(viewport[1]) || !isfinite(viewport[2]) || !isfinite(viewport[3]))
+        return AO_JITTER_INPUT;
+    out[0] = jitter[0] * viewport[2] / (float)source_w;
+    out[1] = jitter[1] * viewport[3] / (float)source_h;
+    return AO_JITTER_OK;
 }
 
 /* The value of the ambient_occlusion setting that runs the pass. */
@@ -253,10 +240,12 @@ _Static_assert(sizeof(AoConstants) == 96, "the XeGTAO constants are 24 words");
 enum { AO_CONSTANTS_INPUT = 100 };
 
 /* Fills the XeGTAO constants of a frame from the game's projection, the depth translate and scale of the viewport,
-   the AO size, the radius, the strength and the frame index. 0 on success, else the temporal projection's code or
-   AO_CONSTANTS_INPUT; a refusal leaves out all zero. The projection is the block without the TAA jitter. */
+   the AO size, the radius, the strength, the temporal flag and the frame's jitter in the AO source's NDC. 0 on success,
+   else the temporal projection's code or AO_CONSTANTS_INPUT; a refusal leaves out all zero. The projection is the block
+   without the TAA jitter. */
 static inline int ao_constants(const float proj[16], float depth_translate, float depth_scale, int ao_w, int ao_h,
-                               float radius, float strength, uint32_t frame, AoConstants* out) {
+                               float radius, float strength, int temporal, const float jitter[2],
+                               AoConstants* out) {
     if (out == NULL) return AO_CONSTANTS_INPUT;
     *out = (AoConstants){0};
     if (proj == NULL) return AO_CONSTANTS_INPUT;
@@ -283,6 +272,13 @@ static inline int ao_constants(const float proj[16], float depth_translate, floa
     out->NDCToViewMul[1] = tan_y * -2.0f;
     out->NDCToViewAdd[0] = tan_x * -1.0f;
     out->NDCToViewAdd[1] = tan_y * 1.0f;
+    /* The scene depth was drawn with the host jitter: the pixel centre of the jittered image is the projection's
+       pixel centre moved by -jitter in the AO source's NDC, so the NDC-to-view add moves by -tan_x * jx and
+       +tan_y * jy. */
+    if (temporal && jitter != NULL && isfinite(jitter[0]) && isfinite(jitter[1])) {
+        out->NDCToViewAdd[0] -= tan_x * jitter[0];
+        out->NDCToViewAdd[1] += tan_y * jitter[1];
+    }
     out->NDCToViewMul_x_PixelSize[0] = out->NDCToViewMul[0] * pixel_x;
     out->NDCToViewMul_x_PixelSize[1] = out->NDCToViewMul[1] * pixel_y;
     out->EffectRadius = radius;
@@ -294,7 +290,7 @@ static inline int ao_constants(const float proj[16], float depth_translate, floa
     out->SampleDistributionPower = AO_SAMPLE_DISTRIBUTION_POWER;
     out->ThinOccluderCompensation = AO_THIN_OCCLUDER_COMPENSATION;
     out->DepthMIPSamplingOffset = AO_DEPTH_MIP_OFFSET;
-    out->NoiseIndex = (int32_t)(frame % (uint32_t)AO_NOISE_PERIOD);
+    out->NoiseIndex = AO_NOISE_INDEX;
     return TEMPORAL_PROJECTION_OK;
 }
 
@@ -395,20 +391,6 @@ static inline int ao_hook_step(AoHook* hook, const AoDraw* draw) {
         return 1;
     }
     return 0;
-}
-
-/* The frame's numbers that end the AO history: the size, the mode and the resolution of the AO image. */
-typedef struct {
-    int w, h, mode, resolution, valid;
-} AoHistoryKey;
-
-/* 1 when the history must be dropped: the first frame, a camera cut, or a change of the size, the mode or the
-   resolution. 0 keeps it. */
-static inline int ao_history_reset(const AoHistoryKey* last, const AoHistoryKey* now, int camera_cut) {
-    if (now == NULL) return 1;
-    if (last == NULL || !last->valid) return 1;
-    if (camera_cut) return 1;
-    return last->w != now->w || last->h != now->h || last->mode != now->mode || last->resolution != now->resolution;
 }
 
 /* The size of one prefilter MIP level of a width or height: the level above halved, rounded down, at least 1. 0 for

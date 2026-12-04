@@ -3,7 +3,7 @@
 // Copyright (C) 2016-2021, Intel Corporation
 // Ported from XeGTAO (MIT), commit a5b1686c7ea37788eeb3576b5be47f7c03db532c,
 // Source/Rendering/Shaders/XeGTAO.hlsli: the view-space helpers, the edges and normal, and the depth MIP filter.
-// Each including shader declares the push block `pc` (ao_math.h's AoConstants and its two size words) before this file.
+// Each including shader declares the push block `pc` (ao_math.h's AoConstants, then its own words) before this file.
 #ifndef XEGTAO_COMMON_GLSL
 #define XEGTAO_COMMON_GLSL
 const float XE_GTAO_PI = 3.14159265358979323846;

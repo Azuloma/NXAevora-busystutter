@@ -6,10 +6,11 @@
 #version 450
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_ao;
-layout(set = 0, binding = 0) uniform sampler2D u_ao;    // the temporal AO, red; view depth, green
-layout(set = 0, binding = 1) uniform sampler2D u_depth; // the scene's depth
+layout(set = 0, binding = 0) uniform sampler2D u_ao;       // the denoised AO, red
+layout(set = 0, binding = 1) uniform sampler2D u_depth;    // the scene's depth
+layout(set = 0, binding = 2) uniform sampler2D u_ao_depth; // the prefilter's mip 0: the AO texel's view depth
 // The lit draw's fog constants, captured from its fragment banks: the factor k fades the AO in the distance fc.
-layout(set = 0, binding = 2) uniform Fog {
+layout(set = 0, binding = 3) uniform Fog {
     vec4 c;        // bank 3 element 63: rgb fog colour, a fog alpha
     vec4 e64;      // bank 3 element 64: x, y distance ramp; z, w height ramp
     vec4 e19;      // bank 4 element 19: xyz reference point
@@ -34,9 +35,10 @@ float nearest_ao(ivec2 base, float z) {
     for (int j = 0; j < 2; ++j)
         for (int i = 0; i < 2; ++i) {
             ivec2 tap = clamp(base + ivec2(i, j), ivec2(0), limit);
-            vec2 texel = texelFetch(u_ao, tap, 0).rg;
-            float weight = 1.0 / (1e-3 + abs(texel.g - z) / z);
-            sum += texel.r * weight;
+            float ao_value = texelFetch(u_ao, tap, 0).r;
+            float tap_depth = texelFetch(u_ao_depth, tap, 0).r;
+            float weight = 1.0 / (1e-3 + abs(tap_depth - z) / z);
+            sum += ao_value * weight;
             sum_weight += weight;
         }
     return sum_weight > 0.0 ? sum / sum_weight : 1.0;

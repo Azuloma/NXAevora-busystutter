@@ -2,7 +2,7 @@
 // Copyright 2026 the NXAevora contributors
 // Copyright (C) 2016-2021, Intel Corporation
 // Ported from XeGTAO (MIT), commit a5b1686c7ea37788eeb3576b5be47f7c03db532c,
-// Source/Rendering/Shaders/XeGTAO.hlsli: XeGTAO_Denoise, one pass with the edges.
+// Source/Rendering/Shaders/XeGTAO.hlsli: XeGTAO_Denoise, the passes with the edges.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -27,8 +27,7 @@ layout(push_constant) uniform AoPush {
     float ThinOccluderCompensation;
     float DepthMIPSamplingOffset;
     int NoiseIndex;
-    ivec4 Size;
-    ivec4 Quality;
+    int FinalPass; // 1 on the last pass
 } pc;
 #include "xegtao_common.glsl"
 
@@ -43,7 +42,7 @@ void main() {
     ivec2 limit = pc.ViewportSize - ivec2(1);
     vec4 center_edges = edges_at(pix);
     float center = ao_at(pix);
-    float beta = pc.DenoiseBlurBeta;
+    float beta = pc.FinalPass != 0 ? pc.DenoiseBlurBeta : pc.DenoiseBlurBeta / 5.0;
     float diag_weight = 0.85 * 0.5;
     float sum = center * beta;
     float sum_weight = beta;
@@ -64,7 +63,7 @@ void main() {
     float w_tr = diag_weight * (center_edges.z * e_top.y + center_edges.y * e_right.z);
     float w_bl = diag_weight * (center_edges.w * e_bottom.x + center_edges.x * e_left.w);
     float w_br = diag_weight * (center_edges.y * e_right.w + center_edges.w * e_bottom.y);
-    // XeGTAO lets a little occlusion leak when 3 or 4 edges meet, which the temporal pass then averages.
+    // XeGTAO lets a little occlusion leak when 3 or 4 edges meet, which the later denoise passes average.
     float edginess = saturate(4.0 - 2.5 - dot(center_edges, vec4(1.0))) / (4.0 - 2.5) * 0.5;
     sum += ao_at(left) * w_left + ao_at(right) * w_right + ao_at(top) * w_top + ao_at(bottom) * w_bottom;
     sum_weight += w_left + w_right + w_top + w_bottom;
@@ -76,5 +75,6 @@ void main() {
     sum += center * edginess;
     float value = sum_weight > 0.0 ? sum / sum_weight : center;
     // The main pass stored the term 1.5 smaller for the R8 target; XeGTAO's final denoise restores it (XeGTAO.hlsli:719).
-    imageStore(u_out, pix, vec4(clamp(value * AO_OCCLUSION_TERM_SCALE, 0.0, 1.0)));
+    if (pc.FinalPass != 0) value *= AO_OCCLUSION_TERM_SCALE;
+    imageStore(u_out, pix, vec4(clamp(value, 0.0, 1.0)));
 }
