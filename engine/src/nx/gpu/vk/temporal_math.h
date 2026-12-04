@@ -664,22 +664,31 @@ typedef struct {
 static inline int temporal_rect_same(const TemporalRect* a, const TemporalRect* b) {
     return a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h;
 }
-/* The active rectangle of a signed viewport, 1 when it is one: every edge finite, a whole number within 0.001,
-   and inside the target. A negative height means y is the bottom edge. A width that is not positive is refused,
-   and so is a target without a size, before anything is worked out from it. */
+/* The pixels a viewport covers on one axis from edge a for extent e: those whose centre k + 0.5 lies in [a, a + e),
+   from ceil(a - 0.5) to ceil(a + e - 0.5) less one. For an edge within half a pixel of a whole number that is the
+   whole number, so a viewport on whole pixels gives what it always gave (#188, SPEC U1-d) */
+static inline int temporal_rect_covered(double edge) { return (int)ceil(edge - 0.5); }
+/* The active rectangle of a signed viewport, 1 when it is one: every edge finite, the pixels whose centres it covers
+   inside the target, one or more each way. Off whole pixels (2/3 of 2560) those pixels, the float extent beside them
+   (temporal_rect_extent). A negative height means y is the bottom edge. A target without a size is refused first. */
 static inline int temporal_rect_from_viewport(const TemporalViewport* v, int target_w, int target_h, TemporalRect* r) {
     if (target_w <= 0 || target_h <= 0) return 0;
     const double edge[4] = {(double)v->x, v->height < 0.0f ? (double)v->y + (double)v->height : (double)v->y,
                             (double)v->width, fabs((double)v->height)};
-    int whole[4];
-    for (int i = 0; i < 4; i++) {
-        if (!isfinite(edge[i]) || fabs(edge[i]) > 1e9 || fabs(edge[i] - round(edge[i])) > 0.001) return 0;
-        whole[i] = (int)round(edge[i]);
-    }
-    if (whole[0] < 0 || whole[1] < 0 || whole[2] <= 0 || whole[3] <= 0) return 0;
-    if (whole[2] > target_w - whole[0] || whole[3] > target_h - whole[1]) return 0;
-    *r = (TemporalRect){whole[0], whole[1], whole[2], whole[3]};
+    for (int i = 0; i < 4; i++)
+        if (!isfinite(edge[i]) || fabs(edge[i]) > 1e9) return 0;
+    if (!(edge[2] > 0.0) || !(edge[3] > 0.0)) return 0;
+    const int x0 = temporal_rect_covered(edge[0]), y0 = temporal_rect_covered(edge[1]);
+    const int w = temporal_rect_covered(edge[0] + edge[2]) - x0, h = temporal_rect_covered(edge[1] + edge[3]) - y0;
+    if (x0 < 0 || y0 < 0 || w <= 0 || h <= 0) return 0;
+    if (w > target_w - x0 || h > target_h - y0) return 0;
+    *r = (TemporalRect){x0, y0, w, h};
     return 1;
+}
+/* the float extent beside a viewport's rectangle: its own width and height, the source of every mapping (U1-d) */
+static inline void temporal_rect_extent(const TemporalViewport* v, double out[2]) {
+    out[0] = fabs((double)v->width);
+    out[1] = fabs((double)v->height);
 }
 /* 1 when a viewport is refused for one reason alone: it is finite, not empty and inside the target, and an edge
    of it is not on a whole pixel. The game draws a viewport of the target's size times its scale as it comes,
@@ -1063,10 +1072,12 @@ static inline unsigned temporal_rect_offsets(const TemporalRect* r, int target_w
     const long long area = (long long)r->w * r->h, whole = 8LL * target_w * target_h;
     return area > 0 ? (unsigned)((whole + area - 1) / area) : 8u;
 }
-/* the texture level shift under a scale: log2 of it, unless a value was set, which wins. 0 for a whole target. */
-static inline float temporal_rect_bias(int set, float value, const TemporalRect* r, int target_w) {
+/* the texture level shift under a scale: log2 of it, unless a value was set, which wins. 0 for a whole target. The
+   scale is the viewport's float width over the target's (U1-e): r->w on whole pixels, 1706.67 and not 1707 at 2/3 of
+   2560 */
+static inline float temporal_rect_bias(int set, float value, const TemporalRect* r, double extent_w, int target_w) {
     if (set) return value;
-    return r->w > 0 && r->w < target_w ? (float)log2((double)r->w / (double)target_w) : 0.0f;
+    return r->w > 0 && r->w < target_w && extent_w > 0.0 ? (float)log2(extent_w / (double)target_w) : 0.0f;
 }
 /* the jitter in pixels of the image: half the jitter in clip units over w times the viewport's signed size */
 static inline void temporal_jitter_pixels(const double jitter[2], const TemporalViewport* v, double out[2]) {

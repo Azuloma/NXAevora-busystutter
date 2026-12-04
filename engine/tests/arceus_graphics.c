@@ -68,13 +68,13 @@ int main(void) {
         assert(g_log_lines == shared_before + 1);
     }
 
-    /* The quality rule: each render resolution with each value, from the brief's facts.
-       720p and 1440p: Quality and Balanced fail, Performance works. 1080p and 2160p: all three work. */
+    /* The quality rule: each render resolution with each value. Since #188 a viewport need not be whole, so Quality
+       and Balanced work at 720p and 1440p too. Ultra Performance has no scale. */
     {
         static const int expected[4][5] = {
-            {1, 0, 0, 1, 0}, /* 720p */
+            {1, 1, 1, 1, 0}, /* 720p */
             {1, 1, 1, 1, 0}, /* 1080p */
-            {1, 0, 0, 1, 0}, /* 1440p */
+            {1, 1, 1, 1, 0}, /* 1440p */
             {1, 1, 1, 1, 0}, /* 2160p */
         };
         for (int render = 0; render < 4; ++render)
@@ -172,8 +172,8 @@ int main(void) {
     assert(arceus_graphics("SNX_ARCEUS_SCENE_SCALE") == NULL);
     assert(arceus_graphics("SNX_ARCEUS_FIXED_RESOLUTION") == NULL);
 
-    /* A saved value that fails at the saved render resolution counts as Native at the start. At 1440p Quality
-       fails. The other switches of an active upscaler stay, and Off writes no line. */
+    /* Since #188 a viewport need not be whole, so at 1440p Quality is a scale the upscaler takes: 2/3 with the fixed
+       resolution, and no line. The other switches of an active upscaler stay, and Off writes no line. */
     g_settings.render_resolution = 2; /* 1440p */
     g_settings.upscaler = ARCEUS_UPSCALER_OFF;
     g_settings.upscaling_quality = ARCEUS_UPSCALING_QUALITY_QUALITY;
@@ -187,9 +187,9 @@ int main(void) {
     arceus_graphics("SNX_ARCEUS_TEMPORAL");
     assert(g_log_lines == lines_before); /* the environment's scale applies: no line */
     unset_flag("SNX_ARCEUS_SCENE_SCALE");
-    assert(arceus_graphics("SNX_ARCEUS_SCENE_SCALE") == NULL);
-    assert(arceus_graphics("SNX_ARCEUS_FIXED_RESOLUTION") == NULL);
-    assert(g_log_lines == lines_before + 1); /* one line: the value counts as Native */
+    assert(equals(arceus_graphics("SNX_ARCEUS_SCENE_SCALE"), "2/3"));
+    assert(equals(arceus_graphics("SNX_ARCEUS_FIXED_RESOLUTION"), "1"));
+    assert(g_log_lines == lines_before); /* taken: no line */
     assert(equals(arceus_graphics("SNX_ARCEUS_UPSCALER"), "fsr"));
     assert(equals(arceus_graphics("SNX_ARCEUS_TEMPORAL"), "taa"));
     assert(arceus_graphics("SNX_ARCEUS_TEMPORAL_REJECT") == NULL);
