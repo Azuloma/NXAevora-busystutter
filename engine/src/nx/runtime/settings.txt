@@ -172,23 +172,23 @@ table g_visuals_ini
 setting Saturation
     key grade_saturation
     float 0.0 2.0
-    default 1.0
-    help How strong the colours are: 0 no colour, 1 the game's own, 2 the strongest. The default 1 keeps the game's own colours. It covers the whole picture, after the game's own colour grade.
+    default 1.2
+    help How strong the colours are: 0 no colour, 1 the game's own, 2 the strongest. The default is 1.2. It covers the whole picture, after the game's own colour grade.
 setting Contrast
     key grade_contrast
     float 0.5 1.5
-    default 1.0
-    help How far apart the light and the dark parts are: 0.5 flat, 1 the game's own, 1.5 the strongest. The default 1 keeps the game's own colours. It covers the whole picture, after the game's own colour grade.
+    default 1.25
+    help How far apart the light and the dark parts are: 0.5 flat, 1 the game's own, 1.5 the strongest. The default is 1.25. It covers the whole picture, after the game's own colour grade.
 setting Brightness
     key grade_brightness
     float 0.5 2.0
-    default 1.0
-    help How bright the picture is: 0.5 darker, 1 the game's own, 2 brighter. The default 1 keeps the game's own colours. It covers the whole picture, after the game's own colour grade.
+    default 0.9
+    help How bright the picture is: 0.5 darker, 1 the game's own, 2 brighter. The default is 0.9. It covers the whole picture, after the game's own colour grade.
 setting Color temperature
     key grade_temperature
     float -1.0 1.0
-    default 0.0
-    help The colour balance: -1 cooler with more blue, 0 the game's own, 1 warmer with more red. The default 0 keeps the game's own colours. It covers the whole picture, after the game's own colour grade.
+    default 0.3
+    help The colour balance: -1 cooler with more blue, 0 the game's own, 1 warmer with more red. The default is 0.3. It covers the whole picture, after the game's own colour grade.
 setting Ambient occlusion
     key ambient_occlusion
     int 0 1

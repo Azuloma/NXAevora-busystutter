@@ -78,14 +78,15 @@ The bottom bar hint groups use these sizes:
 The navigation rail has these pages, in this order:
 1. Game
 2. Display
-3. Graphics
-4. Performance
-5. Mouse
-6. Keyboard
-7. Controllers
-8. On-screen controls
-9. Debug
-10. About
+3. Visuals
+4. Graphics
+5. Performance
+6. Mouse
+7. Keyboard
+8. Controllers
+9. On-screen controls
+10. Debug
+11. About
 
 Each rail item has an icon and a label. A selected item has a pill indicator behind the icon.
 
@@ -125,9 +126,9 @@ In Controller mode, the engine menu and the software keyboard dialog take the ke
 
 The engine hotkeys, such as F2, and the touch screen work in every mode, and Esc closes the engine menu in every mode. The bottom bar of the menu shows the hints of the mode: the gamepad hints in Controller mode while a gamepad has a player slot, and the keyboard hints otherwise. At a change of the mode, every key and button that is held is released.
 
-### Display, Graphics and Performance pages
+### Display, Visuals, Graphics and Performance pages
 
-The Display, Graphics and Performance pages show the rows of the settings model. The model is generated from `engine/src/nx/runtime/settings.txt`, and the engine menu and the command line read the same model. The Display page shows the rows of its table in their order. The Graphics page shows all rows of the model page Graphics in model order, with no title below the page title, the same as the Display page. The Performance page shows the rows of its table, in the groups that this part describes below. A page reads at most 64 rows of its table.
+The Display, Visuals, Graphics and Performance pages show the rows of the settings model. The model is generated from `engine/src/nx/runtime/settings.txt`, and the engine menu and the command line read the same model. The Display page shows the rows of its table in their order. The Graphics page shows all rows of the model page Graphics in model order, with no title below the page title, the same as the Display page. The Performance page shows the rows of its table, in the groups that this part describes below. A page reads at most 64 rows of its table.
 
 The Graphics page has the row Anti-aliasing, for the setting `anti_aliasing`. Its values are Off (0), FXAA (1), SMAA (2) and TAA (3). FXAA and SMAA are present-time passes. TAA is the engine's temporal anti-aliasing, which is described in [temporal-anti-aliasing.md](../engine/temporal-anti-aliasing.md). TAA is exclusive with FXAA and SMAA, so the row runs one of them at most. The setting has the startup flag, so a change applies at the next start, and the row shows the restart mark. When the row is TAA, the engine sets the TAA switches that [temporal-anti-aliasing.md](../engine/temporal-anti-aliasing.md) lists. An active upscaler (see the Upscaler row below) sets most of them too, also when the row is Off, FXAA or SMAA, as the same document describes. The environment wins for each switch. The Display card of the Debug page and the performance overlay show "TAA" for value 3. If the environment sets `SNX_ARCEUS_TEMPORAL` to a value other than `taa`, the scene gets no anti-aliasing, because TAA runs no present pass.
 
