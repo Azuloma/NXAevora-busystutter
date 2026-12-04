@@ -274,11 +274,9 @@ int main(void) {
     CHECK(with(xbox, SDL_GAMEPAD_BUTTON_START) == 0);
     CHECK(gamepad_button(SDL_GetJoystickID(xbox), SDL_GAMEPAD_BUTTON_EAST) == B);
     SDL_SetJoystickVirtualAxis(xbox, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MAX);
-    CHECK(buttons() == (1ull << 7) && (gamepad_held(-1) & 1u << SNX_PAD_LT)); /* R */
-    /* the Xbox pad's, not the next one's */
-    CHECK(gamepad_held(0) == 1u << SNX_PAD_LT && !gamepad_held(1));
+    CHECK(buttons() == (1ull << 7)); /* R */
     SDL_SetJoystickVirtualAxis(xbox, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MIN);
-    CHECK(buttons() == 0 && !gamepad_held(-1) && !gamepad_held(0));
+    CHECK(buttons() == 0);
     CHECK(gamepad_ini("gamepad_swap_ab", "1"));
     CHECK(with(xbox, SDL_GAMEPAD_BUTTON_SOUTH) == B);
     CHECK(with(xbox, SDL_GAMEPAD_BUTTON_EAST) == A);
@@ -339,15 +337,15 @@ int main(void) {
     CHECK(gamepad_of_player(0) == 0 && gamepad_of_player(2) == -1 && gamepad_of_player(4) == 3);
     CHECK(gamepad_of_player(5) == -1 && gamepad_of_player(-1) == -1 && gamepad_of_player(SNX_GAMEPADS) == -1);
     SDL_SetJoystickVirtualButton(fifth, SDL_GAMEPAD_BUTTON_EAST, true);
-    CHECK(buttons() == A && gamepad_held(3) == 1u << SNX_PAD_EAST && !gamepad_held(0));
+    CHECK(buttons() == A);
     SDL_SetJoystickVirtualButton(fifth, SDL_GAMEPAD_BUTTON_EAST, false);
-    CHECK(buttons() == 0 && !gamepad_held(3));
+    CHECK(buttons() == 0);
     SDL_SetJoystickVirtualButton(pro, SDL_GAMEPAD_BUTTON_EAST, true); /* held as it goes: nothing held after */
-    CHECK(buttons() == A && gamepad_held(-1) == 1u << SNX_PAD_EAST);
+    CHECK(buttons() == A);
     SDL_DetachVirtualJoystick(SDL_GetJoystickID(pro));
     pump();
     CHECK(!strcmp(gamepad_name(2), SDL_GetJoystickName(fifth)) && !gamepad_name(3));
-    CHECK(buttons() == 0 && !gamepad_held(-1));
+    CHECK(buttons() == 0);
 
     /* SDL's left and right Joy-Con sensors take precedence over a primary sensor. The guest receives g and rad/s. */
     motion = attach_motion();
@@ -392,20 +390,6 @@ int main(void) {
         SDL_DetachVirtualJoystick(right_id);
         pump();
     }
-
-    /* the game's menu changes a setting and keeps it */
-    g_settings.stick_dead_zone = 35;
-    gamepad_store(&g_settings.stick_dead_zone);
-    CHECK(!strcmp(stored, "gamepad_deadzone=35"));
-    g_settings.swap_a_b = 1;
-    gamepad_store(&g_settings.swap_a_b);
-    CHECK(!strcmp(stored, "gamepad_swap_ab=1"));
-    g_settings.swap_a_b = 0;
-    gamepad_store(&g_settings.swap_a_b);
-    g_settings.background_input = 1; /* applied at once */
-    gamepad_store(&g_settings.background_input);
-    CHECK(!strcmp(stored, "gamepad_background=1") &&
-          SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, false));
 
     /* All eight player slots can be occupied; a ninth pad waits for one to disconnect. */
     {
@@ -469,6 +453,34 @@ int main(void) {
         twin = attach(SONY);
         CHECK(gamepad_slot_id(0) == SDL_GetJoystickID(twin));
         CHECK(gamepad_ini("gamepad_p3_device", ""));
+    }
+
+    /* The menu's view of a player's map: its own over the All map, the positions where it names none, and the A and B
+       swap over that; its own map stored, or the All map's again, as the player's buttons then follow */
+    {
+        SDL_Joystick* pad = SDL_GetJoystickFromID(gamepad_slot_id(1));
+        SnxPadMap shown;
+        SnxPadMap own;
+        int has_own = -1, swap_ab = -1;
+        CHECK(pad != NULL);
+        CHECK(gamepad_ini("gamepad_swap_ab", "0") && gamepad_ini("gamepad_p2_swap_ab", "-1"));
+        CHECK(gamepad_ini("gamepad_map", "south:Y") && gamepad_ini("gamepad_p2_map", "east:X"));
+        gamepad_player_map_view(1, &shown, &has_own, &swap_ab);
+        CHECK(has_own == 1 && swap_ab == 0);
+        CHECK(shown.bit[SNX_PAD_EAST] == 2 && shown.bit[SNX_PAD_SOUTH] == 1 && shown.bit[SNX_PAD_WEST] == 3);
+        CHECK(gamepad_ini("gamepad_swap_ab", "1"));
+        gamepad_player_map_view(1, &shown, &has_own, &swap_ab);
+        CHECK(has_own == 1 && swap_ab == 1);
+        CHECK(shown.bit[SNX_PAD_SOUTH] == 0 && shown.bit[SNX_PAD_EAST] == 2);
+        CHECK(gamepad_ini("gamepad_swap_ab", "0"));
+        gamepad_player_map_store(1, NULL, 0);
+        gamepad_player_map_view(1, &shown, &has_own, &swap_ab);
+        CHECK(has_own == 0 && shown.bit[SNX_PAD_SOUTH] == 3 && shown.bit[SNX_PAD_EAST] == 0);
+        CHECK(with(pad, SDL_GAMEPAD_BUTTON_SOUTH) == Y);
+        snx_pad_map_unset(&own);
+        CHECK(snx_pad_map_assign(&own, SNX_PAD_SOUTH, 2) == 0);
+        gamepad_player_map_store(1, &own, 1);
+        CHECK(with(pad, SDL_GAMEPAD_BUTTON_SOUTH) == X);
     }
 
     SDL_DestroyWindow(w);

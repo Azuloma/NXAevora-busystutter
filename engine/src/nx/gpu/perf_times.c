@@ -355,8 +355,8 @@ size_t perf_times_line(PerfTimes* p, uint32_t frames, char* out, size_t size) {
     static const char* const counts[PC_COUNTS] = {
         "wb_outputs",  "wb_bytes",    "wc_bytes",   "tail_submits", "tail_after",   "passes",       "end_other",
         "end_gpu_src", "end_copy",    "end_image",  "end_target",   "end_query",    "src_barriers", "src_clean",
-        "src_unknown", "rel_depth",   "win_outputs", "src_walks",   "src_results",  "tail_ungated", "tail_partial",
-        "tail_lost"};
+        "src_unknown",   "rel_depth",       "win_outputs",  "handoffs",     "src_walks",    "src_results",
+        "tail_ungated",  "tail_partial",    "tail_lost"};
     if (!size) return 0;
     if (!frames) frames = 1;
     int n = snprintf(out, size, "perf-times: frames=%u (ms a frame/largest ms)", frames);

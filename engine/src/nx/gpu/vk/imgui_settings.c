@@ -292,24 +292,12 @@ void imgui_keybind_set(const char* button, const char* key) { backend_keybind_re
 void imgui_keybind_capture(int on) { backend_key_capture(on); }
 int imgui_keybind_captured(char* key, size_t n) { return backend_key_captured(key, n); }
 
-/* the controls in pad_map.h's order, named by where they sit and by the labels of the common pads */
-static const char* const PAD_CONTROLS[IMGUI_PADMAP_CONTROLS] = {
-    "Bottom face button (A, Cross)", "Right face button (B, Circle)", "Left face button (X, Square)",
-    "Top face button (Y, Triangle)", "Left shoulder (LB, L1)",        "Right shoulder (RB, R1)",
-    "Left trigger (LT, L2)",         "Right trigger (RT, R2)",        "Left stick press",
-    "Right stick press",             "Back (Select)",                 "Start",
-    "D-pad Up",                      "D-pad Down",                    "D-pad Left",
-    "D-pad Right"};
-
 void imgui_padmap_view(ImguiPadMap* v) {
     BackendPadMap b;
     backend_padmap_view(&b);
     memcpy(v->bit, b.bit, sizeof v->bit);
     v->custom = b.custom;
     v->locked = b.locked;
-}
-const char* imgui_padmap_control_name(int control) {
-    return control >= 0 && control < IMGUI_PADMAP_CONTROLS ? PAD_CONTROLS[control] : "";
 }
 const char* imgui_padmap_button_name(int bit) { return snx_pad_button_name(bit); }
 void imgui_padmap_set(int control, int bit) { backend_padmap_request(control, bit); }

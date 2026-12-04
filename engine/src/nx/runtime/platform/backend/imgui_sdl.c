@@ -3,6 +3,7 @@
 #include "nx/runtime/platform/backend/imgui_sdl.h"
 #include <string.h>
 #include "nx/gpu/vk/imgui_input.h"
+#include "nx/runtime/platform/input_mode.h"
 
 enum { NO_MOUSE = -1000000000 };
 static int g_grabbed; /* the buttons whose press the windows took: bit n for SDL button n */
@@ -16,12 +17,14 @@ static void push_pos(float x, float y) {
 }
 
 /* the windows see no mouse while the mouse look holds the cursor, and the cursor's place once it is let go, if the
-   cursor is over the window: else SDL has no place for it, and its last one would show the menu bar */
+   cursor is over the window: else SDL has no place for it, and its last one would show the menu bar. The Controller
+   mode gives the windows a place only in a menu with no gamepad player slot: else the pointer is for display only */
 static void follow_capture(int captured, float density) {
     float x, y;
     if (captured == g_was_captured) return;
     g_was_captured = captured;
-    if (captured || !SDL_GetMouseFocus()) {
+    if (captured || !SDL_GetMouseFocus() ||
+        (input_mode_accept(input_mode_current(), INPUT_CLASS_GAMEPAD) && input_mode_pad_connected())) {
         push_pos(NO_MOUSE, NO_MOUSE);
         return;
     }
@@ -49,6 +52,8 @@ static void focus_lost(void) {
     g_grabbed = 0;
     imgui_input_push(&ev);
 }
+
+void imgui_sdl_release_all(void) { focus_lost(); }
 
 static int mouse_event(const SDL_Event* e, float density, ImguiWants w) {
     ImguiEvent ev = {.type = IMGUI_EV_WHEEL};
@@ -84,8 +89,17 @@ static void pass_ends(const SDL_Event* e) {
     }
 }
 
-int imgui_sdl_event(const SDL_Event* e, float density, int captured, int owned, int menu) {
+int imgui_sdl_event(const SDL_Event* e, float density, int captured, int owned, int menu, int keyboard_box) {
     ImguiWants w = imgui_input_wants();
+    int mode = input_mode_current();
+    int pad = input_mode_pad_connected();
+    int menu_input = menu || keyboard_box;
+    int key_class = INPUT_CLASS_KEY;
+    if (menu_input && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) && e->key.key == SDLK_ESCAPE)
+        key_class = INPUT_CLASS_HOTKEY; /* Esc closes the menu in both modes */
+    int key_ok = menu_input ? input_mode_menu_accept(mode, key_class, pad) : input_mode_accept(mode, key_class);
+    int mouse_ok = menu_input ? input_mode_menu_accept(mode, INPUT_CLASS_MOUSE, pad)
+                              : input_mode_accept(mode, INPUT_CLASS_MOUSE);
     follow_capture(captured, density);
     if (!owned) {
         pass_ends(e);
@@ -93,28 +107,43 @@ int imgui_sdl_event(const SDL_Event* e, float density, int captured, int owned, 
     }
     if (menu) { /* the engine menu owns the mouse; its keys wait for menu_event, which the game cannot pass */
         switch (e->type) {
+            case SDL_EVENT_MOUSE_BUTTON_UP: /* the end of a press passes the gate */
+                if (!captured) mouse_event(e, density, w);
+                return 1;
             case SDL_EVENT_MOUSE_MOTION:
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            case SDL_EVENT_MOUSE_BUTTON_UP:
             case SDL_EVENT_MOUSE_WHEEL:
+                if (!mouse_ok) return 1; /* the Controller mode: the mouse has no effect */
                 if (!captured) mouse_event(e, density, w);
                 return 1;
             case SDL_EVENT_KEY_DOWN:
-            case SDL_EVENT_KEY_UP: key_event(e, w); return 0;
-            case SDL_EVENT_TEXT_INPUT: imgui_input_push_text(e->text.text); return 0;
+                if (key_ok) key_event(e, w);
+                return 0;
+            case SDL_EVENT_KEY_UP: /* the end of an input passes the gate */
+                key_event(e, w);
+                return 0;
+            case SDL_EVENT_TEXT_INPUT:
+                if (key_ok) imgui_input_push_text(e->text.text);
+                return 0;
             case SDL_EVENT_WINDOW_MOUSE_LEAVE: push_pos(NO_MOUSE, NO_MOUSE); return 0;
             case SDL_EVENT_WINDOW_FOCUS_LOST: focus_lost(); return 0;
         }
         return 0;
     }
     switch (e->type) {
+        case SDL_EVENT_MOUSE_BUTTON_UP: /* the end of a press passes the gate */
+            return captured ? 0 : mouse_event(e, density, w);
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        case SDL_EVENT_MOUSE_BUTTON_UP:
-        case SDL_EVENT_MOUSE_WHEEL: return captured ? 0 : mouse_event(e, density, w);
-        case SDL_EVENT_KEY_DOWN:
-        case SDL_EVENT_KEY_UP: return key_event(e, w);
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (!mouse_ok) return 1; /* the Controller mode: the mouse has no effect */
+            return captured ? 0 : mouse_event(e, density, w);
+        case SDL_EVENT_KEY_DOWN: return key_ok ? key_event(e, w) : 0;
+        case SDL_EVENT_KEY_UP: /* the end of an input passes the gate */
+            key_event(e, w);
+            return 0;
         case SDL_EVENT_TEXT_INPUT:
+            if (!key_ok) return 0; /* the Controller mode: the keys have no effect */
             if (!w.text) return 0;
             imgui_input_push_text(e->text.text);
             return 1;

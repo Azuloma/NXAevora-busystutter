@@ -130,6 +130,7 @@ extern "C" EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float f
 
 #include "imgui_internal.h"
 #include "nx/gpu/vk/debug_stats.h"
+#include "nx/gpu/vk/engine_menu_controls.h"
 #include "nx/gpu/vk/engine_menu_debug.h"
 #include "nx/gpu/vk/engine_menu_game.h"
 #include "nx/gpu/vk/engine_menu_input.h"
@@ -146,6 +147,7 @@ extern "C" EngineMenuPointer engine_menu_pointer(int phase, uint64_t id, float f
 // log.h and arceus_graphics.h hold C functions and have no extern "C" guard: a C++ unit needs the block.
 extern "C" {
 #include "nx/runtime/platform/log.h"
+#include "nx/runtime/platform/input_mode.h"
 #include "nx/runtime/arceus_graphics.h"
 }
 
@@ -159,6 +161,7 @@ constexpr int kPagePerformance = 3;
 constexpr int kPageMouse = 4;
 constexpr int kPageKeyboard = 5;
 constexpr int kPageControllers = 6;
+constexpr int kPageOnScreenControls = 7;
 constexpr int kPageDebug = 8;
 
 constexpr float kTopBarHeightPx = 64.0f;
@@ -223,6 +226,14 @@ InputDevice DeviceFromEvent(int device) {
     if (device == IMGUI_DEVICE_GAMEPAD) return InputDevice::Gamepad;
     if (device == IMGUI_DEVICE_MOUSE) return InputDevice::Mouse;
     return InputDevice::Keyboard;
+}
+
+// The hints follow the input mode, not the last device: the Controller mode shows the pad's while a pad has a player
+// slot, else the keyboard's (the mouse has none).
+InputDevice HintDeviceForInputMode() {
+    return input_mode_accept(input_mode_current(), INPUT_CLASS_GAMEPAD) && input_mode_pad_connected()
+               ? InputDevice::Gamepad
+               : InputDevice::Keyboard;
 }
 
 const uint32_t kRailIcons[kPageCount] = {
@@ -420,9 +431,10 @@ void DrawBottomBar() {
     const ImVec2 size = ImGui::GetWindowSize();
     const float center_y = origin.y + height * 0.5f;
 
-    if (g_ui.last_device != g_ui.hint_device) {
+    const InputDevice hint_owner = HintDeviceForInputMode();
+    if (hint_owner != g_ui.hint_device) {
         g_ui.hint_old_device = g_ui.hint_device;
-        g_ui.hint_device = g_ui.last_device;
+        g_ui.hint_device = hint_owner;
         g_ui.hint_fading = true;
         md3::ResetTween(kHintFadeInTweenId, 0.0f);
         md3::ResetTween(kHintFadeOutTweenId, 1.0f);
@@ -787,12 +799,21 @@ void DrawPerformanceSettings() {
 }
 
 bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
+    EngineMenuInputPage(page == kPageKeyboard, page == kPageControllers);
     if (page == kPageDebug) {
         EngineMenuDrawDebugPage(frame);
         return true;
     }
     if (page == kPageGame) {
         EngineMenuDrawGamePage();
+        return false;
+    }
+    if (page == kPageOnScreenControls) {
+        EngineMenuDrawOnScreenControlsPage();
+        return false;
+    }
+    if (page == kPageControllers) {
+        EngineMenuDrawControllersPage(kControllersPageName, menu_open);
         return false;
     }
     md3::CardBegin("##page_card");
@@ -812,8 +833,6 @@ bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
         DrawSettingsPage(kMousePageName);
     } else if (page == kPageKeyboard) {
         EngineMenuDrawKeyboardPage(menu_open);
-    } else if (page == kPageControllers) {
-        EngineMenuDrawControllersPage(kControllersPageName);
     } else {
         md3::BodyText(PAGE_PLACEHOLDER);
     }
@@ -1087,6 +1106,8 @@ bool engine_menu_draw(ImguiFrame* f) {
 // page with this menu's widget code, so the helper keeps one copy here.
 
 void EngineMenuDrawSettingsPage(const char* model_page_name) { DrawSettingsPage(model_page_name); }
+
+void EngineMenuDrawSettingsRow(const ImguiSettingRow& row) { DrawSettingRow(row); }
 
 void EngineMenuDrawDebugSettingRow(const ImguiSettingRow& row) { DrawSettingRow(row); }
 

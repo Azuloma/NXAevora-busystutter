@@ -13,6 +13,8 @@ extern "C" {
 unsigned imgui_text_utf16_units(const char* s, size_t n);
 /* the longest start of the n bytes that holds at most max units, in bytes: it ends between characters */
 size_t imgui_text_fit_units(const char* s, size_t n, unsigned max);
+/* one dot (U+2022) for each complete character of s, cut to size bytes; a sequence cut by the NUL stops it */
+void imgui_text_mask(const char* s, char* out, size_t size);
 
 #ifdef __cplusplus
 }

@@ -12,6 +12,7 @@
 
 int g_perf_landing;
 int g_landing_masked;
+int g_landing_avx2;
 
 /* 0xFF in each byte where x's byte is not 0, as rebase_bytes builds its mask */
 static uint64_t byte_mask(uint64_t x) {
@@ -74,10 +75,43 @@ static void runs_in(Runs* r, const uint8_t* res, const uint8_t* org, const uint8
     run_byte(r, to, 0);
 }
 
+#if LANDING_X86
+/* the runs of [k, to) from 32-byte byte masks: a run starts on a set bit and ends after the last set bit, a block
+   with no changed byte closes it at the block start and reads no cur byte. The tail goes to runs_in. */
+__attribute__((target("avx2,bmi"))) static void runs_in_avx2(Runs* r, const uint8_t* res, const uint8_t* org,
+                                                            const uint8_t* cur, uint32_t k, uint32_t to) {
+    for (; to - k >= 32; k += 32) {
+        const __m256i a = _mm256_loadu_si256((const __m256i*)(res + k));
+        const __m256i b = _mm256_loadu_si256((const __m256i*)(org + k));
+        const uint32_t diff = (uint32_t)~_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b));
+        if (!diff) {
+            run_byte(r, k, 0);
+            continue;
+        }
+        const __m256i c = _mm256_loadu_si256((const __m256i*)(cur + k));
+        const uint32_t land = diff & (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(c, b));
+        const uint32_t prev = r->open ? 1u : 0u;
+        const uint32_t before = (land << 1) | prev;
+        uint32_t trans = (land & ~before) | (~land & before);
+        while (trans) {
+            const unsigned j = (unsigned)__builtin_ctz(trans);
+            run_byte(r, k + j, (land >> j) & 1);
+            trans &= trans - 1;
+        }
+    }
+    runs_in(r, res, org, cur, k, to);
+}
+#endif
+
 uint64_t landing_runs(const uint8_t* res, const uint8_t* org, const uint8_t* cur, uint32_t size, LandingPut put,
                       void* ctx) {
     Runs r = {put, ctx, 0, 0, 0};
-    runs_in(&r, res, org, cur, 0, size);
+#if LANDING_X86
+    if (g_landing_avx2)
+        runs_in_avx2(&r, res, org, cur, 0, size);
+    else
+#endif
+        runs_in(&r, res, org, cur, 0, size);
     return r.total;
 }
 
@@ -122,6 +156,20 @@ int landing_masked_supported(void) {
     if ((lo & 0xE6) != 0xE6) return 0; /* XCR0: the OS saves the XMM, YMM, opmask and both ZMM states */
     if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
     return (b & bit_AVX512F) && (b & bit_AVX512BW);
+#else
+    return 0;
+#endif
+}
+
+int landing_avx2_supported(void) {
+#if LANDING_X86
+    unsigned a, b, c, d, lo, hi;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_OSXSAVE)) return 0;
+    __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    (void)hi;
+    if ((lo & 0x6) != 0x6) return 0; /* XCR0: the OS saves the XMM and YMM states */
+    if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
+    return (b & bit_AVX2) && (b & bit_BMI);
 #else
     return 0;
 #endif

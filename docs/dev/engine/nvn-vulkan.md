@@ -116,6 +116,23 @@ At a clean exit, `nvn_native_report` lists the resolved addresses, the number wi
 
 The translator is shared by both NVN paths. The renderer makes pipelines from the game's shader code in `engine/src/nx/gpu/vk/`. The translated shaders and the pipelines are cached in `shader_cache/`. The runtime change `0002-global-red-add-u64` adds `RED.E.ADD.64` to the translator and declares `Int64Atomics`, so each global buffer gets a 64-bit aliased view. It also needs the device feature `shaderBufferInt64Atomics`. A device without the feature refuses the program.
 
+### Storage result landing
+
+A storage shader result lands in guest memory by copying its changed bytes. A byte lands when the result changed it and the guest still holds the original byte. The landing uses one of three passes, chosen once at start:
+
+1. With AVX-512BW (`landing_masked_supported`) and a contiguous host pointer for the result, 64-byte masked stores under a byte mask (`landing_masked`).
+2. Otherwise, with AVX2 and BMI1 (`landing_avx2_supported`), the AVX2 run pass in `landing_runs`.
+3. Otherwise, the word compares in `landing_runs`.
+
+The start line names the pass. It reads `perf-landing: on (level 3), storage results land` and then one of these texts:
+
+- `with 64-byte masked stores (AVX-512BW), 32-byte run masks (AVX2) without a host pointer`, with AVX-512BW and AVX2.
+- `with 64-byte masked stores (AVX-512BW)`, with AVX-512BW and without AVX2.
+- `with 32-byte run masks (AVX2)`, with AVX2 and without AVX-512BW.
+- `with word compares: no AVX2 on this CPU or OS`, with neither.
+
+The AVX2 run pass compares 32 bytes at a time. It builds a 32-bit mask of the bytes that land, and it finds the runs from that mask with bit scans. It writes the same bytes in the same sequence as the word compares. A 32-byte block with no changed byte closes any open run at its start, and the pass does not read the current guest bytes of that block. The bytes after the last whole 32-byte block go to the word compares.
+
 ### Coverage, diagnostics and tests
 
 `tools/nvn_coverage.py` writes `docs/records/graphics/nvn-coverage.md`. It reads the `nvn:` and `nvn-used:` lines of a trace log, or the `sdk` module name table and `nvn-calls.md`, and the `native_procs` table. `--check` writes nothing and exits 1 when the file would change.
@@ -137,7 +154,7 @@ The eight `SNX_ARCEUS_PERF_*` switches of the FPS play set are on by default. Un
 
 | Switch | Default | What it changes |
 | --- | --- | --- |
-| `SNX_ARCEUS_PERF_LANDING` | 3 | Storage results land with 64-byte masked stores under a byte mask, or with word compares without AVX-512BW. The only level is 3. |
+| `SNX_ARCEUS_PERF_LANDING` | 3 | Storage results land with one of three passes, chosen at start, as [Storage result landing](#storage-result-landing) describes. The only level is 3. |
 | `SNX_ARCEUS_PERF_REPLAY` | 3 | The replay's bind walks stop at their last set flag (1), a draw's words go to the engine as they are written (2), and the header helpers set the decoder's state themselves (3). The levels are 1 to 3. |
 | `SNX_ARCEUS_PERF_QUERY` | 1 | A samples-passed report leaves the pass open and its counts are copied at the submission's end. The only level is 1. |
 | `SNX_ARCEUS_PERF_SAMPLE` | 1 | With write tracking, a buffer's full check takes no sampled hash. The only level is 1. |

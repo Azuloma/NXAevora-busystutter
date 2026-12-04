@@ -17,8 +17,6 @@ void frontend_frame(void); /* screenshots and the unattended limits, after each 
 /* Offers a .ini or command line setting (the touch screen's mode, whose table is settings.h's g_backend_ini) to the
    backend, the on-screen controls and the unattended options: 1 when one of them took it */
 int backend_ini(const char* k, const char* v);
-/* the touch screen's mode chosen in the game's menu, saved to the .ini: 0 off, 1 fingers, 2 fingers and the mouse */
-void backend_touch_set(int mode);
 
 /* A setting that the Settings window changes, from any thread: the main thread applies it with options_change (the
    settings that the input code reads are written there) and saves it. Of two requests for a key, the later is taken */
@@ -41,6 +39,12 @@ void backend_keybind_request(const char* button, const char* key);
    while it waits, 1 with the key's name in name, -1 when it was cancelled, -2 for a key that keyboard_map cannot name */
 void backend_key_capture(int on);
 int backend_key_captured(char* name, size_t n);
+/* The next gamepad control pressed goes to the window's capture alone: on starts it, off ends it. A button-down and a
+   trigger's rise past SNX_PAD_TRIGGER are taken; Esc, a left click and a loss of the focus cancel it. While it waits,
+   the events and the poll of the pads go no further, and the button that filled it stays out until it is released.
+   captured: 0 while it waits, 1 with the control in control, -1 when it was cancelled */
+void backend_pad_capture(int on);
+int backend_pad_captured(int* control);
 
 /* The button map of the Settings window (gamepad_map, every player's): per control, in pad_map.h's order, the button
    it sends now (0 A to 15 Down, SNX_PAD_NONE), A and B swapped as gamepad_swap_ab says. custom: the .ini names a map.

@@ -3,63 +3,21 @@
 #include "nx/runtime/platform/overlay.h"
 #include "nx/runtime/platform/backend.h"
 #include "nx/runtime/platform/fatal_screen.h"
-#include "nx/runtime/platform/gamepad.h"
 #include "nx/runtime/platform/prepare_screen.h"
 #include "nx/runtime/platform/vpad.h"
 #include "gui_theme_colors.h"
 #include "gui/icons.h"
-#include "common/utilities/pad_screen.h"
 #include "common/utilities/users.h"
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { FIRST = 3, VISIBLE = OVERLAY_ROWS - FIRST - 1 }; /* the items' first row, and how many show at once */
-enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_BUTTONS, PAGE_PADS, PAGE_MAP };
-enum { M_CONTROLS, M_PADS, M_STATS, M_COUNT }; /* the first page's items */
-enum { P_PLAYER, P_SWAP, P_DEADZONE, P_RUMBLE, P_BACKGROUND, P_MAP, P_BACK, P_COUNT }; /* the gamepads' page's */
-/* the controls page's items */
-enum {
-    C_SHOW,
-    C_EDIT,
-    C_SNAP,
-    C_SCALE,
-    C_OPACITY,
-    C_STICK,
-    C_DPAD,
-    C_HAPTICS,
-    C_TOUCH,
-    C_BUTTONS,
-    C_RESET,
-    C_BACK,
-    C_COUNT
-};
-/* the settings among them by their keys, which name them and their values (the .ini's tables, as the launcher's
-   Settings show them); the others, actions, by their names */
-static const char* const CONTROLS[C_COUNT] = {"controls",
-                                              "Edit layout",
-                                              "controls_snap",
-                                              "controls_scale",
-                                              "controls_opacity",
-                                              "controls_rel_center",
-                                              "controls_dpad_slide",
-                                              "controls_haptics",
-                                              "touch",
-                                              SNX_VPAD_BUTTONS,
-                                              "Reset layout",
-                                              "Back"};
-static const char* const PADS[P_COUNT] = {SNX_GAMEPAD_PLAYERS,
-                                          "gamepad_swap_ab",
-                                          "gamepad_deadzone",
-                                          "gamepad_rumble",
-                                          "gamepad_background",
-                                          SNX_GAMEPAD_MAP,
-                                          "Back"};
+enum { PAGE_MAIN };
+enum { M_STATS, M_COUNT }; /* the first page's items */
 static int shown, page, focus, top; /* top: the first item showing */
 static char toast[OVERLAY_COLS_MAX + 1];
 static u64 toast_until;
-static int pad_player; /* the player the gamepads' page shows: 0 every player's, 1 to SNX_GAMEPADS */
 /* the YoRHa menu's colours, from its theme.ini (gui_theme_colors.h), as R G B A bytes; the page hides the game under
    it, whose text would show through its letters */
 #define SNX_OVERLAY_RGBA(rgb, a) ((u32)(a) << 24 | ((rgb) & 0xFFu) << 16 | ((rgb) & 0xFF00u) | ((rgb) >> 16 & 0xFFu))
@@ -70,12 +28,7 @@ static int pad_player; /* the player the gamepads' page shows: 0 every player's,
 #define PANEL                    SNX_OVERLAY_RGBA(SNX_GUI_THEME_YORHA_SOFT, 0x40u) /* the page a little darker */
 
 /* a page's items */
-static int items(void) {
-    return page == PAGE_MAIN       ? M_COUNT
-           : page == PAGE_CONTROLS ? C_COUNT
-           : page == PAGE_PADS     ? P_COUNT
-                                   : SNX_VPAD_COUNT + 2;
-}
+static int items(void) { return M_COUNT; }
 static void page_open(int p) {
     page = p;
     focus = top = 0;
@@ -84,26 +37,9 @@ static void keep_in_view(void) {
     if (focus < top) top = focus;
     if (focus >= top + VISIBLE) top = focus - VISIBLE + 1;
 }
-static int all_shown(void) {
-    int c;
-    for (c = 0; c < SNX_VPAD_COUNT; ++c)
-        if (!g_settings.control_shown[c]) return 0;
-    return 1;
-}
 static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 /* the setting an item is, NULL for an action */
-static const IniOpt* setting(int i) {
-    if (page == PAGE_MAIN) return i == M_STATS ? ini_find(g_display_ini, "stats") : NULL;
-    if (page == PAGE_CONTROLS) return ini_find(i == C_TOUCH ? g_backend_ini : g_vpad_ini, CONTROLS[i]);
-    if (page == PAGE_PADS && i == P_PLAYER) return NULL;
-    if (page == PAGE_PADS && pad_player && (i == P_SWAP || i == P_RUMBLE)) { /* the player's own */
-        char key[32];
-        snprintf(key, sizeof key, "gamepad_p%d_%s", pad_player, i == P_SWAP ? "swap_ab" : "rumble");
-        return ini_find(g_gamepad_players_ini, key);
-    }
-    if (page == PAGE_PADS) return ini_find(g_gamepad_ini, PADS[i]);
-    return page == PAGE_BUTTONS && i > 0 && i <= SNX_VPAD_COUNT ? &g_vpad_shown_ini[i - 1] : NULL;
-}
+static const IniOpt* setting(int i) { return page == PAGE_MAIN && i == M_STATS ? ini_find(g_display_ini, "stats") : NULL; }
 /* a number, stepped by the arrows around it, not a word */
 static int arrows(const IniOpt* o) { return o && (!o->words || strchr(o->words, '#')); }
 /* an item's text, and its value at the right */
@@ -118,180 +54,21 @@ static void label(int i, char* text, size_t size, char* value, size_t vsize) {
         return;
     }
     if (page == PAGE_MAIN) {
-        static const char* const main_items[M_COUNT] = {SNX_VPAD_PAGE, SNX_GAMEPAD_PAGE, "Stats"};
+        static const char* const main_items[M_COUNT] = {"Stats"};
         snprintf(text, size, "%s", main_items[i]);
         snprintf(value, vsize, ">");
-        return;
-    }
-    if (page == PAGE_BUTTONS) {
-        snprintf(text, size, "%s", i == 0 ? "All" : "Back");
-        if (i == 0) snprintf(value, vsize, "%s", all_shown() ? "Shown" : "Some hidden");
-        return;
-    }
-    if (page == PAGE_PADS && i == P_PLAYER) { /* as Eden's tabs: every player's, or one's own */
-        snprintf(text, size, "%s", SNX_GAMEPAD_PLAYERS);
-        if (pad_player)
-            snprintf(value, vsize, "< %d >", pad_player);
-        else
-            snprintf(value, vsize, "< All >");
-        return;
-    }
-    snprintf(text, size, "%s", page == PAGE_PADS ? PADS[i] : CONTROLS[i]);
-    if ((page == PAGE_CONTROLS && i == C_BUTTONS) || (page == PAGE_PADS && i == P_MAP)) snprintf(value, vsize, ">");
-}
-/* ---- the button map page: NieR's CONTROLS, pad_screen.c's layout over the picture ---- */
-static SnxPadScreen map;
-static SnxPadDrawing map_drawing; /* as last drawn: what a tap lands on */
-static int map_swallow;           /* the press the page took: no menu key */
-/* the pad the page is for: the player's, or with every player's the first one; its name, its labels and what it
-   holds (with every player's, what any holds) */
-static void map_pad(void) {
-    int i = pad_player ? gamepad_of_player(pad_player - 1) : 0;
-    const char* name = i >= 0 ? gamepad_name(i) : NULL;
-    snprintf(map.pad, sizeof map.pad, "%s", name ? name : "");
-    if (i < 0 || !gamepad_layout(i, map.labels, &map.symmetric)) {
-        memset(map.labels, 0, sizeof map.labels);
-        map.symmetric = 0;
-    }
-    map.held = i < 0 ? 0 : gamepad_held(pad_player ? i : -1);
-}
-static void map_open(void) {
-    SnxGamepadConfig* g = gamepad_config();
-    const SnxPlayerConfig* p = pad_player ? gamepad_player(pad_player - 1) : NULL;
-    snx_pad_screen_start(&map);
-    map.own = p && p->has_map ? p->own : g->own;
-    map.swap_ab = p && g_settings.player_swap_a_b[pad_player - 1] >= 0 ? g_settings.player_swap_a_b[pad_player - 1]
-                                                                       : g_settings.swap_a_b;
-    map_pad();
-    page = PAGE_MAP;
-    focus = top = 0;
-}
-/* what the page did, kept in the game's .ini as the menu's other settings */
-static int map_did(int did) {
-    SnxGamepadConfig* g = gamepad_config();
-    if (did == SNX_PAD_DID_MAP && pad_player) { /* the player's own map from now on */
-        SnxPlayerConfig* p = gamepad_player(pad_player - 1);
-        p->own = map.own;
-        p->has_map = 1;
-        gamepad_store_player_map(pad_player - 1);
-    } else if (did == SNX_PAD_DID_MAP) {
-        g->own = map.own;
-        gamepad_store_map();
-    } else if (did == SNX_PAD_DID_LEAVE) {
-        page = PAGE_PADS;
-        focus = P_MAP;
-        top = 0;
-    }
-    return OVERLAY_NONE;
-}
-static int map_key(int key) { return map_did(snx_pad_screen_key(&map, key)); }
-int overlay_listening(void) { return overlay_shown() && page == PAGE_MAP && map.listening; }
-void overlay_press(int control) {
-    if (!overlay_listening()) return;
-    map_swallow = 1;
-    map_did(snx_pad_screen_press(&map, control));
-}
-/* a round part as strips: the font has no circles */
-static void disc(SnxUiList* l, float x, float y, float w, float h, u32 rgba) {
-    const int n = 6;
-    float r = w < h ? w / 2 : h / 2, cx = x + w / 2, cy = y + h / 2;
-    int k;
-    for (k = 0; k < n; ++k) {
-        float y0 = cy - r + 2 * r * (float)k / n, mid = y0 + r / n - cy, half = sqrtf(r * r - mid * mid);
-        ui_fill(l, cx - half, y0, 2 * half, 2 * r / n, rgba);
     }
 }
 static void user_draw(SnxUiList* l, float left, float right, float y, int s);
-static void map_draw(SnxUiList* l, int sw, int sh) {
-    const u32 box = PANEL;
-    int px, py, s, i;
-    float cw, ch, x, y, w, h;
-    overlay_place(sw, sh, &px, &py, &s);
-    cw = 8.0f * (float)s;
-    ch = 16.0f * (float)s;
-    x = cw;
-    y = ch;
-    w = (float)sw - 2 * cw;
-    h = (float)sh - 2 * ch;
-    map_pad();
-    ui_fill(l, x, y, w, h, LIGHT); /* the whole picture */
-    ui_fill(l, x, y, w, ch, INK);
-    {
-        char title[48];
-        if (pad_player) /* the player's own */
-            snprintf(title, sizeof title, "SCARLETNX  /  PLAYER %d  /  BUTTON MAP", pad_player);
-        else
-            snprintf(title, sizeof title, "SCARLETNX  /  BUTTON MAP");
-        ui_text(l, x + cw, y, s, title, LIGHT);
-        user_draw(l, x + cw * (float)(strlen(title) + 2), x + w - cw, y, s);
-    }
-    snx_pad_screen_lay(&map, x, y + ch, w, h - ch, cw, ch, &map_drawing);
-    for (i = 0; i < map_drawing.n; ++i) {
-        const SnxPadShape* p = &map_drawing.shape[i];
-        u32 fill = p->style == SNX_PAD_STYLE_FOCUS ? INK : p->style == SNX_PAD_STYLE_LIT ? FAILURE : box;
-        if (p->kind == SNX_PAD_SHAPE_TEXT)
-            ui_text(l, p->x, p->y, s, p->text,
-                    p->style == SNX_PAD_STYLE_FOCUS || p->style == SNX_PAD_STYLE_LIT ? LIGHT
-                    : p->style == SNX_PAD_STYLE_SOFT                                 ? SOFT
-                    : p->style == SNX_PAD_STYLE_NOTE                                 ? FAILURE
-                                                                                     : INK);
-        else if (p->kind == SNX_PAD_SHAPE_DISC)
-            disc(l, p->x, p->y, p->w, p->h, p->style == SNX_PAD_STYLE_PLAIN ? SOFT : fill);
-        else
-            ui_fill(l, p->x, p->y, p->w, p->h,
-                    p->kind == SNX_PAD_SHAPE_BAR && p->style == SNX_PAD_STYLE_PLAIN ? SOFT : fill);
-    }
-}
 /* the item i done, or its value stepped (step -1 or 1; 0 for a select, which steps up) */
 static int act(int i, int step) {
     const IniOpt* o = setting(i);
     if (o) {
         int* v = (int*)o->var;
         int to = ini_step(o, *v, step ? step : 1);
-        if (page == PAGE_CONTROLS && i == C_TOUCH)
-            backend_touch_set(to);
-        else if (page == PAGE_BUTTONS) {
-            *v = to;
-            vpad_store_shown(i - 1);
-        } else if (page == PAGE_MAIN) { /* stats: the renderer's thread reads it */
-            __atomic_store_n(v, to, __ATOMIC_RELAXED);
-            vpad_store_opt(o);
-        } else {
-            *v = to;
-            if (page == PAGE_PADS)
-                gamepad_store(v);
-            else
-                vpad_store(v);
-        }
-        return OVERLAY_NONE;
+        __atomic_store_n(v, to, __ATOMIC_RELAXED); /* stats: the renderer's thread reads it */
+        vpad_store_opt(o);
     }
-    if (page == PAGE_PADS && i == P_PLAYER) { /* round All and 1 to 8, a select stepping up */
-        pad_player = (pad_player + (step < 0 ? SNX_GAMEPADS : 1)) % (SNX_GAMEPADS + 1);
-        return OVERLAY_NONE;
-    }
-    if (page == PAGE_MAIN) {
-        if (step) return OVERLAY_NONE;
-        page_open(i == M_PADS ? PAGE_PADS : PAGE_CONTROLS);
-        return OVERLAY_NONE;
-    }
-    if (step) return OVERLAY_NONE;
-    if (page == PAGE_BUTTONS && i == 0) {
-        int c, all = all_shown();
-        for (c = 0; c < SNX_VPAD_COUNT; ++c) {
-            g_settings.control_shown[c] = !all;
-            vpad_store_shown(c);
-        }
-    } else if (page == PAGE_CONTROLS && i == C_EDIT) {
-        /* not over the loading screen, which hides the controls: they would be moved unseen */
-        if (!prepare_screen_shown()) return OVERLAY_EDIT;
-    } else if (page == PAGE_CONTROLS && i == C_BUTTONS)
-        page_open(PAGE_BUTTONS);
-    else if (page == PAGE_CONTROLS && i == C_RESET)
-        vpad_reset_layout();
-    else if (page == PAGE_PADS && i == P_MAP)
-        map_open();
-    else /* Back */
-        overlay_back();
     return OVERLAY_NONE;
 }
 
@@ -389,7 +166,6 @@ static struct {
     OverlayKeyboard kb;
     u32 units;
     int kb_shown, refused, answer;
-    int pad_answer; /* with the window drawing the box: the controller's A or B, for the window to answer in order with the text */
     DialogRows event_rows;
 } g_overlay;
 /* d on a picture sw x sh, into l (NULL: only where it all goes, in out): the head, each paragraph after a blank row,
@@ -527,7 +303,6 @@ void overlay_keyboard_show(const OverlayKeyboard* k) {
     kb_add(k->text);
     g_overlay.refused = 0;
     g_overlay.answer = KB_WAITING;
-    g_overlay.pad_answer = -1;
     __atomic_store_n(&g_overlay.kb_shown, 1, __ATOMIC_RELEASE);
 }
 void overlay_keyboard_hide(u32 ticket) {
@@ -557,8 +332,6 @@ int overlay_keyboard_view(OverlayKeyboardView* v) {
     memcpy(v->guide, k->guide, sizeof v->guide);
     memcpy(v->ok, k->ok, sizeof v->ok);
     memcpy(v->text, k->text, sizeof v->text);
-    v->pad_answer = g_overlay.pad_answer;
-    g_overlay.pad_answer = -1;
     return 1;
 }
 int overlay_keyboard_apply(u32 ticket, const char* text, int key) {
@@ -670,13 +443,10 @@ static int kb_tap(float x, float y, int sw, int sh) {
     if (overlay_error_hit(&at.item[1], x, y)) return overlay_keyboard_key(OVERLAY_KEY_CANCEL);
     return OVERLAY_NONE;
 }
-/* a button pressed on the box (one HidNpadButton bit): A gives the line, B cancels */
+/* a button pressed on the box (one HidNpadButton bit): A gives the line, B cancels. The ImGui dialog takes its own
+   gamepad events (engine_keyboard.h), so this path does nothing while the windows run */
 static int kb_pad(u64 button) {
-    if (kb_external()) { /* in order with the text that the window still has to take: it answers */
-        if (button == 1ull << 0) g_overlay.pad_answer = OVERLAY_KEY_ENTER;
-        if (button == 1ull << 1) g_overlay.pad_answer = OVERLAY_KEY_CANCEL;
-        return OVERLAY_NONE;
-    }
+    if (kb_external()) return OVERLAY_NONE;
     if (button == 1ull << 0) return overlay_keyboard_key(OVERLAY_KEY_ENTER);
     if (button == 1ull << 1) return overlay_keyboard_key(OVERLAY_KEY_CANCEL);
     return OVERLAY_NONE;
@@ -695,30 +465,17 @@ int overlay_keyboard_typing(int sw, int sh, OverlayTyping* t) {
     return 1;
 }
 
-int overlay_select(void) { return page == PAGE_MAP ? map_key(SNX_PAD_KEY_SELECT) : act(focus, 0); }
+int overlay_select(void) { return act(focus, 0); }
 void overlay_move(int rows) {
     int n = items();
-    if (page == PAGE_MAP) {
-        map_key(rows < 0 ? SNX_PAD_KEY_UP : SNX_PAD_KEY_DOWN);
-        return;
-    }
     focus = ((focus + rows) % n + n) % n;
     keep_in_view();
 }
 void overlay_scroll(int rows) {
-    if (page == PAGE_MAP) {
-        overlay_move(rows);
-        return;
-    }
     focus = clamp(focus + rows, 0, items() - 1);
     keep_in_view();
 }
-void overlay_side(int step) {
-    if (page == PAGE_MAP)
-        map_key(step < 0 ? SNX_PAD_KEY_LEFT : SNX_PAD_KEY_RIGHT);
-    else
-        act(focus, step);
-}
+void overlay_side(int step) { act(focus, step); }
 int overlay_pad(u64 button) {
     switch (button) {
         case 1ull << 0: return overlay_select(); /* A */
@@ -742,11 +499,6 @@ int overlay_controls(u64 buttons, const i32 sticks[4], u64 ms) {
               (sticks[0] > 16384 ? 1ull << 18 : 0) | (sticks[1] < -16384 ? 1ull << 19 : 0),
         pressed = shown || g_overlay.kb_shown ? now & ~seen : 0;
     int bit, did = OVERLAY_NONE;
-    if (map_swallow) { /* the press the button map page took */
-        map_swallow = 0;
-        seen = now;
-        return OVERLAY_NONE;
-    }
     if ((pressed & dirs) || !shown) /* a direction held as the menu opens waits as a fresh press would */
         next = ms + SNX_OVERLAY_REPEAT_DELAY;
     else if (shown && (now & dirs) && ms >= next) { /* held: the lowest direction again */
@@ -758,34 +510,16 @@ int overlay_controls(u64 buttons, const i32 sticks[4], u64 ms) {
         if (pressed >> bit & 1) did = shown ? overlay_pad(1ull << bit) : kb_pad(1ull << bit);
     return did;
 }
-int overlay_back(void) {
-    int from = page;
-    if (page == PAGE_MAIN) return OVERLAY_CLOSE;
-    if (page == PAGE_MAP) return map_key(SNX_PAD_KEY_BACK);
-    if (page == PAGE_BUTTONS) {
-        page_open(PAGE_CONTROLS);
-        focus = C_BUTTONS;
-    } else {
-        page_open(PAGE_MAIN);
-        focus = from == PAGE_PADS ? M_PADS : M_CONTROLS;
-    }
-    keep_in_view();
-    return OVERLAY_NONE;
-}
-static const char* pads_hint(char* out, size_t size);
-/* the page showing as a dialog: its title, its hint, the items in view, their texts in text and value. pads holds the
-   hint made for it */
-static void menu_dialog(Dialog* d, char (*text)[OVERLAY_COLS_MAX + 1], char (*value)[OVERLAY_COLS_MAX + 1], char* pads,
-                        size_t size) {
-    static const char* const titles[] = {"SCARLETNX  /  MENU", "SCARLETNX  /  CONTROLS", "SCARLETNX  /  BUTTONS",
-                                         "SCARLETNX  /  CONTROLLERS", ""};
-    static const char* const hints[] = {"Back or Home: back to the game.", "Back: the menu.",
-                                        "Tap one to show or hide it.", "", ""};
+int overlay_back(void) { return OVERLAY_CLOSE; }
+/* the page showing as a dialog: its title, its hint, the items in view, their texts in text and value */
+static void menu_dialog(Dialog* d, char (*text)[OVERLAY_COLS_MAX + 1], char (*value)[OVERLAY_COLS_MAX + 1]) {
+    static const char* const titles[] = {"SCARLETNX  /  MENU"};
+    static const char* const hints[] = {"Back or Home: back to the game."};
     int r, n = items();
     memset(d, 0, sizeof *d);
     d->title = titles[page];
     d->user = 1;
-    d->para[0].text = page == PAGE_PADS ? pads_hint(pads, size / 2) : hints[page];
+    d->para[0].text = hints[page];
     d->para[0].rgba = SOFT;
     d->paras = 1;
     d->items = n;
@@ -793,21 +527,20 @@ static void menu_dialog(Dialog* d, char (*text)[OVERLAY_COLS_MAX + 1], char (*va
     d->focus = focus;
     d->shown = n - top < VISIBLE ? n - top : VISIBLE;
     for (r = 0; r < d->shown; ++r) {
-        static const unsigned main_icons[M_COUNT] = {GUI_ICON_POINTER, GUI_ICON_GAMEPAD_2, GUI_ICON_ACTIVITY};
+        static const unsigned main_icons[M_COUNT] = {GUI_ICON_ACTIVITY};
         label(top + r, text[r], sizeof *text, value[r], sizeof *value);
         d->label[r] = text[r];
-        d->icon[r] = page == PAGE_MAIN ? main_icons[top + r] : GUI_ICON_NONE;
+        d->icon[r] = main_icons[top + r];
         d->value[r] = value[r];
     }
 }
 int overlay_tap(float x, float y, int sw, int sh) {
-    char text[VISIBLE][OVERLAY_COLS_MAX + 1], value[VISIBLE][OVERLAY_COLS_MAX + 1], pads[2 * OVERLAY_COLS_MAX + 64];
+    char text[VISIBLE][OVERLAY_COLS_MAX + 1], value[VISIBLE][OVERLAY_COLS_MAX + 1];
     Dialog d;
     DialogDrawn at;
     int r, col;
     if (!shown && g_overlay.kb_shown) return kb_tap(x, y, sw, sh);
-    if (page == PAGE_MAP) return map_did(snx_pad_screen_tap(&map, snx_pad_screen_hit(&map_drawing, x, y)));
-    menu_dialog(&d, text, value, pads, sizeof pads);
+    menu_dialog(&d, text, value);
     dialog_draw(NULL, sw, sh, &d, g_overlay.event_rows, &at);
     if (!overlay_error_hit(&at.box, x, y)) return OVERLAY_CLOSE;
     for (r = 0; r < d.shown && !overlay_error_hit(&at.item[r], x, y); ++r) {}
@@ -837,17 +570,6 @@ void overlay_pointer_cancel(u64 id) {
     if (id == tap_id) tap_down = 0;
 }
 void overlay_pointers_reset(void) { tap_down = 0; }
-/* the gamepads' page's second row: the first one connected by name, and how many more */
-static const char* pads_hint(char* out, size_t size) {
-    int more = 0;
-    if (!gamepad_name(0)) return "None connected.";
-    while (gamepad_name(more + 1)) ++more;
-    if (more)
-        snprintf(out, size, "%.27s and %d more", gamepad_name(0), more);
-    else
-        snprintf(out, size, "%s", gamepad_name(0));
-    return out;
-}
 /* the notification: a band of one row in the picture's top left corner */
 static void toast_draw(SnxUiList* l, int sw, int sh) {
     int px, py, s;
@@ -861,7 +583,7 @@ static void toast_draw(SnxUiList* l, int sw, int sh) {
 }
 void overlay_draw(SnxUiList* l, int sw, int sh, u64 now_ns) {
     static DialogRows rows_of; /* the renderer's */
-    char text[VISIBLE][OVERLAY_COLS_MAX + 1], value[VISIBLE][OVERLAY_COLS_MAX + 1], pads[2 * OVERLAY_COLS_MAX + 64];
+    char text[VISIBLE][OVERLAY_COLS_MAX + 1], value[VISIBLE][OVERLAY_COLS_MAX + 1];
     Dialog d;
     DialogDrawn at;
     if (!shown) { /* the keyboard's box, which the menu goes over */
@@ -873,11 +595,7 @@ void overlay_draw(SnxUiList* l, int sw, int sh, u64 now_ns) {
         if (overlay_toasting(now_ns)) toast_draw(l, sw, sh);
         return;
     }
-    if (page == PAGE_MAP) {
-        map_draw(l, sw, sh);
-        return;
-    }
-    menu_dialog(&d, text, value, pads, sizeof pads);
+    menu_dialog(&d, text, value);
     dialog_draw(l, sw, sh, &d, rows_of, &at);
     if (overlay_toasting(now_ns)) toast_draw(l, sw, sh);
 }

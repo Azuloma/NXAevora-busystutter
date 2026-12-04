@@ -11,6 +11,7 @@
 
 extern int g_perf_landing;   /* 3 on, 0 off: the only level kept (research 19:31) */
 extern int g_landing_masked; /* level 3 and landing_masked_supported() */
+extern int g_landing_avx2;   /* level 3, no AVX-512BW, and landing_avx2_supported() */
 
 /* whether the w bytes at a and b differ: one 64-bit compare for a whole word */
 static inline int landing_differs(const uint8_t* a, const uint8_t* b, uint32_t w) {
@@ -33,6 +34,8 @@ uint64_t landing_runs(const uint8_t* res, const uint8_t* org, const uint8_t* cur
 
 /* whether the CPU has AVX-512F and BW and the OS saves their state (CPUID and XGETBV). 0 off x86 */
 int landing_masked_supported(void);
+/* whether the CPU has AVX2 and BMI and the OS saves the YMM state (CPUID and XGETBV). 0 off x86 */
+int landing_avx2_supported(void);
 /* PERF-35 (research 14:37, SNX_ARCEUS_PERF_PROBES): the masked pass's 64-byte steps by their final mask: all, none
    stored, all 64 stored, some. Counted only while g_landing_count is set (a separate copy of the loop), summed */
 enum { LMS_STEPS, LMS_NONE, LMS_ALL, LMS_SOME, LMS_N };

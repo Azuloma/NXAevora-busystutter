@@ -609,11 +609,13 @@ snx_test_target(snx-test-debug-overlays-layout 11)
 add_test(NAME debug_overlays_layout COMMAND snx-test-debug-overlays-layout)
 
 # The engine menu's pure rules: the choice of the menu of a run, the gamepad mapping, the key capture rule, the
-# Debug page's table and the Game page's text formats (src/nx/gpu/vk/engine_menu.cpp, engine_menu_debug.cpp,
-# engine_menu_game.cpp and engine_menu_input.cpp).
+# Debug page's table, the Game page's text formats and the On-screen controls page's "All" row (src/nx/gpu/vk/
+# engine_menu.cpp, engine_menu_controls.cpp, engine_menu_debug.cpp, engine_menu_game.cpp and engine_menu_input.cpp).
 add_executable(snx-test-engine-menu engine_menu_pure.cpp "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu.cpp"
+    "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_controls.cpp"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_debug.cpp"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_game.cpp"
+    "${PROJECT_SOURCE_DIR}/src/common/utilities/pad_map.c"
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_menu_input.cpp")
 set_target_properties(snx-test-engine-menu PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(snx-test-engine-menu PRIVATE ENGINE_MENU_PURE_TEST)
@@ -623,6 +625,17 @@ if(TARGET SDL3::SDL3)
 endif()
 snx_test_target(snx-test-engine-menu 11)
 add_test(NAME engine_menu COMMAND snx-test-engine-menu)
+
+# The software keyboard's pure rules: the key grid of each layer, the line edit, the UTF-16 unit limit, the least of
+# OK and the password mask (src/nx/gpu/vk/engine_keyboard.cpp).
+add_executable(snx-test-engine-keyboard engine_keyboard_pure.cpp
+    "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/engine_keyboard.cpp"
+    "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/imgui_text.c")
+set_target_properties(snx-test-engine-keyboard PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_compile_definitions(snx-test-engine-keyboard PRIVATE ENGINE_KEYBOARD_PURE_TEST)
+target_include_directories(snx-test-engine-keyboard PRIVATE "${PROJECT_SOURCE_DIR}/src")
+snx_test_target(snx-test-engine-keyboard 11)
+add_test(NAME engine_keyboard COMMAND snx-test-engine-keyboard)
 
 add_executable(snx-test-imgui-settings imgui_settings.c "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/imgui_settings.c"
     "${PROJECT_SOURCE_DIR}/src/nx/runtime/ini.c")
@@ -678,6 +691,13 @@ add_executable(snx-test-ao-math ao_math.c)
 snx_test_target(snx-test-ao-math 11)
 target_link_libraries(snx-test-ao-math PRIVATE m)
 add_test(NAME ao_math COMMAND snx-test-ao-math)
+
+# The rules of the foliage light pass (src/nx/gpu/vk/foliage_math.h): the material mask and the class weights, the id
+# of an alpha byte, the bank sizes, the sun direction and the injection point.
+add_executable(snx-test-foliage-math foliage_math.c)
+snx_test_target(snx-test-foliage-math 11)
+target_link_libraries(snx-test-foliage-math PRIVATE m)
+add_test(NAME foliage_math COMMAND snx-test-foliage-math)
 
 # The boundary to an upscaler's module (src/nx/gpu/vk/upscaler.h), no SDK, no GPU: five stand-ins, loaded through the
 # runtime's own loader by a host that sends sentinels through every call. The stand-ins use nothing of the C++
@@ -816,6 +836,9 @@ add_executable(snx-test-vulkan-landing vulkan_landing.c "${PROJECT_SOURCE_DIR}/s
 snx_test_target(snx-test-vulkan-landing 11)
 add_test(NAME vulkan_landing COMMAND snx-test-vulkan-landing)
 add_test(NAME vulkan_landing_timing COMMAND snx-test-vulkan-landing timing) # research 14:37: prints, always passes
+add_executable(snx-test-land-sections land_sections.c "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/land_sections.c")
+snx_test_target(snx-test-land-sections 11)
+add_test(NAME land_sections COMMAND snx-test-land-sections)
 
 if(Python3_Interpreter_FOUND) # buffer.c's in-place reads (SNX_ARCEUS_PERF_INPLACE), its own code copied out and run
     add_test(NAME vulkan_inplace COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/vulkan_inplace.py"
@@ -903,6 +926,21 @@ add_executable(snx-test-nvn-selftest-regdiff nvn/nvn_selftest_regdiff.c
     "${PROJECT_SOURCE_DIR}/src/nx/gpu/nvn/test/nvn_selftest_regdiff.c")
 snx_test_target(snx-test-nvn-selftest-regdiff 11)
 add_test(NAME nvn_selftest_regdiff COMMAND snx-test-nvn-selftest-regdiff)
+
+# The input mode's pure rules (src/nx/runtime/platform/input_mode.c): the Auto resolution and the input that each mode
+# takes.
+add_executable(snx-test-input-mode input_mode_pure.c "${PROJECT_SOURCE_DIR}/src/nx/runtime/platform/input_mode.c")
+snx_test_target(snx-test-input-mode 11)
+target_include_directories(snx-test-input-mode PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME input_mode COMMAND snx-test-input-mode)
+
+# The capture's pure rules (src/nx/runtime/platform/input_capture.c): what one event is to a waiting key or gamepad
+# capture.
+add_executable(snx-test-input-capture input_capture_pure.c
+    "${PROJECT_SOURCE_DIR}/src/nx/runtime/platform/input_capture.c")
+snx_test_target(snx-test-input-capture 11)
+target_include_directories(snx-test-input-capture PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME input_capture COMMAND snx-test-input-capture)
 
 if(TARGET SDL3::SDL3)
     add_executable(snx-test-keybind keybind.c "${PROJECT_SOURCE_DIR}/src/nx/runtime/platform/backend/keybind.c")

@@ -12,7 +12,7 @@
 #define OVERLAY_ROWS     16 /* the tallest page's: the others are as tall as their items */
 /* what a menu action leaves to its caller: the keyboard's box answered (overlay_keyboard_take), or a tap on its line,
    which asks for the system's keyboard again */
-enum { OVERLAY_NONE, OVERLAY_CLOSE, OVERLAY_EDIT, OVERLAY_KEYBOARD, OVERLAY_TYPE };
+enum { OVERLAY_NONE, OVERLAY_CLOSE, OVERLAY_KEYBOARD, OVERLAY_TYPE };
 
 /* The engine menu's actions that the frontend's thread must do: its frame draws on the renderer's thread, where the
    game's pause and g_quit do not belong. Each press waits here, and video_poll (the frontend's thread) does it with
@@ -46,10 +46,6 @@ int overlay_pad(u64 button);
 #define SNX_OVERLAY_REPEAT_DELAY 400
 #define SNX_OVERLAY_REPEAT_MS    120
 int overlay_controls(u64 buttons, const i32 sticks[4], u64 ms);
-/* the button map page waits for a control pressed on a pad (pad_map.h's): it takes it, and that press is no menu
-   key */
-int overlay_listening(void);
-void overlay_press(int control);
 /* a tap at x, y on a picture of sw x sh: what it did, OVERLAY_CLOSE outside the panel */
 int overlay_tap(float x, float y, int sw, int sh);
 /* a finger or the mouse (touch.h's SNX_TOUCH_MOUSE) on the open menu, at x, y in the picture's pixels: down on an
@@ -136,7 +132,6 @@ typedef struct {
     int password, numbers;
     char header[sizeof(((OverlayKeyboard*)0)->header)], sub[sizeof(((OverlayKeyboard*)0)->sub)],
         guide[sizeof(((OverlayKeyboard*)0)->guide)], ok[sizeof(((OverlayKeyboard*)0)->ok)];
-    int pad_answer; /* a controller's A (OVERLAY_KEY_ENTER) or B (OVERLAY_KEY_CANCEL) since the last view, else -1 */
     char text[OVERLAY_KB_TEXT];
 } OverlayKeyboardView;
 int overlay_keyboard_view(OverlayKeyboardView* v);

@@ -89,11 +89,11 @@ The navigation rail has these pages, in this order:
 
 Each rail item has an icon and a label. A selected item has a pill indicator behind the icon.
 
-The game software keyboard is its own centered dialog. It is not a rail page.
+The game software keyboard is its own centered dialog. It is not a rail page. Its parts and rules are in [Software keyboard dialog](#software-keyboard-dialog).
 
 ### Game page
 
-The Game page is the first page of the rail. The Game card has six rows: Title, Version, Title ID, Content, Play time and Build. The title is the module's title, or the program's name. The title ID has 16 upper-case hexadecimal digits. Content lists the update and the DLCs, or "Base game". Play time is the guest time since the start, as `H:MM:SS`. Build is the engine build line. A value that is not known shows "Unknown". Below the Game card come the Save states card (see below) and then the Pause switch, which does what the Pause key does, with the paused mark in the window title. The Exit button opens a confirm dialog with the focus on Cancel. Exit ends the game, as the legacy menu's Exit did. Pause and Exit are requests to the frontend's loop.
+The Game page is the first page of the rail. The Game card has six rows: Title, Version, Title ID, Content, Play time and Build. The title is the module's title, or the program's name. The title ID has 16 upper-case hexadecimal digits. Content lists the update and the DLCs, or "Base game". Play time is the guest time since the start, as `H:MM:SS`. Build is the engine build line. A value that is not known shows "Unknown". Below the Game card come the Save states card (see below) and then the Pause switch, which does what the Pause key does, with the paused mark in the window title. The Exit button opens a confirm dialog with the focus on Cancel. Exit ends the game, as the legacy menu's Exit did. Pause and Exit are requests to the frontend's loop. The Input card comes last on the page. It holds the row Input mode, which [Input mode](#input-mode) describes.
 
 ### Save states card
 
@@ -110,6 +110,20 @@ A load closes the engine menu on the frontend's thread before the load runs, so 
 The thumbnails are one RGBA8 image of 1920 by 1080 pixels in `engine/src/nx/gpu/vk/imgui.c`. It has 6 columns and 6 rows of cells, and each cell is 320 by 180 pixels (`ENGINE_MENU_THUMB_COLUMNS`, `ENGINE_MENU_THUMB_ROWS`, `STATE_THUMB_W`, `STATE_THUMB_H`). A cell's index is its slot's index. A used slot with a thumbnail marks its cell dirty when the list changes. The frame copies the dirty cells into the image before the ImGui draw data samples it. A cell that the frame's staging buffer cannot hold waits for a later frame. The image is made at the first row. When it cannot be made, the rows draw an outline in place of each picture. A new swapchain removes the image, and the cells are copied again into the next one.
 
 A host can load a save state only when `mem_restore_supported` is 1. That needs the alias pool, which the host must have and the `alias_pool` setting must allow. On Windows `plat_alias_init` says -1, so the Load button is disabled there, and F8 shows a message. The Save and Delete buttons work on Windows.
+
+### Input mode
+
+The Input card holds the row Input mode, for the setting `input_mode`. The row has three values: Auto (0), Keyboard and mouse (1) and Controller (2). Auto is the default. A change of the value applies at once, so the row has no restart mark.
+
+Auto picks a mode once, at the start of the run. It picks Controller when a gamepad has a player slot at that time, and Keyboard and mouse otherwise. A gamepad that connects or disconnects later does not change the mode. When the value changes, the mode is resolved again.
+
+Each mode takes this input:
+- Keyboard and mouse: the keys and the mouse work in the game and in the engine menu. The gamepad has no effect in either.
+- Controller: the gamepad works in the game and in the engine menu. The keys and the mouse have no effect in either (the next paragraph names the exception), and the pointer is hidden. Holding Alt shows the pointer, for display only.
+
+In Controller mode, the engine menu and the software keyboard dialog take the keys and the mouse while no gamepad has a player slot. This keeps a way back to Keyboard and mouse mode. The pointer shows in the menu during that time.
+
+The engine hotkeys, such as F2, and the touch screen work in every mode, and Esc closes the engine menu in every mode. The bottom bar of the menu shows the hints of the mode: the gamepad hints in Controller mode while a gamepad has a player slot, and the keyboard hints otherwise. At a change of the mode, every key and button that is held is released.
 
 ### Display, Graphics and Performance pages
 
@@ -162,11 +176,96 @@ The Mouse page shows all rows of the model page Mouse in model order, with no ti
 
 The Keyboard page has no rows of the model. Its only setting, `keyboard_map`, is not drawn as a row, and the page shows the key bindings instead. The page has a section title, a help text and one row for each of the 24 buttons, with the keys that send the button. A key that is the default of its button has the mark (default) after it. Each row has the buttons Bind, None and Default. The Bind button shows Cancel during the capture of its row. The Default button is enabled only for a custom bind. A button "Reset all to the defaults" ends the list. When the command line sets `keyboard_map`, the list is disabled, and a line on the page says so.
 
-Bind starts a wait for one key. The backend reads the key before ImGui does, so Esc cancels the wait and does not close the menu. F1 to F12, Pause and Alt cannot be bound. A key without a name that `keyboard_map` can hold is refused, and the page shows a note. The wait ends in the first frame after a frame in which the Keyboard page did not draw, for example after a page change or the close of the menu. A reset of the ImGui windows ends it too. The wait also ends when the menu starts to close, by any path, and Bind is disabled until the menu is open again. The backend also cancels the wait when the window loses the focus.
+Bind starts a wait for one key. The backend reads the key before ImGui does, so Esc cancels the wait and does not close the menu. A left click cancels the wait too, and the click does not press a button of the page. F1 to F12, Pause and Alt cannot be bound. A press of one of them is ignored and the wait goes on, except F2, which closes the menu and so ends the wait. A key without a name that `keyboard_map` can hold is refused, and the page shows a note. The rules that end a wait are in [Capture rules](#capture-rules). Bind is disabled while the menu is not open.
 
-The Controllers page first shows the rows of the model page Controllers, in model order. Then it shows the button map: a section title, a help text and one row for each of the 16 controls. Each row has a dropdown of the Switch button that the control sends. A button "Reset to the console's layout" ends the list. The button is enabled only when the map is custom. When the command line sets `gamepad_map`, the map is disabled, and a line on the page says so. This page has no button capture.
+The Controllers page has three cards, from the top: Player, Settings and Button map.
 
-The Keyboard and Controllers pages are drawn in `engine/src/nx/gpu/vk/engine_menu_input.cpp`, which also owns the capture state of the Keyboard page. The capture rule is a pure part, `EngineMenuKeyCapture`, with the host test `engine_menu`. The backend part of the capture is in `engine/src/nx/runtime/platform/backend/sdl3.c`.
+The Player card has a dropdown with All players and Player 1 to Player 8. The item of a player shows the player's number and the name of its controller, or No controller when the player has none. A change of the item ends a capture that waits.
+
+The Settings card shows the rows of the model page Controllers, in model order, for All players. For one player, it shows these rows instead:
+
+- Swap A and B, with the values As All, Off and On, for `gamepad_pN_swap_ab`. The value -1 is As All.
+- Rumble source, with the values As All and Own, for `gamepad_pN_rumble`. The value -10 is As All.
+- Rumble, a slider from 0 to 100. It shows only when the source is Own.
+
+A line under these rows says that the dead zone applies to all players.
+
+The Button map card shows the map that the player uses. For All players, it is the map of every player, which `gamepad_map` sets. For one player, it is the player's own map when the player has one. Otherwise, the player uses the map of All players, and a line says so. A change of a player's map stores the map that the player uses, with the change, as the player's own map (`gamepad_pN_map`). When the player has an own map, the card shows the button Use the All map. It opens the dialog Use the All map?, with the focus on Cancel. The button Use All in that dialog deletes the own map, and the player uses the map of All players again.
+
+The card has one row for each of the 16 console buttons, named by the button. The chip of a row names the control that sends the button now, or None when no control sends it. The chip names the four D-pad controls D-pad Up, D-pad Down, D-pad Left and D-pad Right, because the fonts of the menu have no glyph for the old arrow characters. Each row has two text buttons:
+
+- Bind starts a capture of the row. While the row waits, the button reads Cancel, and the chip reads Press a button...
+- Clear makes the control that sends the button send no button. It is disabled when the chip reads None.
+
+A captured control sends the row's button. If another control sent that button, the two controls swap, so no button is lost (`snx_pad_map_assign`). For All players, the button Reset to the console's layout clears the every-player map. It is enabled only when the map is custom. When the command line sets `gamepad_map`, the All players rows and the reset are disabled, and a line on the page says so.
+
+The Keyboard and Controllers pages are drawn in `engine/src/nx/gpu/vk/engine_menu_input.cpp`, which also owns the capture state of both pages. The pure rule of one event is `input_capture_decide` in `engine/src/nx/runtime/platform/input_capture.c`, with the host test `input_capture`. The backend calls it for each event in `engine/src/nx/runtime/platform/backend/sdl3.c`. The capture state rules and the chip and Clear rules of the Controllers page are pure too, with the host test `engine_menu`.
+
+### Capture rules
+
+A Bind starts a capture of its row. A new Bind replaces a capture that waits. The press or click that started a capture is not an event of that capture, so it cannot fill it or cancel it. A capture takes the events of one device, the keyboard or a gamepad. The backend decides each event as follows.
+
+A gamepad capture takes these presses from any connected gamepad:
+- a press of a button that has a control. That control becomes the row's control.
+- a rise of the left or right trigger (LT or RT) past its threshold. A trigger that is held when the capture starts counts only after it is released and pressed again.
+
+A gamepad capture consumes a press of a button that has no control, a stick that is past its dead zone, and a trigger that stays past its threshold. A consumed event reaches neither the menu nor the game, and while the capture waits, the pad poll gives the menu and the game no pad input either. A gamepad capture lets these events pass: a release of a button, a trigger or a stick that returns to rest, the Guide button, and a keyboard key other than Esc. The Guide button keeps its function, so a press that closes the menu also ends the capture. While a gamepad capture waits, a line under the rows says Press a gamepad button. Escape or a click cancels.
+
+A keyboard capture takes the first key press that is not a repeat. A repeat is consumed, and the events of a gamepad pass to the menu. The reserved keys and F2 follow the rule of the Keyboard page above.
+
+Esc on either device cancels a capture, and so does a left click. The click is consumed, so it does not press a button on the page. Neither the Esc nor the click is stored.
+
+A capture also ends, without a bind, when:
+- the Cancel button of its row is pressed,
+- the page changes, or a frame passes in which the page is not drawn,
+- a player is picked on the Controllers page,
+- a popup or a dialog opens,
+- the menu closes, by any path, or the ImGui windows are reset,
+- the window loses the focus.
+
+### On-screen controls page
+
+The On-screen controls page has three cards. The first card, On-screen controls, holds seven rows for the settings `controls`, `touch`, `controls_scale`, `controls_opacity`, `controls_rel_center`, `controls_dpad_slide` and `controls_haptics`. Each row takes its label and help from `settings.txt`, and its widget from the model, as the settings pages do. None of these settings applies at the next start, so no row shows the restart mark.
+
+The Layout card holds the button "Edit layout", the row `controls_snap` and the button "Reset layout". "Edit layout" closes the menu and starts the edit mode of the controls. In the edit mode, a control that is dragged moves, and a control that is tapped can be resized from the bar on top. The row `controls_snap` makes a dragged control land on a grid. The edit mode ends with the Done button of that bar, with Escape, or with Back, F2 or the Guide button of a gamepad. None of these inputs opens the menu again.
+
+The start is refused while the loading screen shows, because the loading screen hides the controls. The menu then stays open, and one log line says why the start was refused.
+
+"Reset layout" opens a confirm dialog with the focus on Cancel. The Reset button of the dialog calls `vpad_reset_layout`. Every control goes back to its default place and size, and every control is shown.
+
+The Buttons card holds the row "All" and one switch for each of the 17 controls. The switches follow the order of `VPAD_CONTROLS` in `engine/src/nx/runtime/platform/vpad.c`. Each switch shows the row of its setting `controls_<ID>_shown`. The row "All" is on while every control is shown. A change of "All" sets every switch to the new value, and only the controls whose value changes are written.
+
+The switches and the row "All" write through `vpad_ini` and then `vpad_store_shown`, under `ui_lock`. They do not use the backend's change queue. That queue holds 16 entries (`CHANGES_MAX` in `engine/src/nx/runtime/platform/backend/sdl3.c`), and one change of "All" writes 17 values.
+
+### Software keyboard dialog
+
+A game opens the software keyboard dialog when it asks the player for text. The dialog is modal and centred, and it is drawn with the MD3 widgets of the menu (section 6). The game gives the title, the body text, the guide text that shows in the empty field, the least and the most of the line, the label of the OK button, and whether the line is a password or only digits.
+
+The dialog has these parts, from the top:
+- the title and the body text,
+- the text field, which holds the line. For a password, each character shows as a dot, and a button at the right of the field toggles between the dots and the text. Each open starts with the dots,
+- the counter, which shows the length of the line in UTF-16 units against the game's most. After an OK that the game's least refused, the counter line reads "At least N characters" in the error colour, until the line reaches the least,
+- the keys: a grid of four rows, with the digits 0 to 9 in the first row, and the letters, or the symbols after the layer key. Under the grid come Shift, the layer key (labelled 123 on the letters and abc on the symbols), Space, Backspace and the cursor keys. A line of digits gets a number pad instead, with the rows 1 2 3, 4 5 6, 7 8 9 and . 0 -, and a row with Backspace,
+- the buttons Cancel and OK,
+- the hint line, which follows the input mode.
+
+The dialog opens with the focus on the key a, or on the key 1 in the number pad.
+
+Each device types into the line this way:
+- Physical keyboard: the typed characters, from the keyboard or an input method. Backspace, Delete, the arrow keys, Home and End edit the line. Enter gives the line, which is OK, and Esc cancels.
+- Gamepad, in Controller mode: A presses the focused key or button, B deletes the character before the cursor, X types a space (not in a number line), Y toggles Shift, L and R move the cursor, and + (Start) gives the line. The D-pad moves the focus.
+- Touch and the mouse: a tap or a click works on a key, a button or the text field. Touch works in every mode, and the mouse works in Keyboard and mouse mode.
+- Ctrl+V: pastes the clipboard, in Keyboard and mouse mode, and in Controller mode while no gamepad has a player slot.
+
+The rules of the line are these:
+- The least: OK below the game's least is refused, and the dialog stays open.
+- The most: a character that would take the line past the game's most is refused. The line counts UTF-16 units, as the game does, so a character from U+10000 on takes two units.
+- Control characters: a control character, below U+0020 or DEL, is refused.
+- Digits only: when the line is for digits, the physical keyboard and a paste take only the digits `0` to `9`. The number pad's `.` and `-` keys insert their character all the same.
+- Paste: the clipboard text goes through the same rule as the typed text, one character at a time. A character that the rule refuses is left out, and the rest goes on.
+- Clipboard thread: SDL3 reads the clipboard on the main thread only. The event poll of the window (`video_poll` in `engine/src/nx/runtime/platform/backend/sdl3.c`) reads the clipboard on a Ctrl+V, and it gives the text to the dialog with `imgui_input_push_text`. The dialog never reads the clipboard itself.
+
+The hint line follows the input mode: Controller mode shows the gamepad hints, and Keyboard and mouse mode shows the Enter and Esc hints.
 
 ### Debug page
 
@@ -316,12 +415,14 @@ The mockup depends on these ImGui rules. A note gives the flag or the function n
 
 These parts of the old overlay share data or input with the engine menu. Check each one before a delete. The names are file and function names.
 
-- The keyboard box: `overlay_keyboard_*` in `overlay.c`.
+- The keyboard box: `overlay_keyboard_*` in `overlay.c`. The software keyboard dialog reads its request, and the box's own taps and gamepad buttons stay idle while the windows run.
 - The open rule of the old menu: `overlay_menu_opens` in `overlay.c` and `overlay.h`, with the `legacy_menu` setting in `settings.txt`.
-- `gamepad_map`: the old GUI and the ImGui settings both edit it (`gamepad.c`, `imgui_settings.c`, `sdl3.c`, `settings.txt`).
+- `gamepad_map` and the `gamepad_pN_*` keys: the Controllers page changes them, and the `.ini` file keeps them (`gamepad.c`, `imgui_settings.c`, `sdl3.c`, `engine_menu_input.cpp`, `settings.txt`). The legacy overlay no longer changes them.
 - `stats` and `showcase`: the F12 and F6 hotkeys in `sdl3.c`, the legacy menu and the rows of the Debug page set them.
 - The input gate `owned`: `imgui_sdl_event` in `imgui_sdl.c` and `imgui_sdl.h`.
 - The `imgui` setting in `settings.txt`: no menu is left with `imgui=0`. This is an open decision.
+
+The legacy menu's controls pages are deleted, and so are its per-player gamepad pages. Their functions are on the Controllers page, in section 4.
 
 ## 13. Migration
 
@@ -332,5 +433,7 @@ The base and the move of the functions are units 4 to 6 of phase 7.5 in `ROADMAP
 3. Unit 6, the removal of the rest of the old UI, and the finish of the docs.
 
 The first move of unit 5 moves the Display and Performance pages to the engine menu. These two pages leave the old Display window in the same pull request, so the old window keeps only its Graphics tab. The second move of unit 5 moves the Graphics page to the engine menu, and the old Display window is deleted in the same pull request. The third move of unit 5 moves the Mouse, Keyboard and Controllers pages to the engine menu, and the old Controller&Keyboard window and its Settings menu are deleted in the same pull request. The fourth move of unit 5 moves the Debug window to the Debug page of the engine menu, and the old Debug window, the Test window and the Debug menu of the menu bar are deleted in the same pull request.
+
+The On-screen controls page is group 6 of unit 5. The software keyboard dialog is group 7 of unit 5, and it is done. The per-player gamepad pages (issue #195) are group 8 of unit 5. Their functions are on the Controllers page, in section 4.
 
 The third-party parts go into `docs/CREDITS.md` in unit 4. These parts are the HCT port and the fonts.

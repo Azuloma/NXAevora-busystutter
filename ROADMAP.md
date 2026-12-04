@@ -7,6 +7,11 @@ NXAevora aims to run Pokemon Legends Arceus natively on the PC. The code of the 
 ScarletNX, and the result runs with no emulation of the CPU. This file shows where the project is and what comes next.
 It has no dates. A phase ends when its exit condition is true.
 
+Every phase also has this exit condition. No open issue is untriaged, which means that each issue has a next action
+and a target phase or the `icebox` label. Every `priority: high` issue is closed or has a scheduled phase. The number
+of open `priority: low` bugs is not higher than at the start of the phase. The project tracks the open count, the
+high-priority count and the bug count.
+
 The word "miss" in this file means a pc that the recompiled code does not have. When the game reaches a miss, the
 ScarletNX runtime compiles the code at that moment (the JIT). A fully static build has no misses.
 

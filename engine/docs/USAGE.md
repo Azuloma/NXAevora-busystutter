@@ -698,19 +698,20 @@ type, range and help, tab-separated. Every setting, the recompiler's too, is des
 | `ldn` | `lan` | Local wireless. `lan` is over the LAN with ldn_mitm's protocol, with another NXAevora Engine, a Ryujinx or a console running ldn_mitm: with `network=1` the console is the computer's address, with `0` it is `127.0.0.N`, one per NXAevora Engine on the machine, so two of them play together through loopback. `room` is through the Eden room `room` names, with the Edens and NXAevora Engine copies in it. `off` is local wireless disabled, as the game hears it. Another word stops the game |
 | `room` | empty | The Eden room `ldn=room` joins at start: `host` or `host:port` (`24872` without one); empty with `ldn=room`, or with a space in it, stops the game. The console is there as the user playing, by its nickname ([Users](#users)), at the address the room gives it (`192.168.x.y`), which nifm gives the game too, and the game's datagrams go through the room. A room with a password takes it from `users/online.ini` ([Folders](#folders)), a file only you may read (`chmod 600`, not checked on Windows) that holds `room_password=...` alone: another key or a section stops the game. A room that refuses stops the game and says why |
 | `user` | `1` | The console's user the game plays as, `1` to `8`, as [Users](#users) lists them. A number with no user stops the game |
+| `input_mode` | `0` | Which input the game and the engine menu take: `0` Auto, `1` Keyboard and mouse, `2` Controller. Auto picks Controller when a gamepad has a player slot at the start, and Keyboard and mouse otherwise. The rules are in [Input mode](../../docs/dev/ui/engine-menu.md#input-mode) |
 | `touch` | `2` | The game's touch screen: `2` fingers and the mouse's left button, `1` fingers, `0` off |
 | `controls` | `0` | The [on-screen controls](#on-screen-controls) shown |
 | `controls_snap`, `controls_scale`, `controls_opacity`, `controls_rel_center`, `controls_dpad_slide`, `controls_haptics` | `0`, `50`, `100`, `1`, `1`, `1` | As [On-screen controls](#on-screen-controls) describes them. `controls_scale` runs from `0` to `100` for 50% to 150% |
-| `gamepad_swap_ab` | `0` | `1` swaps a gamepad's A and B. `0` sends A, B, X and Y where the console's are |
-| `gamepad_map` | none | The player's map over that, below |
-| `gamepad_deadzone` | `20` | The sticks' dead zone, in percent of their travel (`0` to `90`) |
-| `gamepad_rumble` | `100` | How strongly gamepads vibrate when the game asks, in percent. `0` is never |
-| `gamepad_background` | `0` | `1` keeps gamepads playing while the window is not focused |
-| `gamepad_joycon_pair` | `1` | `1` plays a left and right Joy-Con together, `0` separately. Restart the game after changing it |
+| `gamepad_swap_ab` | `0` | `1` swaps a gamepad's A and B. `0` sends A, B, X and Y where the console's are. The Controllers page of the engine menu sets it for all players |
+| `gamepad_map` | none | The map of every player, which the Controllers page of the engine menu sets. A player's own map goes over it. The text below says what the map does |
+| `gamepad_deadzone` | `20` | The sticks' dead zone, in percent of their travel (`0` to `90`). The Controllers page sets it for all players |
+| `gamepad_rumble` | `100` | How strongly gamepads vibrate when the game asks, in percent. `0` is never. The Controllers page sets it for all players |
+| `gamepad_background` | `0` | `1` keeps gamepads playing while the window is not focused. The Controllers page sets it for all players |
+| `gamepad_joycon_pair` | `1` | `1` plays a left and right Joy-Con together, `0` separately. Restart the game after changing it. The Controllers page sets it for all players |
 | `gamepad_p<N>_device` (N from 1 to 8) | empty | Player N's controller: empty takes the next to connect, else its SDL GUID as the log names it, `/2` after it for the second of two alike |
 | `gamepad_p<N>_connected` | `1` | `0`: the game never sees player N. It always sees player 1, which the keyboard drives |
 | `gamepad_p<N>_type` | `0` | The controller the game sees for player N: `0` as it is, `1` Pro Controller, `2` two Joy-Cons, `3` a left Joy-Con, `4` a right one |
-| `gamepad_p<N>_swap_ab`, `gamepad_p<N>_rumble`, `gamepad_p<N>_map` | `-1`, `-10`, empty | Player N's own `gamepad_swap_ab`, `gamepad_rumble` and `gamepad_map`; at these values, every player's |
+| `gamepad_p<N>_swap_ab`, `gamepad_p<N>_rumble`, `gamepad_p<N>_map` | `-1`, `-10`, empty | Player N's own `gamepad_swap_ab`, `gamepad_rumble` and `gamepad_map`; at these values, every player's. The Controllers page sets them for the player that is picked |
 | `log` | `1` | Log detail. `2` logs everything, which adds runtime overhead |
 | `auto_stub_ipc` | `1` | A service command the runtime doesn't know answers success, logged as `[undeclared]`, and a service it doesn't have answers every command that way. `0` answers them with the console's UnknownCommandId instead, which shows the gap where the game makes the call |
 | `diag` | `0` | `1` saves the data of each new compute shader to `captures/compute`, and each new shader's snx-shaderc corpus entry to `captures/shaders`, for debugging |
@@ -738,11 +739,14 @@ renderer does not render splitters, voice biquad filters, or the delay, reverb a
 
 SDL gamepads send A, B, X and Y where the console's are (A right, B bottom, X top, Y left), as emulators do;
 `gamepad_swap_ab=1` swaps A and B. `gamepad_map` sets what any control sends, a control by where it sits and the
-button it sends, as `south:B east:A lt:ZL`; the ones it leaves out send the button in their place. The sticks'
-dead zone in `gamepad_deadzone` and the game's vibration as strong as `gamepad_rumble` (both in percent), and with
-`gamepad_background=1` still play while the window is not focused; the game's menu (Home, F2) sets them under
-*Controllers*, which names the pads connected; its *Player* row shows every player's settings (*All*) or one
-player's own Swap A/B, Vibration and Button map. Each connected gamepad uses its own player slot, up to eight.
+button it sends, as `south:B east:A lt:ZL`; the ones it leaves out send the button in their place. The sticks' dead
+zone in `gamepad_deadzone` and the game's vibration as strong as `gamepad_rumble` (both in percent), and with
+`gamepad_background=1` still play while the window is not focused. The Controllers page of the engine menu sets these
+for all players. The engine menu opens with F2, or with the Guide button of a gamepad
+([Open and close](../../docs/dev/ui/engine-menu.md#2-open-and-close)). Its *Player* dropdown picks *All players* or one
+player. For one player, the page sets that player's own *Swap A and B*, *Rumble source* and *Rumble*, and the player's
+own button map. A player's own map goes over the map of all players, and *Use the All map* deletes it. Each connected
+gamepad uses its own player slot, up to eight.
 Keyboard and on-screen controls also drive player one.
 `gamepad_joycon_pair=1` makes SDL combine a left and right Joy-Con. Set it to `0` to expose them separately and
 restart the game after changing it.
@@ -761,7 +765,7 @@ GUID,My Controller,a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,rightx:a2,righty:a3,pla
 
 Replace `GUID` and each binding with values for the device, and `Linux` with `Windows` or `FreeBSD`
 where it runs: SDL takes a line of the file only with its own platform. This SDL mapping selects physical joystick
-controls; `gamepad_map` instead selects which Switch buttons the mapped controls send. The game log reports every
+controls; `gamepad_map`, which the Controllers page sets, instead selects which Switch buttons the mapped controls send. The game log reports every
 detected joystick, whether it has an SDL mapping, and any gamepad open error. On Linux, installing
 `dist/72-scarletnx-input.rules` in `/etc/udev/rules.d/` grants desktop seat access to joystick event nodes and to
 the hidraw nodes of the console's controllers, for Joy-Con features. Reload udev rules and reconnect the controller
@@ -810,13 +814,17 @@ state FILE the same way. On Windows a load is refused here too, as the paragraph
 In the game's menu the arrows, Enter and Escape move, select and go back; a gamepad's D-pad or left stick, A and
 B do the same, the on-screen controls' too, and a direction held goes on after a moment.
 
-A game that asks for text (a name, a password, a search) shows a box over the game, in the menu's look and the same
-on every platform: the game's own words for it, the line with the text the game started it with, and how many
-characters it holds against the game's least and most. What you type goes in, from the keyboard or an input method. Backspace takes
-the last character away, Enter or A gives the line, and Esc or B cancels; a tap on the box's OK or Cancel does the
-same. Short of the game's least, Enter says how many more it needs. The menu (Home, F2) opens over the box, and
-`swkbd_text` answers in its place. With no window to show it in (`-H`), the game's text is the answer, or the
-nickname of the user playing when the game gives none, and the log says which.
+A game that asks for text (a name, a password, a search) shows a dialog over the game, in the menu's look and the same
+on every platform: the game's own words for it, the line with the text the game started it with, and how many UTF-16
+units it holds against the game's most. The keys and the mouse work in the Keyboard and mouse mode, and the gamepad
+works in the Controller mode (the keys also work there while no gamepad has a player slot). Typing goes in from the
+keyboard or an input method, and Ctrl+V pastes the clipboard in the Keyboard and mouse mode, and in the Controller mode while no gamepad has a player slot. On a gamepad, A types the
+key in focus, B deletes, X types a space, Y toggles Shift, L and R move the cursor, and + gives the line. Enter gives
+the line, and Esc cancels. A tap on the dialog's OK or Cancel does the same. Short of the game's least, OK says that
+the line needs at least that many characters, and the dialog stays open. The menu (Home, F2) opens over the dialog,
+and `swkbd_text` answers in its place. With no window to show it in (`-H`), the game's text is the answer, or the
+nickname of the user playing when the game gives none, and the log says which. The mode rules are in [Input
+mode](../../docs/dev/ui/engine-menu.md#input-mode).
 
 A game that stops on an error shows a panel with **Share Log**, **Copy path** and **Close**. Share Log saves
 `scarletnx.log` (the build, the error and the game's log) beside the game's log, as the menu's does; Copy path copies that file's path once it is saved, else the game's log's. The panel says
