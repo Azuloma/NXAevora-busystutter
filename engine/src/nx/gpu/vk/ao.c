@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
 /* Ambient occlusion with XeGTAO (GameTechDev/XeGTAO, MIT): the prefilter of the scene depth, the AO term and its
-   edges, one denoise pass, our temporal pass and the apply into the lit scene colour. The rules that decide when a
-   frame has AO are in ao_math.h; this file owns the images, pipelines and descriptor sets. */
+   edges, the denoise passes and the apply into the lit scene colour. The rules that decide when a frame has AO are in
+   ao_math.h; this file owns the images, pipelines and descriptor sets. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +18,6 @@
 #define AO_GROUP 16 /* threads of each compute pass, one texel a thread */
 #define AO_DEPTH_FORMAT VK_FORMAT_R32_SFLOAT
 #define AO_AO_FORMAT VK_FORMAT_R8_UNORM
-#define AO_HISTORY_FORMAT VK_FORMAT_R16G16_SFLOAT
 #define AO_LOG_EVERY 600u
 #define AO_ORDER_LOG_DRAWS 32u   /* the draws kept for the lit-order log */
 #define AO_ORDER_LOG_EVERY 1800u /* presents between two lit-order logs */
@@ -103,20 +102,16 @@ static struct {
     u32 order_times;          /* the lit-order logs written this session */
     int gbuffer_said; /* the one line of the frame's G-buffer draw */
     int lit_said;     /* the one line of the frame's lit draw */
-    int reproject_said; /* the one line of a viewport that places no reprojection */
     AoHook hook;
     AoPassKey last_pass;
     u32 pass_count;
     u64 skip[AO_SKIP_COUNT];
     u64 skip_said[AO_SKIP_COUNT];
     u64 frames;
-    AoHistoryKey key;
-    int have_key;
-    u32 newest;      /* the history image holding the frame before */
-    AoImage depth_mips, ao, edges, denoised, history[2];
-    VkDescriptorSetLayout dsl_prefilter, dsl_main, dsl_denoise, dsl_temporal, dsl_apply;
-    VkPipelineLayout pl_prefilter, pl_main, pl_denoise, pl_temporal, pl_apply;
-    VkPipeline prefilter, main_pass, denoise, temporal, apply, apply_mask;
+    AoImage depth_mips, ao, edges, denoised;
+    VkDescriptorSetLayout dsl_prefilter, dsl_main, dsl_denoise, dsl_apply;
+    VkPipelineLayout pl_prefilter, pl_main, pl_denoise, pl_apply;
+    VkPipeline prefilter, main_pass, denoise, apply, apply_mask;
     VkFormat apply_format;
     VkSampler point;
     AoFog fog;
@@ -135,14 +130,12 @@ typedef struct {
 } AoPortPush;
 _Static_assert(sizeof(AoPortPush) == 128, "the port passes' push is 128 bytes");
 
+/* the denoise pass's push block: AoConstants then 1 on the final pass */
 typedef struct {
-    float reproject[16]; /* image NDC of this frame to image NDC of the frame before */
-    float viewport[4]; /* DepthUnpackConsts x and y, then the AO area's origin x and y */
-    float depth[4];    /* translate, scale, 1 when the history is dropped, the moving frame weight */
-    float size[4];     /* AO width, AO height, scene width, scene height */
-    float jitter[4];   /* x, y: this frame's jitter in image NDC; z: 1 at half size */
-} AoTemporalPush;
-_Static_assert(sizeof(AoTemporalPush) == 128, "the temporal push is 128 bytes");
+    AoConstants consts;
+    int32_t final_pass;
+} AoDenoisePush;
+_Static_assert(sizeof(AoDenoisePush) == 100, "the denoise push is 100 bytes");
 
 typedef struct {
     float depth[4];    /* DepthUnpackConsts x and y, the strength's power, 1 at half size */
@@ -281,10 +274,8 @@ static int ao_image_ensure(AoImage* image, VkFormat fmt, u32 w, u32 h, u32 level
 }
 
 static void ao_images_drop(void) {
-    AoImage* images[6] = {&g_ao.depth_mips, &g_ao.ao, &g_ao.edges, &g_ao.denoised, &g_ao.history[0],
-                          &g_ao.history[1]};
-    for (int i = 0; i < 6; ++i) ao_image_drop(images[i]);
-    g_ao.have_key = 0;
+    AoImage* images[4] = {&g_ao.depth_mips, &g_ao.ao, &g_ao.edges, &g_ao.denoised};
+    for (int i = 0; i < 4; ++i) ao_image_drop(images[i]);
     g_ao.active = 0;
 }
 
@@ -523,7 +514,7 @@ static VkPipeline ao_apply_make(VkPipelineLayout pl, VkFormat fmt, int mask) {
     return pipe;
 }
 
-/* The six pipelines with the layouts and set layouts they use, made in one call so that a failure leaves none. */
+/* The pipelines with the layouts and set layouts they use, made in one call so that a failure leaves none. */
 typedef struct {
     VkDescriptorSetLayout dsl[6];
     VkPipelineLayout pl[6];
@@ -583,59 +574,49 @@ static int ao_pipelines(VkFormat scene_format) {
         const VkDescriptorType denoise_types[3] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-        const VkDescriptorType temporal_types[4] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-        const VkDescriptorType apply_types[3] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        const VkDescriptorType apply_types[4] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
         AoPipeSet made = {0};
         made.dsl[0] = ao_dsl_make(prefilter, 6);
         made.dsl[1] = ao_dsl_make(main_types, 5);
         made.dsl[2] = ao_dsl_make(denoise_types, 3);
-        made.dsl[3] = ao_dsl_make(temporal_types, 4);
-        made.dsl[4] = ao_dsl_make(apply_types, 3);
-        if (!made.dsl[0] || !made.dsl[1] || !made.dsl[2] || !made.dsl[3] || !made.dsl[4]) {
+        made.dsl[3] = ao_dsl_make(apply_types, 4);
+        if (!made.dsl[0] || !made.dsl[1] || !made.dsl[2] || !made.dsl[3]) {
             ao_pipe_set_drop(&made);
             return 0;
         }
         made.pl[0] = ao_pl_make(made.dsl[0], VK_SHADER_STAGE_COMPUTE_BIT, sizeof(AoPortPush));
         made.pl[1] = ao_pl_make(made.dsl[1], VK_SHADER_STAGE_COMPUTE_BIT, sizeof(AoPortPush));
-        made.pl[2] = ao_pl_make(made.dsl[2], VK_SHADER_STAGE_COMPUTE_BIT, sizeof(AoPortPush));
-        made.pl[3] = ao_pl_make(made.dsl[3], VK_SHADER_STAGE_COMPUTE_BIT, sizeof(AoTemporalPush));
-        made.pl[4] = ao_pl_make(made.dsl[4], VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(AoApplyPush));
-        if (!made.pl[0] || !made.pl[1] || !made.pl[2] || !made.pl[3] || !made.pl[4]) {
+        made.pl[2] = ao_pl_make(made.dsl[2], VK_SHADER_STAGE_COMPUTE_BIT, sizeof(AoDenoisePush));
+        made.pl[3] = ao_pl_make(made.dsl[3], VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(AoApplyPush));
+        if (!made.pl[0] || !made.pl[1] || !made.pl[2] || !made.pl[3]) {
             ao_pipe_set_drop(&made);
             return 0;
         }
         made.pipe[0] = ao_compute_make(made.pl[0], xegtao_prefilter_spv, xegtao_prefilter_spv_size);
         made.pipe[1] = ao_compute_make(made.pl[1], xegtao_main_spv, xegtao_main_spv_size);
         made.pipe[2] = ao_compute_make(made.pl[2], xegtao_denoise_spv, xegtao_denoise_spv_size);
-        made.pipe[3] = ao_compute_make(made.pl[3], ao_temporal_spv, ao_temporal_spv_size);
-        made.pipe[4] = ao_apply_make(made.pl[4], scene_format, 0);
-        made.pipe[5] = ao_apply_make(made.pl[4], scene_format, 1);
-        if (!made.pipe[0] || !made.pipe[1] || !made.pipe[2] || !made.pipe[3] || !made.pipe[4] ||
-            !made.pipe[5]) {
+        made.pipe[3] = ao_apply_make(made.pl[3], scene_format, 0);
+        made.pipe[4] = ao_apply_make(made.pl[3], scene_format, 1);
+        if (!made.pipe[0] || !made.pipe[1] || !made.pipe[2] || !made.pipe[3] || !made.pipe[4]) {
             ao_pipe_set_drop(&made);
             return 0;
         }
         g_ao.dsl_prefilter = made.dsl[0];
         g_ao.dsl_main = made.dsl[1];
         g_ao.dsl_denoise = made.dsl[2];
-        g_ao.dsl_temporal = made.dsl[3];
-        g_ao.dsl_apply = made.dsl[4];
+        g_ao.dsl_apply = made.dsl[3];
         g_ao.pl_prefilter = made.pl[0];
         g_ao.pl_main = made.pl[1];
         g_ao.pl_denoise = made.pl[2];
-        g_ao.pl_temporal = made.pl[3];
-        g_ao.pl_apply = made.pl[4];
+        g_ao.pl_apply = made.pl[3];
         g_ao.prefilter = made.pipe[0];
         g_ao.main_pass = made.pipe[1];
         g_ao.denoise = made.pipe[2];
-        g_ao.temporal = made.pipe[3];
-        g_ao.apply = made.pipe[4];
-        g_ao.apply_mask = made.pipe[5];
+        g_ao.apply = made.pipe[3];
+        g_ao.apply_mask = made.pipe[4];
         g_ao.apply_format = scene_format;
     }
     if (g_ao.apply_format != scene_format) {
@@ -664,8 +645,8 @@ static int ao_supported(VkFormat scene_format) {
         ao_skip(AO_SKIP_NO_FEATURE, "the device does not enable shaderStorageImageExtendedFormats");
         return 0;
     }
-    const VkFormat formats[3] = {AO_DEPTH_FORMAT, AO_AO_FORMAT, AO_HISTORY_FORMAT};
-    for (int i = 0; i < 3; ++i) {
+    const VkFormat formats[2] = {AO_DEPTH_FORMAT, AO_AO_FORMAT};
+    for (int i = 0; i < 2; ++i) {
         VkFormatProperties props;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, formats[i], &props);
         if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
@@ -735,8 +716,7 @@ static void ao_dispatch(VkCommandBuffer cb, VkPipeline pipe, VkPipelineLayout pl
 }
 
 /* The passes, in the design's order, then the apply into the scene colour. The caller ended the game's pass. */
-static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoConstants* consts, const AoQuality* q,
-                     int reset) {
+static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoConstants* consts, const AoQuality* q) {
     Surf* scene = (Surf*)probe->scene;
     Surf* depth = (Surf*)probe->depth;
     const int debug_mask = ao_debug_mask(__atomic_load_n(&g_settings.ao_debug_view, __ATOMIC_RELAXED));
@@ -746,12 +726,8 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
         ao_skip(AO_SKIP_SETUP, "no view of the scene depth");
         return 0;
     }
-    const int read_index = (int)g_ao.newest;
-    const int write_index = (int)!g_ao.newest;
     const int origin_x = probe->use_area ? probe->area_x : 0;
     const int origin_y = probe->use_area ? probe->area_y : 0;
-    AoImage* history_read = &g_ao.history[read_index];
-    AoImage* history_write = &g_ao.history[write_index];
     VkCommandBuffer cb = vk_cmd();
     vk_surf_use(cb, depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -814,63 +790,30 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
         .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &normal_barrier};
     rec_CmdPipelineBarrier2(cb, &normal_dep);
     ao_dispatch(cb, g_ao.main_pass, g_ao.pl_main, set, &push, sizeof push, aw, ah);
-    /* 3. the denoise */
-    ao_use_sampled(cb, &g_ao.ao, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    /* 3. the denoise: ping-pong between the AO and denoised images, the last pass writes denoised */
     ao_use_sampled(cb, &g_ao.edges, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-    ao_use_storage(cb, &g_ao.denoised);
     const VkDescriptorType denoise_types[3] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-    const VkImageView denoise_views[3] = {g_ao.ao.mips[0], g_ao.edges.mips[0], g_ao.denoised.mips[0]};
-    set = ao_set_make(g_ao.dsl_denoise);
-    if (!set) return 0;
-    ao_set_write(set, denoise_types, denoise_views, 3);
-    ao_dispatch(cb, g_ao.denoise, g_ao.pl_denoise, set, &push, sizeof push, aw, ah);
-    /* 4. the temporal pass: the frame before read, this frame written */
-    ao_use_sampled(cb, &g_ao.denoised, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-    ao_use_sampled(cb, history_read, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-    ao_use_storage(cb, history_write);
-    AoTemporalPush tp = {0};
-    float image_reproject[16], image_jitter[2];
-    const int reproject_code = ao_image_reproject(probe->reproject, probe->jitter, probe->viewport, (int)scene->sw,
-                                                  (int)scene->sh, image_reproject, image_jitter);
-    tp.depth[0] = probe->depth_translate;
-    tp.depth[1] = probe->depth_scale;
-    tp.depth[2] = reset ? 1.0f : 0.0f;
-    tp.depth[3] = AO_FRAME_WEIGHT;
-    tp.size[0] = (float)aw;
-    tp.size[1] = (float)ah;
-    tp.size[2] = (float)scene->sw;
-    tp.size[3] = (float)scene->sh;
-    tp.viewport[0] = consts->DepthUnpackConsts[0];
-    tp.viewport[1] = consts->DepthUnpackConsts[1];
-    tp.viewport[2] = (float)origin_x;
-    tp.viewport[3] = (float)origin_y;
-    if (reproject_code == AO_IMAGE_REPROJECT_OK) {
-        memcpy(tp.reproject, image_reproject, sizeof tp.reproject);
-        tp.jitter[0] = image_jitter[0];
-        tp.jitter[1] = image_jitter[1];
-    } else {
-        /* no viewport this frame: the pass keeps the current value (depth.z) and says it one time */
-        tp.depth[2] = 1.0f;
-        if (!g_ao.reproject_said++)
-            LOG("ao: the scene viewport %g,%g %gx%g places no reprojection (code %d); the history is dropped\n",
-                (double)probe->viewport[0], (double)probe->viewport[1], (double)probe->viewport[2],
-                (double)probe->viewport[3], reproject_code);
+    for (int pass = 0; pass < AO_DENOISE_PASSES; ++pass) {
+        AoImage* in = pass % 2 == 0 ? &g_ao.ao : &g_ao.denoised;
+        AoImage* out = pass % 2 == 0 ? &g_ao.denoised : &g_ao.ao;
+        ao_use_sampled(cb, in, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        ao_use_storage(cb, out);
+        const VkImageView denoise_views[3] = {in->mips[0], g_ao.edges.mips[0], out->mips[0]};
+        set = ao_set_make(g_ao.dsl_denoise);
+        if (!set) return 0;
+        ao_set_write(set, denoise_types, denoise_views, 3);
+        AoDenoisePush dp = {.consts = *consts, .final_pass = pass + 1 == AO_DENOISE_PASSES ? 1 : 0};
+        ao_dispatch(cb, g_ao.denoise, g_ao.pl_denoise, set, &dp, sizeof dp, aw, ah);
     }
-    tp.jitter[2] = (float)half;
-    const VkDescriptorType temporal_types[4] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-    const VkImageView temporal_views[4] = {g_ao.denoised.mips[0], depth_view, history_read->mips[0],
-                                           history_write->mips[0]};
-    set = ao_set_make(g_ao.dsl_temporal);
-    if (!set) return 0;
-    ao_set_write(set, temporal_types, temporal_views, 4);
-    ao_dispatch(cb, g_ao.temporal, g_ao.pl_temporal, set, &tp, sizeof tp, aw, ah);
-    /* 5. the apply into the scene colour, at the scene's size */
-    ao_use_sampled(cb, history_write, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+    /* 4. the apply into the scene colour, at the scene's size: the denoise output is read directly */
+    ao_use_sampled(cb, &g_ao.denoised, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+    /* the apply reads the AO texel's view depth in the prefilter's mip 0, already shader-read */
+    vk_barrier(cb, g_ao.depth_mips.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+               VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk_surf_use(cb, scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     /* the host's fog uniform write is visible to the apply's fragment stage */
@@ -897,13 +840,14 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
     ap.area[1] = probe->use_area ? (float)probe->area_y : 0.0f;
     ap.area[2] = (float)aw;
     ap.area[3] = (float)ah;
-    const VkDescriptorType apply_types[3] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    const VkDescriptorType apply_types[4] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                              VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                              VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-    const VkImageView apply_views[2] = {history_write->mips[0], depth_view};
+    const VkImageView apply_views[3] = {g_ao.denoised.mips[0], depth_view, g_ao.depth_mips.mips[0]};
     set = ao_set_make(g_ao.dsl_apply);
     if (!set) return 0;
-    ao_set_write(set, apply_types, apply_views, 2);
+    ao_set_write(set, apply_types, apply_views, 3);
     VkBuffer fog_buf;
     u64 fog_off;
     u8* fog_bytes = vk_stage(sizeof(AoApplyFog), vk_stage_align(), &fog_buf, &fog_off);
@@ -912,7 +856,7 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
         return 0;
     }
     ao_fog_fill(probe, (AoApplyFog*)fog_bytes);
-    ao_set_write_ubo_off(set, 2, fog_buf, fog_off, sizeof(AoApplyFog));
+    ao_set_write_ubo_off(set, 3, fog_buf, fog_off, sizeof(AoApplyFog));
     VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
                                     .imageView = scene->att,
                                     .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -935,11 +879,10 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
     rec_CmdPushConstants(cb, g_ao.pl_apply, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ap, &ap);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
-    /* 6. the scene colour changed, and the game's next draw sets its state again */
+    /* 5. the scene colour changed, and the game's next draw sets its state again */
     vk_surf_wrote(scene);
     vk_rt_drawn(scene);
     vk_render_forget_state();
-    g_ao.newest = (u32)write_index;
     return 1;
 }
 
@@ -1082,9 +1025,16 @@ static void ao_run(const VkSh* fs0) {
         ao_skip(AO_SKIP_SETUP, "the AO size or the quality has no rays");
         return;
     }
+    const int temporal = probe.jitter[0] != 0.0f || probe.jitter[1] != 0.0f;
+    float source_jitter[2] = {0.0f, 0.0f};
+    if (temporal &&
+        ao_jitter_source(probe.jitter, probe.viewport, source_w, source_h, source_jitter) != AO_JITTER_OK) {
+        source_jitter[0] = 0.0f;
+        source_jitter[1] = 0.0f;
+    }
     AoConstants constants;
     const int code = ao_constants(probe.projection, probe.depth_translate, probe.depth_scale, aw, ah, radius, strength,
-                                  g_vk_present + 1, &constants);
+                                  temporal, source_jitter, &constants);
     if (code != TEMPORAL_PROJECTION_OK) {
         char why[80];
         snprintf(why, sizeof why, "the camera's projection is refused (code %d)", code);
@@ -1095,19 +1045,12 @@ static void ao_run(const VkSh* fs0) {
         !ao_image_ensure(&g_ao.depth_mips, AO_DEPTH_FORMAT, (u32)aw, (u32)ah, AO_DEPTH_MIPS, "depth") ||
         !ao_image_ensure(&g_ao.ao, AO_AO_FORMAT, (u32)aw, (u32)ah, 1, "AO") ||
         !ao_image_ensure(&g_ao.edges, AO_AO_FORMAT, (u32)aw, (u32)ah, 1, "edges") ||
-        !ao_image_ensure(&g_ao.denoised, AO_AO_FORMAT, (u32)aw, (u32)ah, 1, "AO") ||
-        !ao_image_ensure(&g_ao.history[0], AO_HISTORY_FORMAT, (u32)aw, (u32)ah, 1, "history") ||
-        !ao_image_ensure(&g_ao.history[1], AO_HISTORY_FORMAT, (u32)aw, (u32)ah, 1, "history")) {
+        !ao_image_ensure(&g_ao.denoised, AO_AO_FORMAT, (u32)aw, (u32)ah, 1, "AO")) {
         ao_skip(AO_SKIP_SETUP, "a pipeline or an image could not be made");
         return;
     }
-    AoHistoryKey now = {aw, ah, __atomic_load_n(&g_settings.ambient_occlusion, __ATOMIC_RELAXED), resolution, 1};
-    const int reset = !probe.have_reproject || ao_history_reset(g_ao.have_key ? &g_ao.key : NULL, &now,
-                                                                probe.camera_cut);
     vk_render_end();
-    if (!ao_record(&probe, aw, ah, half, &constants, &quality, reset)) return;
-    g_ao.key = now;
-    g_ao.have_key = 1;
+    if (!ao_record(&probe, aw, ah, half, &constants, &quality)) return;
     g_ao.active = 1;
     g_ao.ran_frame = g_ao.frame;
     if (!g_ao.fired_said++) {

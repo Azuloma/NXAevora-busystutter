@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
 /* The rules of the ambient occlusion pass (gpu/vk/ao_math.h): the XeGTAO constants of a frame from the game's
-   projection and depth, the quality table, the AO size, the active test, the draw that runs the pass and the
-   history reset. The expected values come from the formulas in the comments, not from the code under test. */
+   projection, depth and jitter, the quality table, the AO size, the active test, the draw that runs the pass and the
+   jitter scale. The expected values come from the formulas in the comments, not from the code under test. */
 #include "nx/gpu/vk/ao_math.h"
 #include <assert.h>
 #include <math.h>
@@ -30,7 +30,8 @@ static void game_projection(double near_plane, double far_plane, double fov_y, d
 static void check_depth(const float m[16], float translate, float scale, double tolerance) {
     AoConstants c;
     const float depths[5] = {0.1f, 1.0f, 10.0f, 100.0f, 4000.0f};
-    assert(ao_constants(m, translate, scale, 2560, 1440, 0.5f, 1.0f, 0, &c) == TEMPORAL_PROJECTION_OK);
+    assert(ao_constants(m, translate, scale, 2560, 1440, 0.5f, 1.0f, 0, NULL, &c) ==
+           TEMPORAL_PROJECTION_OK);
     for (int i = 0; i < 5; ++i) {
         const double d = (double)depths[i];
         const double s = ((double)m[10] * -d + (double)m[14]) / d;
@@ -46,8 +47,10 @@ static void test_constants(void) {
     const double tan_x = tan_half * aspect;
     float m[16];
     AoConstants c;
+    const float zero_jitter[2] = {0.0f, 0.0f};
     game_projection(0.1, 5000.0, 50.0 * 3.14159265358979323846 / 180.0, aspect, m);
-    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, &c) == TEMPORAL_PROJECTION_OK);
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, zero_jitter, &c) ==
+           TEMPORAL_PROJECTION_OK);
 
     /* The tan of half the y field of view is 1 / word 5, and the NDC to view factors follow XeGTAO.h:164-185. */
     assert(fabs((double)c.CameraTanHalfFOV[1] - tan_half) <= 1e-6);
@@ -62,7 +65,7 @@ static void test_constants(void) {
     assert(fabs((double)c.NDCToViewMul_x_PixelSize[0] - tan_x * 2.0 / 2560.0) <= 1e-9);
     assert(fabs((double)c.NDCToViewMul_x_PixelSize[1] - tan_half * -2.0 / 1440.0) <= 1e-9);
 
-    /* The upstream defaults, the strength and the frame index of the noise. */
+    /* The upstream defaults, the strength and the fixed noise index. */
     assert(fabs((double)c.EffectRadius - 0.5) <= 1e-6);
     assert(fabs((double)c.EffectFalloffRange - 0.615) <= 1e-6);
     assert(fabs((double)c.RadiusMultiplier - 1.457) <= 1e-6);
@@ -72,12 +75,12 @@ static void test_constants(void) {
     assert(fabs((double)c.DenoiseBlurBeta - 1.2) <= 1e-6);
     assert(c.Padding0 == 0.0f);
     assert(fabs((double)c.FinalValuePower - 2.2) <= 1e-6);
-    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 0.5f, 130, &c) == TEMPORAL_PROJECTION_OK);
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 0.5f, 0, zero_jitter, &c) == TEMPORAL_PROJECTION_OK);
     assert(fabs((double)c.FinalValuePower - 2.2 * 0.5) <= 1e-6);
-    assert(c.NoiseIndex == 2);
-    /* Frame 100 gives 36 for period 64, but 100 for period 128. */
-    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 0.5f, 100, &c) == TEMPORAL_PROJECTION_OK);
-    assert(c.NoiseIndex == 36);
+    assert(c.NoiseIndex == 0);
+    /* The noise index is fixed in every mode, with and without a temporal resolve. */
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 0.5f, 1, zero_jitter, &c) == TEMPORAL_PROJECTION_OK);
+    assert(c.NoiseIndex == 0);
 
     /* The depth of the frame, in view units, with no translate and scale and with both. */
     check_depth(m, 0.0f, 1.0f, 1e-4);
@@ -88,24 +91,80 @@ static void test_constants_refusal(void) {
     float m[16];
     AoConstants c;
     const AoConstants zero = {0};
+    const float zero_jitter[2] = {0.0f, 0.0f};
     game_projection(0.1, 5000.0, 50.0 * 3.14159265358979323846 / 180.0, 16.0 / 9.0, m);
     assert(AO_CONSTANTS_INPUT > TEMPORAL_PROJECTION_FLOATS);
 
     /* A word 11 that is not -1 comes back as the projection's own code, and the block is all zero. */
     m[11] = 0.0f;
     memset(&c, 0xCD, sizeof c);
-    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, &c) == TEMPORAL_PROJECTION_W);
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, zero_jitter, &c) == TEMPORAL_PROJECTION_W);
     assert(memcmp(&c, &zero, sizeof c) == 0);
     m[11] = -1.0f;
 
     /* A size below 1, a scale of 0 or not finite, and a missing block are this function's own refusal. */
-    assert(ao_constants(m, 0.0f, 1.0f, 0, 1440, 0.5f, 1.0f, 0, &c) == AO_CONSTANTS_INPUT);
+    assert(ao_constants(m, 0.0f, 1.0f, 0, 1440, 0.5f, 1.0f, 0, zero_jitter, &c) == AO_CONSTANTS_INPUT);
     assert(memcmp(&c, &zero, sizeof c) == 0);
-    assert(ao_constants(m, 0.0f, 1.0f, 2560, -1, 0.5f, 1.0f, 0, &c) == AO_CONSTANTS_INPUT);
-    assert(ao_constants(m, 0.0f, 0.0f, 2560, 1440, 0.5f, 1.0f, 0, &c) == AO_CONSTANTS_INPUT);
-    assert(ao_constants(m, 0.0f, (float)NAN, 2560, 1440, 0.5f, 1.0f, 0, &c) == AO_CONSTANTS_INPUT);
-    assert(ao_constants(NULL, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, &c) == AO_CONSTANTS_INPUT);
-    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, NULL) == AO_CONSTANTS_INPUT);
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, -1, 0.5f, 1.0f, 0, zero_jitter, &c) == AO_CONSTANTS_INPUT);
+    assert(ao_constants(m, 0.0f, 0.0f, 2560, 1440, 0.5f, 1.0f, 0, zero_jitter, &c) == AO_CONSTANTS_INPUT);
+    assert(ao_constants(m, 0.0f, (float)NAN, 2560, 1440, 0.5f, 1.0f, 0, zero_jitter, &c) == AO_CONSTANTS_INPUT);
+    assert(ao_constants(NULL, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, zero_jitter, &c) == AO_CONSTANTS_INPUT);
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, zero_jitter, NULL) == AO_CONSTANTS_INPUT);
+}
+
+/* The AO reconstruction reads the scene depth drawn with the host jitter: the ray of a pixel centre in the jittered
+   image is the ray of the projection without the jitter at NDC minus the jitter, because the host shifts clip x and y
+   by jitter * w. The expected values are the projection's terms, not the code under test. */
+static void test_jitter(void) {
+    const double pi = 3.14159265358979323846;
+    const double tan_half = tan(50.0 * pi / 360.0);
+    const double aspect = 16.0 / 9.0;
+    const double tan_x = tan_half * aspect;
+    const float jitter[2] = {0.013f, -0.007f};
+    const float zero_jitter[2] = {0.0f, 0.0f};
+    float m[16];
+    AoConstants base, off, zero;
+    game_projection(0.1, 5000.0, 50.0 * pi / 180.0, aspect, m);
+
+    /* Without a temporal resolve, or with a zero jitter, the terms are today's. */
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, zero_jitter, &base) == TEMPORAL_PROJECTION_OK);
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 0, jitter, &off) == TEMPORAL_PROJECTION_OK);
+    assert(memcmp(&base, &off, sizeof base) == 0);
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 1, zero_jitter, &zero) == TEMPORAL_PROJECTION_OK);
+    assert(memcmp(&base, &zero, sizeof base) == 0);
+    assert(fabs((double)base.NDCToViewAdd[0] - tan_x * -1.0) <= 1e-6);
+    assert(fabs((double)base.NDCToViewAdd[1] - tan_half * 1.0) <= 1e-6);
+
+    /* With the temporal resolve the ray of a pixel centre is the unjittered ray at NDC minus the jitter. */
+    assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, 1, jitter, &off) == TEMPORAL_PROJECTION_OK);
+    const double us[3] = {0.0, 0.5, 1.0};
+    const double vs[3] = {0.0, 0.5, 1.0};
+    for (int i = 0; i < 3; ++i) {
+        const double ndc_x = 2.0 * us[i] - 1.0;
+        const double ndc_y = 2.0 * vs[i] - 1.0;
+        const double want_x = tan_x * (ndc_x - (double)jitter[0]);
+        const double want_y = -tan_half * (ndc_y - (double)jitter[1]);
+        const double got_x = (double)off.NDCToViewMul[0] * us[i] + (double)off.NDCToViewAdd[0];
+        const double got_y = (double)off.NDCToViewMul[1] * vs[i] + (double)off.NDCToViewAdd[1];
+        assert(fabs(got_x - want_x) <= 1e-6);
+        assert(fabs(got_y - want_y) <= 1e-6);
+    }
+}
+
+/* The jitter scale: viewport NDC to the AO source's NDC. With the viewport 2560 x -1440, a 1280 x 720 area doubles
+   x and flips and doubles y; an area equal to the scene 2560 x 1440 keeps x and flips y; a zero source is refused. */
+static void test_jitter_source(void) {
+    const float jitter[2] = {0.01f, 0.02f};
+    const float viewport[4] = {0.0f, 1440.0f, 2560.0f, -1440.0f};
+    float out[2] = {-1.0f, -1.0f};
+    assert(ao_jitter_source(jitter, viewport, 1280, 720, out) == AO_JITTER_OK);
+    assert(fabs((double)out[0] - 0.02) <= 1e-6);
+    assert(fabs((double)out[1] + 0.04) <= 1e-6);
+    assert(ao_jitter_source(jitter, viewport, 2560, 1440, out) == AO_JITTER_OK);
+    assert(fabs((double)out[0] - 0.01) <= 1e-6);
+    assert(fabs((double)out[1] + 0.02) <= 1e-6);
+    assert(ao_jitter_source(jitter, viewport, 0, 720, out) == AO_JITTER_INPUT);
+    assert(ao_jitter_source(jitter, viewport, 1280, 0, out) == AO_JITTER_INPUT);
 }
 
 /* The Hilbert index of a tile position: 4096 positions of the 64 x 64 tile give 4096 indices below 4096, the tile
@@ -437,29 +496,6 @@ static void test_hook_game(void) {
     assert(hook.fired == 0);
 }
 
-static void test_history(void) {
-    const AoHistoryKey last = {1920, 1080, 1, 0, 1};
-    AoHistoryKey now = last;
-    assert(ao_history_reset(&last, &now, 0) == 0);
-    now = last;
-    now.valid = 0;
-    assert(ao_history_reset(&now, &last, 0) == 1);
-    assert(ao_history_reset(&last, &last, 1) == 1);
-    now = last;
-    now.w = 1280;
-    assert(ao_history_reset(&last, &now, 0) == 1);
-    now = last;
-    now.h = 720;
-    assert(ao_history_reset(&last, &now, 0) == 1);
-    now = last;
-    now.mode = 0;
-    assert(ao_history_reset(&last, &now, 0) == 1);
-    now = last;
-    now.resolution = 1;
-    assert(ao_history_reset(&last, &now, 0) == 1);
-    assert(ao_history_reset(NULL, &last, 0) == 1);
-}
-
 /* Each level is half of the level above rounded down, at least 1: 2560 and 1440 halve evenly, 1281 and 721 end at
    80 and 45, and a size of 1 stays 1 at every level. */
 static void test_mip(void) {
@@ -583,39 +619,6 @@ static void test_image_reproject(void) {
     const float vp_no_height[4] = {0, 0, 2560, 0};
     assert(ao_image_reproject(identity, still, vp_no_width, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_INPUT);
     assert(ao_image_reproject(identity, still, vp_no_height, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_INPUT);
-}
-
-static void test_history_clamp(void) {
-    assert(ao_history_clamp(0.2f, 0.3f, 0.7f) == 0.3f);
-    assert(ao_history_clamp(0.5f, 0.3f, 0.7f) == 0.5f);
-    assert(ao_history_clamp(0.9f, 0.3f, 0.7f) == 0.7f);
-    assert(ao_history_clamp(0.3f, 0.3f, 0.7f) == 0.3f);
-    assert(ao_history_clamp(0.7f, 0.3f, 0.7f) == 0.7f);
-}
-
-/* 0.05 standing, 0.075 at one pixel, 0.1 from two, and still for a negative or NaN motion. */
-static void test_frame_weight(void) {
-    assert(fabs((double)ao_frame_weight(0.0f) - 0.05) <= 1e-6);
-    assert(fabs((double)ao_frame_weight(1.0f) - 0.075) <= 1e-6);
-    assert(fabs((double)ao_frame_weight(2.0f) - 0.1) <= 1e-6);
-    assert(fabs((double)ao_frame_weight(10.0f) - 0.1) <= 1e-6);
-    assert(fabs((double)ao_frame_weight(-1.0f) - 0.05) <= 1e-6);
-    assert(fabs((double)ao_frame_weight((float)NAN) - 0.05) <= 1e-6);
-}
-
-/* The expected old view depth within the history's range, a tenth wider: near 1 to 2, the bounds are 0.9 and 2.2. */
-static void test_depth_accepts(void) {
-    const float low = 1.0f * (1.0f - AO_HISTORY_DEPTH_WIDEN) - AO_HISTORY_DEPTH_EPSILON;
-    const float high = 2.0f * (1.0f + AO_HISTORY_DEPTH_WIDEN) + AO_HISTORY_DEPTH_EPSILON;
-    assert(ao_depth_accepts(1.5f, 1.0f, 2.0f) == 1);
-    assert(ao_depth_accepts(0.5f, 1.0f, 2.0f) == 0);
-    assert(ao_depth_accepts(low + 0.0001f, 1.0f, 2.0f) == 1);
-    assert(ao_depth_accepts(low - 0.0001f, 1.0f, 2.0f) == 0);
-    assert(ao_depth_accepts(high - 0.0001f, 1.0f, 2.0f) == 1);
-    assert(ao_depth_accepts(high + 0.0001f, 1.0f, 2.0f) == 0);
-    /* a range of zero width: only its widened range passes */
-    assert(ao_depth_accepts(1.0f, 1.0f, 1.0f) == 1);
-    assert(ao_depth_accepts(1.2f, 1.0f, 1.0f) == 0);
 }
 
 /* The fog factor of the lit draw: the distance and height ramps, their sum clamped and the fog alpha. The ramps are
@@ -754,6 +757,8 @@ static void test_normal_blur_weight(void) {
 int main(void) {
     test_constants();
     test_constants_refusal();
+    test_jitter();
+    test_jitter_source();
     test_quality();
     test_size();
     test_pixels();
@@ -761,15 +766,11 @@ int main(void) {
     test_debug_mask();
     test_hook();
     test_hook_game();
-    test_history();
     test_mip();
     test_groups();
     test_pass();
     test_image_reproject();
-    test_history_clamp();
-    test_frame_weight();
     test_fog_k();
-    test_depth_accepts();
     test_normal_decode();
     test_normal_view();
     test_normal_blur_weight();
