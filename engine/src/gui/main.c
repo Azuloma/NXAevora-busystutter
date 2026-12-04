@@ -6514,7 +6514,8 @@ static unsigned group_icon(const char* name) {
         unsigned icon;
     } icons[] = {{"App", GUI_ICON_APP_WINDOW},  {"Launch", GUI_ICON_ROCKET},
                  {"Game", GUI_ICON_JOYSTICK},   {"Display", GUI_ICON_MONITOR},
-                 {"Graphics", GUI_ICON_IMAGE},  {"Performance", GUI_ICON_GAUGE},
+                 {"Visuals", GUI_ICON_PALETTE}, {"Graphics", GUI_ICON_IMAGE},
+                 {"Performance", GUI_ICON_GAUGE},
                  {"Overlay", GUI_ICON_POINTER}, {"Mouse", GUI_ICON_POINTER},
                  {"Keyboard", GUI_ICON_KEY_ROUND}, {"Controllers", GUI_ICON_GAMEPAD_2},
                  {"Network", GUI_ICON_WIFI},    {"User", GUI_ICON_USER},

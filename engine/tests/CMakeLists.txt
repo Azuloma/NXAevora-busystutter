@@ -699,6 +699,13 @@ snx_test_target(snx-test-foliage-math 11)
 target_link_libraries(snx-test-foliage-math PRIVATE m)
 add_test(NAME foliage_math COMMAND snx-test-foliage-math)
 
+# The rules of the colour grade (src/nx/gpu/vk/grade_math.h): the four settings' neutral values, U and u, saturation,
+# contrast, brightness and temperature, and the change of the look bank.
+add_executable(snx-test-grade-math grade_math.c)
+snx_test_target(snx-test-grade-math 11)
+target_link_libraries(snx-test-grade-math PRIVATE m)
+add_test(NAME grade_math COMMAND snx-test-grade-math)
+
 # The boundary to an upscaler's module (src/nx/gpu/vk/upscaler.h), no SDK, no GPU: five stand-ins, loaded through the
 # runtime's own loader by a host that sends sentinels through every call. The stand-ins use nothing of the C++
 # library, so they depend on system files only. The host is named in the temporal family, which the PC's tests run.

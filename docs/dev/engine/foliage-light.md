@@ -16,7 +16,7 @@ The settings are in `engine/src/nx/runtime/settings.txt`. The pass reads them at
 | Setting | Values | Default | Effect |
 | --- | --- | --- | --- |
 | `foliage_light` | `0` Off, `1` On | `0` (Off) | Off captures nothing and runs no pass. |
-| `foliage_light_strength` | `0.0` to `2.0` | `1.0` | The scale of the back light. A strength of `0` adds no light. |
+| `foliage_light_strength` | `0.0` to `2.0` | `0.80` | The scale of the back light. A strength of `0` adds no light. |
 | `foliage_debug_view` | `0` Off, `1` Mask, `2` Back light, `3` Shadow, `4` Light | `0` (Off) | Shows a grey value in place of the scene. See the views below. |
 
 ## The frame and the pass
@@ -78,6 +78,6 @@ The debug pass draws every pixel of the scene, not only the leaves and the grass
 ## Current state
 
 - The pass is on only when `foliage_light` is `1`. The default is `0`, which is off.
-- The default strength is `1.0`. The user accepted the look at this strength.
+- The default strength is `0.80`, lower than the `1.0` at which the user accepted the look.
 - In user runs in Obsidian Fieldlands on 2026-12-04, with the debug views and with the setting changed during play, the game did not crash. It ran at about 60 fps at 2560 x 1440.
 - The commit that added the pass records `ctest` at 307 of 307 passed.

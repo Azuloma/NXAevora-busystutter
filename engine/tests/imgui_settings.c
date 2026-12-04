@@ -36,6 +36,9 @@ void backend_padmap_request(int control, int bit) { (void)control, (void)bit; }
 
 /* ---- the tables ---- */
 static int g_showcase, g_fullscreen = 1, g_language, g_vsync = 1, g_aniso, g_resolution = 1;
+static float g_grade_saturation = 1.0f, g_grade_contrast = 1.0f, g_grade_brightness = 1.0f, g_grade_temperature;
+static float g_ao_strength = 0.40f, g_foliage_light_strength = 0.80f;
+static int g_foliage_light;
 static char g_fps_text[16] = "game", g_heap_text[32] = "512", g_jit_text[2] = "2";
 static char g_renderdoc_text[80] = "";
 
@@ -62,6 +65,16 @@ static const IniOpt GRAPHICS[] = {
     {"anisotropy", "0", "filtering", INI_INT, INI_STARTUP, &g_aniso, 0, 16, NULL, "Anisotropic filtering", "Game's|#x", 0, 0, 0},
     {"vsync", "1", "sync", INI_INT, 0, &g_vsync, 0, 2, NULL, "VSync", "Off|On (FIFO)|On (Mailbox)", 0, 0, 0},
     {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
+static const IniOpt VISUALS[] = {
+    {"grade_saturation", "1", "the colours", INI_FLOAT, 0, &g_grade_saturation, 0.0, 2.0, NULL, "Saturation", NULL, 0, 0, 0},
+    {"grade_contrast", "1", "the contrast", INI_FLOAT, 0, &g_grade_contrast, 0.5, 1.5, NULL, "Contrast", NULL, 0, 0, 0},
+    {"grade_brightness", "1", "the brightness", INI_FLOAT, 0, &g_grade_brightness, 0.5, 2.0, NULL, "Brightness", NULL, 0, 0, 0},
+    {"grade_temperature", "0", "the colour balance", INI_FLOAT, 0, &g_grade_temperature, -1.0, 1.0, NULL, "Color temperature", NULL, 0, 0, 0},
+    {"ao_strength", "0.40", "the AO strength", INI_FLOAT, 0, &g_ao_strength, 0.0, 1.0, NULL, "AO strength", NULL, 0, 0, 0},
+    {"foliage_light", "0", "the foliage light", INI_INT, 0, &g_foliage_light, 0, 1, NULL, "Foliage light", "Off|On", 0, 0, 0},
+    {"foliage_light_strength", "0.80", "the back light strength", INI_FLOAT, 0, &g_foliage_light_strength, 0.0, 2.0, NULL,
+     "Foliage light strength", NULL, 0, 0, 0},
+    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
 static const IniOpt PERFORMANCE[] = {
     {"fps_limit", "game", "the limit", INI_TEXT, 0, g_fps_text, 0, 0, NO_SET, "FPS limit", NULL, 0, 0, sizeof g_fps_text},
     {"heap_max_mb", "0", "the heap", INI_TEXT, INI_STARTUP, g_heap_text, 0, 0, NO_SET, "Heap limit (MB)", NULL, 0, 0,
@@ -74,6 +87,7 @@ const IniSection g_ini_sections[] = {{"Mouse", 0, {NULL}, {NULL}},
                                      {"Keyboard", 0, {NULL}, {NULL}},
                                      {"Controllers", 0, {NULL}, {NULL}},
                                      {"Display", 0, {DISPLAY}, {NULL}},
+                                     {"Visuals", 0, {VISUALS}, {NULL}},
                                      {"Graphics", 0, {GRAPHICS}, {NULL}},
                                      {"Performance", 0, {PERFORMANCE}, {NULL}},
                                      {"Debug", 0, {DEBUG}, {NULL}}};
@@ -104,15 +118,15 @@ int main(void) {
     double number;
 
     /* the pages and the window of each */
-    check(imgui_settings_pages() == 7, "seven pages");
+    check(imgui_settings_pages() == 8, "eight pages");
     for (int p = 0; p < imgui_settings_pages(); ++p)
         check(imgui_settings_page_window(p) == IMGUI_WINDOW_ENGINE_MENU, "a page of the engine menu");
     check(imgui_settings_page_window(99) == -1, "a page outside the list has no window");
 
     /* the pages of the engine menu, in the model's order; Debug is the last */
     {
-        static const char* const model_pages[] = {"Mouse",    "Keyboard", "Controllers", "Display",
-                                                  "Graphics", "Performance", "Debug"};
+        static const char* const model_pages[] = {"Mouse",   "Keyboard",    "Controllers", "Display",
+                                                  "Visuals", "Graphics",    "Performance", "Debug"};
         const int model_max = (int)(sizeof model_pages / sizeof model_pages[0]);
         int count = 0;
         for (int p = 0; p < imgui_settings_pages(); ++p) {
@@ -156,6 +170,23 @@ int main(void) {
               r.presets == 0 && (r.flags & IMGUI_SETTING_STARTUP) && !(r.flags & IMGUI_SETTING_RESTART),
           "the render resolution row");
     check(row_of("Graphics", "anisotropy", &r) && r.presets == 5 && !r.has_words, "the anisotropy row: a number with presets");
+
+    /* the Visuals rows: the four grades, and the AO and foliage rows moved from Graphics */
+    check(row_of("Visuals", "grade_saturation", &r) && r.type == IMGUI_SETTING_FLOAT && r.fvalue == 1.0f,
+          "the saturation row");
+    check(row_of("Visuals", "grade_contrast", &r) && r.type == IMGUI_SETTING_FLOAT && r.fvalue == 1.0f,
+          "the contrast row");
+    check(row_of("Visuals", "grade_brightness", &r) && r.type == IMGUI_SETTING_FLOAT && r.fvalue == 1.0f,
+          "the brightness row");
+    check(row_of("Visuals", "grade_temperature", &r) && r.type == IMGUI_SETTING_FLOAT && r.fvalue == 0.0f,
+          "the temperature row");
+    check(row_of("Visuals", "ao_strength", &r) && r.type == IMGUI_SETTING_FLOAT && r.fvalue == 0.40f,
+          "the moved AO strength row");
+    check(row_of("Visuals", "foliage_light_strength", &r) && r.type == IMGUI_SETTING_FLOAT && r.fvalue == 0.80f,
+          "the moved foliage light strength row");
+    check(row_of("Visuals", "foliage_light", &r) && r.type == IMGUI_SETTING_INT, "the moved foliage light row");
+    check(!row_of("Graphics", "ao_strength", &r) && !row_of("Graphics", "foliage_light", &r),
+          "the moved rows left the Graphics page");
 
     /* the render resolution's words, and the note on a choice that needs too much GPU memory */
     g_scale_limit_x100 = 150;

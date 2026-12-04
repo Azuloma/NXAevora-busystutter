@@ -153,16 +153,17 @@ extern "C" {
 
 namespace {
 
-constexpr int kPageCount = 10;
+constexpr int kPageCount = 11;
 constexpr int kPageGame = 0;
 constexpr int kPageDisplay = 1;
-constexpr int kPageGraphics = 2;
-constexpr int kPagePerformance = 3;
-constexpr int kPageMouse = 4;
-constexpr int kPageKeyboard = 5;
-constexpr int kPageControllers = 6;
-constexpr int kPageOnScreenControls = 7;
-constexpr int kPageDebug = 8;
+constexpr int kPageVisuals = 2;
+constexpr int kPageGraphics = 3;
+constexpr int kPagePerformance = 4;
+constexpr int kPageMouse = 5;
+constexpr int kPageKeyboard = 6;
+constexpr int kPageControllers = 7;
+constexpr int kPageOnScreenControls = 8;
+constexpr int kPageDebug = 9;
 
 constexpr float kTopBarHeightPx = 64.0f;
 constexpr float kRailWidthPx = 112.0f;
@@ -197,6 +198,7 @@ const char* const kRestartMark = "\xEE\x97\x95";
 
 // The settings model's pages that this menu shows, and the lines of a row.
 constexpr const char* kDisplayPageName = "Display";
+constexpr const char* kVisualsPageName = "Visuals";
 constexpr const char* kGraphicsPageName = "Graphics";
 constexpr const char* kPerformancePageName = "Performance";
 constexpr const char* kMousePageName = "Mouse";
@@ -237,13 +239,13 @@ InputDevice HintDeviceForInputMode() {
 }
 
 const uint32_t kRailIcons[kPageCount] = {
-    md3::icon::kGame,   md3::icon::kDisplay,       md3::icon::kGraphics, md3::icon::kPerformance,
-    md3::icon::kMouse,  md3::icon::kKeyboard,      md3::icon::kControllers, md3::icon::kOnScreenControls,
-    md3::icon::kDebug,  md3::icon::kAbout,
+    md3::icon::kGame,   md3::icon::kDisplay,   md3::icon::kVisibility, md3::icon::kGraphics,
+    md3::icon::kPerformance, md3::icon::kMouse, md3::icon::kKeyboard, md3::icon::kControllers,
+    md3::icon::kOnScreenControls, md3::icon::kDebug, md3::icon::kAbout,
 };
 
 const char* const kRailLabels[kPageCount] = {
-    "Game", "Display", "Graphics", "Performance", "Mouse",
+    "Game", "Display", "Visuals", "Graphics", "Performance", "Mouse",
     "Keyboard", "Controllers", "On-screen controls", "Debug", "About",
 };
 
@@ -825,6 +827,8 @@ bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
                       md3::kSwitchHeightPx * md3::CurrentTheme().scale);
         md3::Switch("##reduce_motion", &g_ui.reduce_motion);
         md3::RowEnd();
+    } else if (page == kPageVisuals) {
+        DrawSettingsPage(kVisualsPageName);
     } else if (page == kPageGraphics) {
         DrawSettingsPage(kGraphicsPageName);
     } else if (page == kPagePerformance) {

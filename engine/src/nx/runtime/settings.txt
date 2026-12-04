@@ -168,6 +168,87 @@ setting Stats corner
     help The corner the performance overlay draws in: tl top left, tr top right, bl bottom left, br bottom right. In
     help the input display's corner it goes above or below it, and a top corner overlay moves down under the HUD
 
+table g_visuals_ini
+setting Saturation
+    key grade_saturation
+    float 0.0 2.0
+    default 1.2
+    help How strong the colours are: 0 no colour, 1 the game's own, 2 the strongest. The default is 1.2. It covers the whole picture, after the game's own colour grade.
+setting Contrast
+    key grade_contrast
+    float 0.5 1.5
+    default 1.25
+    help How far apart the light and the dark parts are: 0.5 flat, 1 the game's own, 1.5 the strongest. The default is 1.25. It covers the whole picture, after the game's own colour grade.
+setting Brightness
+    key grade_brightness
+    float 0.5 2.0
+    default 0.9
+    help How bright the picture is: 0.5 darker, 1 the game's own, 2 brighter. The default is 0.9. It covers the whole picture, after the game's own colour grade.
+setting Color temperature
+    key grade_temperature
+    float -1.0 1.0
+    default 0.3
+    help The colour balance: -1 cooler with more blue, 0 the game's own, 1 warmer with more red. The default is 0.3. It covers the whole picture, after the game's own colour grade.
+setting Ambient occlusion
+    key ambient_occlusion
+    int 0 1
+    default 0
+    words Off|XeGTAO
+    help XeGTAO darkens the corners, the creases and the places where two surfaces meet, before the effects, the
+    help water and the menus are drawn. It reads the scene depth and adds one pass.
+setting AO quality
+    key ao_quality
+    int 0 3
+    default 2
+    words Low|Medium|High|Ultra
+    help How many rays each pixel takes. Low is the fastest and Ultra the most exact. The temporal pass removes
+    help the noise of the lower levels over a few frames.
+setting AO resolution
+    key ao_resolution
+    int 0 1
+    default 0
+    words Full|Half
+    help The size of the AO image. Half costs about a quarter of the work and is faster, but it is less exact at
+    help thin objects such as grass.
+setting AO strength
+    key ao_strength
+    float 0.0 1.0
+    default 0.40
+    help How dark the occlusion is. 0 = no AO, 1 = the full amount that XeGTAO gives.
+setting AO radius
+    key ao_radius
+    float 0.1 10.0
+    default 5.0
+    help The distance, in the game's world units, over which the occlusion reaches. Larger values darken more of
+    help the open space.
+setting AO debug view
+    key ao_debug_view
+    int 0 1
+    default 0
+    words Off|AO mask
+    help AO mask shows the AO value as grey in place of the scene (white = no occlusion), the effects, the water and
+    help the menus are still drawn over it, and the strength still applies.
+setting Foliage light
+    key foliage_light
+    int 0 1
+    default 0
+    words Off|On
+    help Adds a small back light to thin leaves and grass when the sun is behind them, before the effects, the water
+    help and the menus are drawn. It reads the scene colour inputs and adds one fullscreen pass.
+setting Foliage light strength
+    key foliage_light_strength
+    float 0.0 2.0
+    default 0.80
+    help How strong the back light is. 0 = no light, 2 = the strongest.
+setting Foliage debug view
+    key foliage_debug_view
+    int 0 4
+    default 0
+    words Off|Mask|Back light|Shadow|Light
+    help Shows a grey value in place of the scene colour: Mask marks a leaf or grass pixel, Back light shows the
+    help view lobe and the transmission, Shadow shows the sun visibility that the lit shader reads, and Light shows
+    help the final light. The effects, the water and the menus are still drawn over it.
+
 table g_graphics_ini
 setting Render resolution
     key render_resolution
@@ -220,65 +301,6 @@ setting Upscaling quality
     help How much the active upscaler scales the scene: Native no scale, Quality 2/3, Balanced 3/5, Performance 1/2.
     help Ultra Performance is not available in this build. Native gives no scene scale. A change applies at the next
     help start. A value that the upscaler cannot take at the render resolution is greyed out and counts as Native.
-setting Ambient occlusion
-    key ambient_occlusion
-    int 0 1
-    default 0
-    words Off|XeGTAO
-    help XeGTAO darkens the corners, the creases and the places where two surfaces meet, before the effects, the
-    help water and the menus are drawn. It reads the scene depth and adds one pass.
-setting AO quality
-    key ao_quality
-    int 0 3
-    default 2
-    words Low|Medium|High|Ultra
-    help How many rays each pixel takes. Low is the fastest and Ultra the most exact. The temporal pass removes
-    help the noise of the lower levels over a few frames.
-setting AO resolution
-    key ao_resolution
-    int 0 1
-    default 0
-    words Full|Half
-    help The size of the AO image. Half costs about a quarter of the work and is faster, but it is less exact at
-    help thin objects such as grass.
-setting AO strength
-    key ao_strength
-    float 0.0 1.0
-    default 0.5
-    help How dark the occlusion is. 0 = no AO, 1 = the full amount that XeGTAO gives.
-setting AO radius
-    key ao_radius
-    float 0.1 10.0
-    default 5.0
-    help The distance, in the game's world units, over which the occlusion reaches. Larger values darken more of
-    help the open space.
-setting AO debug view
-    key ao_debug_view
-    int 0 1
-    default 0
-    words Off|AO mask
-    help AO mask shows the AO value as grey in place of the scene (white = no occlusion), the effects, the water and
-    help the menus are still drawn over it, and the strength still applies.
-setting Foliage light
-    key foliage_light
-    int 0 1
-    default 0
-    words Off|On
-    help Adds a small back light to thin leaves and grass when the sun is behind them, before the effects, the water
-    help and the menus are drawn. It reads the scene colour inputs and adds one fullscreen pass.
-setting Foliage light strength
-    key foliage_light_strength
-    float 0.0 2.0
-    default 1.0
-    help How strong the back light is. 0 = no light, 2 = the strongest.
-setting Foliage debug view
-    key foliage_debug_view
-    int 0 4
-    default 0
-    words Off|Mask|Back light|Shadow|Light
-    help Shows a grey value in place of the scene colour: Mask marks a leaf or grass pixel, Back light shows the
-    help view lobe and the transmission, Shadow shows the sun visibility that the lit shader reads, and Light shows
-    help the final light. The effects, the water and the menus are still drawn over it.
 setting Scaling filter
     key scaling_filter
     int 0 1
@@ -1121,6 +1143,7 @@ setting State checks
 
 section Game: g_game_ini
 section Display: g_display_ini
+section Visuals: g_visuals_ini
 section Graphics: g_graphics_ini
 section Performance: g_performance_ini
 section On-screen controls: g_vpad_ini, g_backend_ini, g_vpad_shown_ini/Buttons    backend
