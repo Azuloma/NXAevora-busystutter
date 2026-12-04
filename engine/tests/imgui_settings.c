@@ -39,6 +39,7 @@ static int g_showcase, g_fullscreen = 1, g_language, g_vsync = 1, g_aniso, g_res
 static float g_grade_saturation = 1.0f, g_grade_contrast = 1.0f, g_grade_brightness = 1.0f, g_grade_temperature;
 static float g_ao_strength = 0.40f, g_foliage_light_strength = 0.80f;
 static int g_foliage_light;
+static int g_volumetric_fog, g_volumetric_fog_debug_view;
 static char g_fps_text[16] = "game", g_heap_text[32] = "512", g_jit_text[2] = "2";
 static char g_renderdoc_text[80] = "";
 
@@ -74,6 +75,10 @@ static const IniOpt VISUALS[] = {
     {"foliage_light", "0", "the foliage light", INI_INT, 0, &g_foliage_light, 0, 1, NULL, "Foliage light", "Off|On", 0, 0, 0},
     {"foliage_light_strength", "0.80", "the back light strength", INI_FLOAT, 0, &g_foliage_light_strength, 0.0, 2.0, NULL,
      "Foliage light strength", NULL, 0, 0, 0},
+    {"volumetric_fog", "0", "the volumetric fog", INI_INT, 0, &g_volumetric_fog, 0, 1, NULL, "Volumetric fog", "Off|On",
+     0, 0, 0},
+    {"volumetric_fog_debug_view", "0", "the fog debug view", INI_INT, 0, &g_volumetric_fog_debug_view, 0, 2, NULL,
+     "Volumetric fog debug view", "Off|Replica|Flat colour", 0, 0, 0},
     {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
 static const IniOpt PERFORMANCE[] = {
     {"fps_limit", "game", "the limit", INI_TEXT, 0, g_fps_text, 0, 0, NO_SET, "FPS limit", NULL, 0, 0, sizeof g_fps_text},
@@ -185,6 +190,12 @@ int main(void) {
     check(row_of("Visuals", "foliage_light_strength", &r) && r.type == IMGUI_SETTING_FLOAT && r.fvalue == 0.80f,
           "the moved foliage light strength row");
     check(row_of("Visuals", "foliage_light", &r) && r.type == IMGUI_SETTING_INT, "the moved foliage light row");
+    check(row_of("Visuals", "volumetric_fog", &r) && r.type == IMGUI_SETTING_INT && r.has_words && r.ivalue == 0 &&
+              r.lo == 0 && r.hi == 1,
+          "the volumetric fog row");
+    check(row_of("Visuals", "volumetric_fog_debug_view", &r) && r.type == IMGUI_SETTING_INT && r.has_words &&
+              r.ivalue == 0 && r.lo == 0 && r.hi == 2,
+          "the volumetric fog debug view row");
     check(!row_of("Graphics", "ao_strength", &r) && !row_of("Graphics", "foliage_light", &r),
           "the moved rows left the Graphics page");
 

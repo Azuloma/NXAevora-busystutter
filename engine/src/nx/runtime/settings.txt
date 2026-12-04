@@ -248,6 +248,20 @@ setting Foliage debug view
     help Shows a grey value in place of the scene colour: Mask marks a leaf or grass pixel, Back light shows the
     help view lobe and the transmission, Shadow shows the sun visibility that the lit shader reads, and Light shows
     help the final light. The effects, the water and the menus are still drawn over it.
+setting Volumetric fog
+    key volumetric_fog
+    int 0 1
+    default 0
+    words Off|On
+    help Removes the game's fog mix from the lit draws and draws a debug view of it: Replica rebuilds the game fog,
+    help Flat colour writes the fog colour. With the debug view Off it only removes the game fog.
+setting Volumetric fog debug view
+    key volumetric_fog_debug_view
+    int 0 2
+    default 0
+    words Off|Replica|Flat colour
+    help Replica rebuilds the game fog from the captured constants, so the picture looks as with the setting off;
+    help Flat colour writes the fog colour. The effects, the water and the menus are still drawn over it.
 
 table g_graphics_ini
 setting Render resolution
