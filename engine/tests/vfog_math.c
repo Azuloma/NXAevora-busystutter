@@ -121,11 +121,15 @@ static void test_debug_mode(void) {
 }
 
 /* The slices: d(0) = near, d(64) = far, d strictly grows; the round trip s(d(s)) = s for 0, 17, 63.5 and 64; s(d)
-   clamps to 0 below near and to 64 above far. Values from the caller's brief. */
+   clamps to 0 below near and to 64 above far. The literal distances are near * (far / near)^(s / n), so s = 16 gives
+   0.5 * 1600^(1/4), s = 32 gives 0.5 * sqrt(1600) and s = 48 gives 0.5 * 1600^(3/4). */
 static void test_slices(void) {
     const float near_dist = 0.5f, far_dist = 800.0f, n = 64.0f;
     assert(close_to(vfog_slice_depth(0.0f, near_dist, far_dist, n), near_dist));
     assert(close_to(vfog_slice_depth(n, near_dist, far_dist, n), far_dist));
+    assert(close_to(vfog_slice_depth(16.0f, near_dist, far_dist, n), 3.1622777f));
+    assert(close_to(vfog_slice_depth(32.0f, near_dist, far_dist, n), 20.0f));
+    assert(close_to(vfog_slice_depth(48.0f, near_dist, far_dist, n), 126.491106f));
     float prev = vfog_slice_depth(0.0f, near_dist, far_dist, n);
     for (int s = 1; s <= 64; ++s) {
         const float d = vfog_slice_depth((float)s, near_dist, far_dist, n);
@@ -172,13 +176,14 @@ static void test_optical_depth(void) {
     assert(close_to(vfog_optical_depth(2.0f), -logf(1.0f - VFOG_K_MAX)));
 }
 
-/* The slice's sigma: 0 when k1 is not above k0 and for len 0, (depth(0.5) - depth(0.2)) / 10 for k0 0.2, k1 0.5 and
-   len 10 with density 1, noise 1 and height 1, and twice that with density 2. */
+/* The slice's sigma: 0 when k1 is not above k0 and for len 0, and (depth(0.5) - depth(0.2)) / 10 for k0 0.2, k1 0.5
+   and len 10 with density 1, noise 1 and height 1. The literal is (-ln(0.5) + ln(0.8)) / 10, because depth(0.5) =
+   -ln(0.5) and depth(0.2) = -ln(0.8). Twice that with density 2. */
 static void test_slice_sigma(void) {
     assert(close_to(vfog_slice_sigma(0.5f, 0.2f, 10.0f, 1.0f, 1.0f, 1.0f), 0.0f));
     assert(close_to(vfog_slice_sigma(0.2f, 0.2f, 10.0f, 1.0f, 1.0f, 1.0f), 0.0f));
     assert(close_to(vfog_slice_sigma(0.2f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f), 0.0f));
-    const float want = (vfog_optical_depth(0.5f) - vfog_optical_depth(0.2f)) / 10.0f;
+    const float want = (-logf(0.5f) + logf(0.8f)) / 10.0f;
     assert(close_to(vfog_slice_sigma(0.2f, 0.5f, 10.0f, 1.0f, 1.0f, 1.0f), want));
     assert(close_to(vfog_slice_sigma(0.2f, 0.5f, 10.0f, 2.0f, 1.0f, 1.0f), 2.0f * want));
 }
@@ -201,7 +206,7 @@ static void test_game_match(void) {
         const float sigma = vfog_slice_sigma(k0, k1, d1 - d0, 1.0f, 1.0f, 1.0f);
         vfog_integrate_step(colour, sigma, d1 - d0, s, &t);
         if (i == 0 || i == 31 || i == 63) {
-            const float want = 1.0f - vfog_fog_k(d1, 0.0f, e64x, e64y, e64z, e64w, floor_value, alpha);
+            const float want = 1.0f - board_k(d1, 0.0f, e64x, e64y, e64z, e64w, floor_value, alpha);
             assert(fabsf(t - want) <= 1e-4f);
         }
     }
@@ -216,7 +221,7 @@ static void test_game_match(void) {
         vfog_integrate_step(colour, sigma, d1 - d0, s2, &t2);
     }
     const float top = near_dist * (far_dist / near_dist);
-    const float want = 1.0f - vfog_fog_k(top, 0.2f * top, e64x, e64y, e64z, e64w, floor_value, alpha);
+    const float want = 1.0f - board_k(top, 0.2f * top, e64x, e64y, e64z, e64w, floor_value, alpha);
     assert(fabsf(t2 - want) <= 1e-4f);
 }
 
@@ -427,6 +432,12 @@ static void test_reproject(void) {
     const float behind[3] = {0.0f, 0.0f, 10.0f};
     float uvw[3];
     assert(vfog_reproject(inv, e19, far_dist, behind, uvw) == 0);
+    float before[3];
+    assert(vfog_froxel_world(m, e19, ndc, VFOG_DIR_DEPTH, 0.25f, before) == 1);
+    assert(vfog_reproject(inv, e19, far_dist, before, uvw) == 0);
+    float after[3];
+    assert(vfog_froxel_world(m, e19, ndc, VFOG_DIR_DEPTH, 900.0f, after) == 1);
+    assert(vfog_reproject(inv, e19, far_dist, after, uvw) == 0);
 }
 
 /* The history weight is VFOG_HISTORY_KEEP only when both flags are set. A zero weight returns the current value
@@ -465,7 +476,8 @@ static void test_history_cut(void) {
 }
 
 /* The tint: the neutral (1, 0, 1) returns C, saturation 0 gives the Rec. 709 luma in all three channels, and
-   brightness 2 gives 2 * C. */
+   brightness 2 gives 2 * C. Temperature 1 gives the gains (1.1, 1, 0.9) / 1.01404, and saturation 2 with edge
+   (0, 1, 1) makes r = -(0.7152 + 0.0722) clamp to 0. */
 static void test_tint(void) {
     const float c[3] = {0.8f, 0.5f, 0.2f};
     float out[3];
@@ -476,6 +488,15 @@ static void test_tint(void) {
     for (int i = 0; i < 3; ++i) assert(close_to(out[i], luma));
     vfog_tint(c, 1.0f, 0.0f, 2.0f, out);
     for (int i = 0; i < 3; ++i) assert(close_to(out[i], 2.0f * c[i]));
+    vfog_tint(c, 1.0f, 1.0f, 1.0f, out);
+    assert(close_to(out[0], 0.8678159f));
+    assert(close_to(out[1], 0.4930772f));
+    assert(close_to(out[2], 0.1775078f));
+    const float edge[3] = {0.0f, 1.0f, 1.0f};
+    vfog_tint(edge, 2.0f, 0.0f, 1.0f, out);
+    assert(close_to(out[0], 0.0f));
+    assert(close_to(out[1], 1.2126f));
+    assert(close_to(out[2], 1.2126f));
 }
 
 int main(void) {

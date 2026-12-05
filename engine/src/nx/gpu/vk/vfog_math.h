@@ -360,6 +360,8 @@ static inline int vfog_reproject(const float prev_inv_m[16], const float prev_e1
     if (!(clip[3] > 0.0f)) return 0;
     const float dx = p[0] - prev_e19[0], dy = p[1] - prev_e19[1], dz = p[2] - prev_e19[2];
     const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    /* the bounds are on the distance before the clamp, so a point before near or past far is outside */
+    if (!(prev_far > VFOG_NEAR) || !(dist >= VFOG_NEAR && dist <= prev_far)) return 0;
     const float s = vfog_slice_index(dist, VFOG_NEAR, prev_far, (float)VFOG_SLICES);
     const float uvw[3] = {clip[0] / clip[3] * 0.5f + 0.5f, clip[1] / clip[3] * 0.5f + 0.5f,
                           s / (float)VFOG_SLICES};

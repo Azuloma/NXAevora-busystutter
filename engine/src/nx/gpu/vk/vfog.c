@@ -88,11 +88,11 @@ typedef struct {
     int init;
 } VfogImage;
 
-/* The lit draw's inputs, valid for the frame of the capture only. */
+/* The lit draw's inputs, valid for the frame of the capture only. The surfaces' addresses are stored, not their
+   Surf pointers, because a later draw can evict and free them. */
 typedef struct {
-    Surf* scene;
-    Surf* depth;
     uint64_t scene_gva;
+    uint64_t depth_gva;
     int pass;
     uint64_t hash;
     float c[4];
@@ -166,7 +166,7 @@ static struct {
     int have_history;      /* the current density image holds a previous frame */
     int new_images;        /* the density images were made this frame */
     int clock_started;
-    double clock_start;
+    u64 clock_start;
     float prev_m[16];
     float prev_e19[3];
     float prev_far;
@@ -222,11 +222,12 @@ static void vfog_say(int cause) {
     LOG("vfog: %s\n", vfog_say_text(cause));
 }
 
-/* A make step failed: one line with the step, and the pass is off for the run. */
+/* A make step failed: one line with the step, the pass is off for the run, and the objects already made are retired. */
 static void vfog_make_fail(const char* step) {
     if (g_vfog.disabled) return;
     g_vfog.disabled = 1;
     LOG("vfog: %s; the volumetric fog is off for this run\n", step);
+    vk_vfog_free();
 }
 
 /* The draw's pass, from the pass census's key (ao_math.h): the same source as the AO and foliage hooks. */
@@ -370,9 +371,8 @@ static void vfog_capture(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n
     lit.viewport[1] = v.y;
     lit.viewport[2] = v.width;
     lit.viewport[3] = v.height;
-    lit.scene = scene;
-    lit.depth = zt;
     lit.scene_gva = scene->gva;
+    lit.depth_gva = zt->gva;
     lit.pass = pass;
     lit.hash = fs0->hash;
     g_vfog.lit = lit;
@@ -763,7 +763,7 @@ static void vfog_set_write_storage(VkDescriptorSet set, u32 binding, VkImageView
 /* Moves one density volume to GENERAL for its first inject write only. After that the image stays GENERAL so that its
    contents survive as the next frame's history. */
 static void vfog_density_storage(VkCommandBuffer cb, VfogImage* image) {
-    vk_barrier(cb, image->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+    vk_barrier(cb, image->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
                VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 }
@@ -833,9 +833,9 @@ static int vfog_inject_record(void) {
     const u64 now = plat_ns();
     if (!g_vfog.clock_started) {
         g_vfog.clock_started = 1;
-        g_vfog.clock_start = (double)now;
+        g_vfog.clock_start = now;
     }
-    const double seconds = ((double)now - g_vfog.clock_start) / 1e9;
+    const double seconds = (double)(now - g_vfog.clock_start) / 1e9;
     float offset[3];
     vfog_noise_offset(seconds, offset);
 
@@ -931,8 +931,10 @@ static int vfog_inject_record(void) {
     memcpy(g_vfog.prev_m, g_vfog.lit.m, sizeof g_vfog.prev_m);
     for (int i = 0; i < 3; ++i) g_vfog.prev_e19[i] = g_vfog.lit.e19[i];
     g_vfog.prev_far = vfog_far(g_vfog.lit.e64[1]);
-    for (int i = 0; i < 3; ++i) g_vfog.prev_dir[i] = dir_ok ? dir[i] : 0.0f;
-    g_vfog.have_history = 1;
+    if (dir_ok) {
+        for (int i = 0; i < 3; ++i) g_vfog.prev_dir[i] = dir[i];
+    }
+    g_vfog.have_history = dir_ok;
     g_vfog.inject_frames++;
     return 1;
 }
@@ -1016,7 +1018,7 @@ static int vfog_record(Surf* scene, Surf* depth, int debug) {
                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkCommandBuffer cb = vk_cmd();
     vk_surf_use(cb, scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     vk_surf_use(cb, depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     /* the host's uniform write is visible to the fragment stage */
@@ -1100,6 +1102,7 @@ void vk_vfog_present(void) {
    or short, or the read is larger than the bank; nothing changes then. */
 int vfog_bank_mute_block(u64 address, u32 bound, u32 size, VkBuffer* buffer, u64* offset) {
     if (g_vfog.disabled) return 0;
+    if (!g_vfog.captured) return 0;
     if (!buffer || !offset) {
         vfog_say(VFOG_SAY_MUTE_OUT);
         return 0;
@@ -1159,8 +1162,8 @@ void vk_vfog_before(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n, Sur
     if (g_vfog.have_lit && !g_vfog.ran_frame) {
         const uint64_t color_gva = scene ? scene->gva : 0;
         const uint64_t depth_gva = zt ? zt->gva : 0;
-        if (foliage_inject(1, g_vfog.lit.scene_gva, g_vfog.lit.depth ? g_vfog.lit.depth->gva : 0, g_vfog.lit.pass,
-                           color_gva, depth_gva, pass, g_vfog.ran_frame)) {
+        if (foliage_inject(1, g_vfog.lit.scene_gva, g_vfog.lit.depth_gva, g_vfog.lit.pass, color_gva, depth_gva,
+                           pass, g_vfog.ran_frame)) {
             g_vfog.have_lit = 0;
             if (vfog_record(scene, zt, debug)) g_vfog.ran_frame = 1;
         }

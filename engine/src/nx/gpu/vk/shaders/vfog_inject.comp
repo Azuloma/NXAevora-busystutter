@@ -91,10 +91,10 @@ int reproject(vec3 p, out vec3 uvw) {
     if (!(clip.w > 0.0)) return 0;
     vec2 ndc = clip.xy / clip.w;
     float dist = length(p - fog.prev_e19.xyz);
-    float s = 0.0;
+    // the bounds are on the distance before the clamp, as vfog_reproject in vfog_math.h
+    if (!(fog.prev_e19.w > NEAR && dist >= NEAR && dist <= fog.prev_e19.w)) return 0;
     // as vfog_slice_index in vfog_math.h
-    if (fog.prev_e19.w > NEAR && dist > 0.0)
-        s = clamp(float(SLICES) * log(dist / NEAR) / log(fog.prev_e19.w / NEAR), 0.0, float(SLICES));
+    float s = clamp(float(SLICES) * log(dist / NEAR) / log(fog.prev_e19.w / NEAR), 0.0, float(SLICES));
     uvw = vec3(ndc * 0.5 + 0.5, s / float(SLICES));
     if (uvw.x < 0.0 || uvw.x > 1.0 || uvw.y < 0.0 || uvw.y > 1.0 || uvw.z < 0.0 || uvw.z > 1.0) return 0;
     return 1;
