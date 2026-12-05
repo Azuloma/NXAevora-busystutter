@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the NXAevora contributors
-// The volumetric fog, third unit: one invocation per froxel column writes the density volume. Each slice's distance is
-// near * (far / near)^(s / N) at the slice centre s + 0.5; the voxel is vec4(C.rgb, sigma), with sigma from the game's
-// fog factor at the two ends of the slice, a height falloff and a static world-space value noise. The rules are
+// The volumetric fog, fourth unit: one invocation per froxel column writes the density volume. Each slice's distance is
+// near * (far / near)^(s / N) at the jittered slice depth s + j; the voxel is vec4(C.rgb, sigma), with sigma from the
+// game's fog factor at the two ends of the slice, a height falloff and a world-space value noise moved by the host's
+// offset. The previous volume, sampled at the reprojected coordinate, is mixed in with the history keep. The rules are
 // vfog_math.h's.
 #version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -13,8 +14,13 @@ layout(set = 0, binding = 0) uniform VfogInject {
     mat4 m;         // bank 4 elements 12-15: the four columns of M
     vec4 viewport;  // scene viewport x, y, width, height
     vec4 settings;  // x: density, y: height falloff, z: the floor, w: 1 when the values are valid
+    vec4 offset;    // xyz the value noise offset
+    vec4 prev_e19;  // xyz the previous reference point, w the previous far
+    mat4 prev_inv_m; // the inverse of the previous M
+    vec4 history;   // x: the jitter, y: 1 when the history is valid
 } fog;
 layout(set = 0, binding = 1, rgba16f) uniform image3D u_volume;
+layout(set = 0, binding = 2) uniform sampler3D u_history; // the previous density volume, rgb colour and a sigma
 
 const int GRID_X = 160;
 const int GRID_Y = 90;
@@ -26,6 +32,7 @@ const float DIR_DEPTH = 0.5;
 const float K_MAX = 0.999;
 const float NOISE_AMOUNT = 0.3;
 const float NOISE_SCALE = 0.05;
+const float HISTORY_KEEP = 0.9;
 
 // One 32-bit hash of a lattice point, as vfog_noise_hash.
 uint noise_hash(ivec3 p) {
@@ -77,6 +84,22 @@ float slice_sigma(float k0, float k1, float len, float density, float noise_fact
     return diff > 0.0 ? density * noise_factor * height_factor * diff / len : 0.0;
 }
 
+// The previous texture coordinate of a world point p, as vfog_reproject in vfog_math.h: ndc = clip.xy / clip.w, the
+// slice from |p - prev_e19|, and uvw = (ndc * 0.5 + 0.5, slice / SLICES). 1 when inside, else 0.
+int reproject(vec3 p, out vec3 uvw) {
+    vec4 clip = fog.prev_inv_m * vec4(p, 1.0);
+    if (!(clip.w > 0.0)) return 0;
+    vec2 ndc = clip.xy / clip.w;
+    float dist = length(p - fog.prev_e19.xyz);
+    float s = 0.0;
+    // as vfog_slice_index in vfog_math.h
+    if (fog.prev_e19.w > NEAR && dist > 0.0)
+        s = clamp(float(SLICES) * log(dist / NEAR) / log(fog.prev_e19.w / NEAR), 0.0, float(SLICES));
+    uvw = vec3(ndc * 0.5 + 0.5, s / float(SLICES));
+    if (uvw.x < 0.0 || uvw.x > 1.0 || uvw.y < 0.0 || uvw.y > 1.0 || uvw.z < 0.0 || uvw.z > 1.0) return 0;
+    return 1;
+}
+
 void main() {
     ivec2 col = ivec2(gl_GlobalInvocationID.xy);
     if (col.x >= GRID_X || col.y >= GRID_Y) return;
@@ -95,20 +118,25 @@ void main() {
         // as vfog_slice_depth in vfog_math.h
         float d0 = NEAR * pow(far / NEAR, float(i) / float(SLICES));
         float d1 = NEAR * pow(far / NEAR, float(i + 1) / float(SLICES));
-        float dc = NEAR * pow(far / NEAR, (float(i) + 0.5) / float(SLICES));
+        // the jittered slice depth, as vfog_jitter in vfog_math.h (the host gives the value)
+        float dj = NEAR * pow(far / NEAR, (float(i) + fog.history.x) / float(SLICES));
         // as vfog_froxel_world in vfog_math.h
         vec3 p0 = fog.e19.xyz + dir * d0;
         vec3 p1 = fog.e19.xyz + dir * d1;
-        vec3 pc = fog.e19.xyz + dir * dc;
+        vec3 pc = fog.e19.xyz + dir * dj;
         // as vfog_fog_k in vfog_math.h, with the absolute height difference
         float k0 = fog_k(d0, abs(p0.y - fog.e19.y));
         float k1 = fog_k(d1, abs(p1.y - fog.e19.y));
-        // as vfog_height in vfog_math.h, at the slice centre
+        // as vfog_height in vfog_math.h, at the jittered slice depth
         float hd = exp(-fog.settings.y * max(0.0, pc.y - fog.e19.y));
-        // as vfog_noise_factor in vfog_math.h
-        float n = 1.0 + NOISE_AMOUNT * (2.0 * value_noise(pc * NOISE_SCALE) - 1.0);
+        // as vfog_noise_factor in vfog_math.h, the noise moved by the host offset
+        float n = 1.0 + NOISE_AMOUNT * (2.0 * value_noise(pc * NOISE_SCALE + fog.offset.xyz) - 1.0);
         // as vfog_slice_sigma in vfog_math.h
         float sigma = slice_sigma(k0, k1, d1 - d0, fog.settings.x, n, hd);
-        imageStore(u_volume, ivec3(col, i), vec4(fog.c.rgb, sigma));
+        vec4 voxel = vec4(fog.c.rgb, sigma);
+        // as vfog_history_weight and vfog_history_blend in vfog_math.h
+        vec3 uvw;
+        if (fog.history.y > 0.5 && reproject(pc, uvw) != 0) voxel = mix(voxel, texture(u_history, uvw), HISTORY_KEEP);
+        imageStore(u_volume, ivec3(col, i), voxel);
     }
 }

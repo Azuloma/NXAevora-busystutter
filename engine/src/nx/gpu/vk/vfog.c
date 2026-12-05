@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
-/* The volumetric fog, third unit: it captures the game's fog constants at the lit draws, removes the game's fog mix
-   from those draws in a host copy of the constant bank, fills a 160 x 90 x 64 density volume with one compute pass,
-   integrates it front to back into a second 3D image, and applies the fog to the lit scene at the AO and foliage hook.
-   Replica rebuilds the game fog from the captured values; Flat colour writes the fog colour; Density shows the volume
-   as grey. No sun scattering, history, jitter, animated noise or colour setting is made here. All host objects; nothing
-   to guest memory. */
+/* The volumetric fog, fourth unit: it captures the game's fog constants at the lit draws, removes the game's fog mix
+   from those draws in a host copy of the constant bank, fills two 160 x 90 x 64 density volumes with one compute pass,
+   integrates the current one front to back into a third image, and applies the fog to the lit scene at the AO and
+   foliage hook. The noise moves with time, a jittered depth and a two-image history calm it, and the colour, sun and
+   debug settings are kept. Replica rebuilds the game fog; Flat colour writes the fog colour; Density shows the volume
+   as grey; Fog only writes the fog over black. Stage 2 adds the sun scatter. All host objects; nothing to guest memory. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,16 +19,21 @@
 #include "nx/runtime/options.h"
 #include "nx/runtime/platform/log.h"
 
+/* The host's monotonic clock in nanoseconds, declared alone as temporal.c does. */
+u64 plat_ns(void);
+
 /* The apply's descriptor set: the depth, the scene uniform, the density and the integrated volume. */
 #define VFOG_BINDINGS 4u
 #define VFOG_SAMPLER_BINDING 0u
 #define VFOG_SCENE_BINDING 1u
 #define VFOG_VOLUME_BINDING 2u
 #define VFOG_INTEGRATED_BINDING 3u
-/* The inject's descriptor set: the scene uniform and the density volume as a storage image. */
-#define VFOG_INJECT_BINDINGS 2u
+/* The inject's descriptor set: the scene uniform, the density volume as a storage image, and the history volume as a
+   sampled image. */
+#define VFOG_INJECT_BINDINGS 3u
 #define VFOG_INJECT_SCENE_BINDING 0u
 #define VFOG_INJECT_VOLUME_BINDING 1u
+#define VFOG_INJECT_HISTORY_BINDING 2u
 /* The integrate's descriptor set: the density volume as a sampled image and the integrated volume as a storage image. */
 #define VFOG_INTEGRATE_BINDINGS 2u
 #define VFOG_INTEGRATE_DENSITY_BINDING 0u
@@ -49,7 +54,7 @@ typedef struct {
 _Static_assert(sizeof(VfogScene) == 144, "the volumetric fog scene uniform is 144 bytes");
 
 typedef struct {
-    uint32_t mode[4]; /* x: the debug view, 1 Replica, 2 Flat colour or 3 Density */
+    uint32_t mode[4]; /* x: the debug view, 1 Replica, 2 Flat colour, 3 Density or 4 Fog only */
 } VfogPush;
 _Static_assert(sizeof(VfogPush) == 16, "the volumetric fog push is 16 bytes");
 
@@ -59,22 +64,28 @@ typedef struct {
 } VfogRange;
 _Static_assert(sizeof(VfogRange) == 16, "the volumetric fog integrate push is 16 bytes");
 
-/* The inject's uniform: the lit draw's values and the two density settings. */
+/* The inject's uniform: the lit draw's values, the two density settings, the noise offset, the previous pose and the
+   history state. */
 typedef struct {
-    float c[4];        /* bank 3 element 63: rgb fog colour, a fog alpha */
-    float e64[4];      /* bank 3 element 64: x, y distance ramp; z, w height ramp */
-    float e19[4];      /* bank 4 element 19: xyz the reference point */
-    float m[16];       /* bank 4 elements 12-15: the four columns of M */
-    float viewport[4]; /* x, y, width, height of the lit draw's scene viewport */
-    float settings[4]; /* x: density, y: height falloff, z: the floor, w: 1 when the values are valid */
+    float c[4];         /* bank 3 element 63: rgb fog colour, a fog alpha */
+    float e64[4];       /* bank 3 element 64: x, y distance ramp; z, w height ramp */
+    float e19[4];       /* bank 4 element 19: xyz the reference point */
+    float m[16];        /* bank 4 elements 12-15: the four columns of M */
+    float viewport[4];  /* x, y, width, height of the lit draw's scene viewport */
+    float settings[4];  /* x: density, y: height falloff, z: the floor, w: 1 when the values are valid */
+    float offset[4];    /* xyz the value noise offset */
+    float prev_e19[4];  /* xyz the previous reference point, w the previous far */
+    float prev_inv_m[16]; /* the inverse of the previous M */
+    float history[4];   /* x: the jitter, y: 1 when the history is valid */
 } VfogInject;
-_Static_assert(sizeof(VfogInject) == 144, "the volumetric fog inject uniform is 144 bytes");
+_Static_assert(sizeof(VfogInject) == 256, "the volumetric fog inject uniform is 256 bytes");
 
-/* The density volume: one host 3D image and its view. */
+/* One density volume: one host 3D image, its view and whether it has been moved to GENERAL. */
 typedef struct {
     VkImage img;
     VmaAllocation mem;
     VkImageView view;
+    int init;
 } VfogImage;
 
 /* The lit draw's inputs, valid for the frame of the capture only. */
@@ -120,6 +131,7 @@ enum {
     VFOG_SAY_SIZE,
     VFOG_SAY_VIEW,
     VFOG_SAY_SET,
+    VFOG_SAY_INVERSE,
     VFOG_SAY_COUNT
 };
 
@@ -147,8 +159,21 @@ static struct {
     VkPipelineLayout pl;
     VkPipeline pipe;
     VkFormat format;
-    VfogImage volume;
+    VfogImage density[2];
     VfogImage integrated;
+    uint32_t cur;          /* the density image this frame writes and reads, frame & 1 */
+    uint32_t inject_frames; /* the count of frames that ran the inject */
+    int have_history;      /* the current density image holds a previous frame */
+    int new_images;        /* the density images were made this frame */
+    int clock_started;
+    double clock_start;
+    float prev_m[16];
+    float prev_e19[3];
+    float prev_far;
+    float prev_dir[3];
+    float light_strength;  /* volumetric_light_strength, stored for stage 2 */
+    int cut_valid;
+    uint32_t cut_frame;
     VkDescriptorSetLayout dsl_inject;
     VkPipelineLayout pl_inject;
     VkPipeline pipe_inject;
@@ -183,6 +208,7 @@ static const char* vfog_say_text(int cause) {
         case VFOG_SAY_SIZE: return "the scene colour and the depth are of different sizes";
         case VFOG_SAY_VIEW: return "a surface view could not be made";
         case VFOG_SAY_SET: return "the descriptor set or its uniform buffer could not be made";
+        case VFOG_SAY_INVERSE: return "the previous M has no inverse; the fog history is dropped";
         default: return "the cause is not known";
     }
 }
@@ -422,11 +448,11 @@ static int vfog_image_make(VfogImage* image, const char* image_step, const char*
     return 1;
 }
 
-/* The density and the integrated volumes, made on demand. 0 when the format has no storage and sampled support, or an
-   image or its 3D view could not be made: one line, and the pass is off for the run. */
+/* The two density volumes and the integrated volume, made on demand. 0 when the format has no storage and sampled
+   support, or an image or its 3D view could not be made: one line, and the pass is off for the run. */
 static int vfog_image_ensure(void) {
     if (g_vfog.disabled) return 0;
-    if (g_vfog.volume.img && g_vfog.integrated.img) return 1;
+    if (g_vfog.density[0].img && g_vfog.density[1].img && g_vfog.integrated.img) return 1;
     VkFormatProperties props;
     vkGetPhysicalDeviceFormatProperties(g_vk.phys, VFOG_VOLUME_FORMAT, &props);
     const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
@@ -434,10 +460,16 @@ static int vfog_image_ensure(void) {
         vfog_make_fail("the 3D RGBA16F format has no storage and sampled support");
         return 0;
     }
-    if (!g_vfog.volume.img &&
-        !vfog_image_make(&g_vfog.volume, "the density volume image could not be made",
-                         "the density volume view could not be made"))
+    const int had_density = g_vfog.density[0].img && g_vfog.density[1].img;
+    if (!g_vfog.density[0].img &&
+        !vfog_image_make(&g_vfog.density[0], "the first density volume image could not be made",
+                         "the first density volume view could not be made"))
         return 0;
+    if (!g_vfog.density[1].img &&
+        !vfog_image_make(&g_vfog.density[1], "the second density volume image could not be made",
+                         "the second density volume view could not be made"))
+        return 0;
+    if (!had_density) g_vfog.new_images = 1;
     if (!g_vfog.integrated.img &&
         !vfog_image_make(&g_vfog.integrated, "the integrated volume image could not be made",
                          "the integrated volume view could not be made"))
@@ -445,11 +477,14 @@ static int vfog_image_ensure(void) {
     return 1;
 }
 
-/* The inject's set layout: the scene uniform and the density volume as a storage image. */
+/* The inject's set layout: the scene uniform, the density volume as a storage image and the history as a sampled
+   image. */
 static VkDescriptorSetLayout vfog_inject_dsl_make(void) {
     const VkDescriptorSetLayoutBinding b[VFOG_INJECT_BINDINGS] = {
         {VFOG_INJECT_SCENE_BINDING, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {VFOG_INJECT_VOLUME_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+        {VFOG_INJECT_VOLUME_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {VFOG_INJECT_HISTORY_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT,
+         NULL}};
     VkDescriptorSetLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                           .bindingCount = VFOG_INJECT_BINDINGS,
                                           .pBindings = b};
@@ -700,9 +735,10 @@ static void vfog_set_write_ubo(VkDescriptorSet set, u32 binding, VkBuffer buf, u
     vkUpdateDescriptorSets(g_vk.dev, 1, &wr, 0, NULL);
 }
 
-/* Writes a sampled image binding of a fresh set. */
-static void vfog_set_write_sampled(VkDescriptorSet set, u32 binding, VkSampler sampler, VkImageView view) {
-    VkDescriptorImageInfo di = {sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+/* Writes a sampled image binding of a fresh set in the given layout. */
+static void vfog_set_write_sampled(VkDescriptorSet set, u32 binding, VkSampler sampler, VkImageView view,
+                                   VkImageLayout layout) {
+    VkDescriptorImageInfo di = {sampler, view, layout};
     VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                .dstSet = set,
                                .dstBinding = binding,
@@ -724,10 +760,10 @@ static void vfog_set_write_storage(VkDescriptorSet set, u32 binding, VkImageView
     vkUpdateDescriptorSets(g_vk.dev, 1, &wr, 0, NULL);
 }
 
-/* Moves the density volume to GENERAL for the inject's writes. The inject writes every voxel, so the old content is
-   not needed and the old layout is always UNDEFINED. */
-static void vfog_volume_storage(VkCommandBuffer cb) {
-    vk_barrier(cb, g_vfog.volume.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+/* Moves one density volume to GENERAL for its first inject write only. After that the image stays GENERAL so that its
+   contents survive as the next frame's history. */
+static void vfog_density_storage(VkCommandBuffer cb, VfogImage* image) {
+    vk_barrier(cb, image->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
                VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 }
@@ -739,10 +775,40 @@ static void vfog_integrated_storage(VkCommandBuffer cb) {
                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 }
 
-/* The inject's dispatch: one invocation per froxel column writes all 64 slices, then a barrier makes the writes a
-   compute and fragment sampled read. It runs in every view that draws. The caller ended the game's pass. */
+/* The view direction of the frame: normalize(unproject(ndc (0, 0), VFOG_DIR_DEPTH) - e19). 0 when the clip w or the
+   direction length is not usable. */
+static int vfog_view_dir(const float m[16], const float e19[3], float out[3]) {
+    const float ndc[2] = {0.0f, 0.0f};
+    float clip[4];
+    vfog_unproject(m, ndc, VFOG_DIR_DEPTH, clip);
+    if (!(fabsf(clip[3]) > 1e-9f)) return 0;
+    const float d[3] = {clip[0] / clip[3] - e19[0], clip[1] / clip[3] - e19[1], clip[2] / clip[3] - e19[2]};
+    const float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(len > 1e-9f)) return 0;
+    for (int i = 0; i < 3; ++i) out[i] = d[i] / len;
+    return 1;
+}
+
+/* One line at a history cut with the move and the turn, at most once in VFOG_LOG_FRAMES frames. */
+static void vfog_log_cut(float dist, float angle) {
+    if (g_vfog.cut_valid && g_vk_present - g_vfog.cut_frame < VFOG_LOG_FRAMES) return;
+    g_vfog.cut_valid = 1;
+    g_vfog.cut_frame = g_vk_present;
+    LOG("vfog: fog history cut: distance=%g angle=%g\n", (double)dist, (double)angle);
+}
+
+/* The inject's dispatch: one invocation per froxel column writes all 64 slices of image frame & 1, mixes the previous
+   image at the reprojected coordinate, then a barrier makes the writes a compute and fragment sampled read. The caller
+   ended the game's pass. */
 static int vfog_inject_record(void) {
     if (!vfog_inject_objects() || !vfog_image_ensure()) return 0;
+    const uint32_t frame = g_vfog.inject_frames;
+    const uint32_t cur = frame & 1u;
+    const int fresh = g_vfog.new_images;
+    g_vfog.new_images = 0;
+    g_vfog.cur = cur;
+    VfogImage* current = &g_vfog.density[cur];
+    VfogImage* history = &g_vfog.density[1u - cur];
     VkDescriptorSet set = vk_desc_alloc(g_vfog.dsl_inject);
     if (!set) {
         vfog_say(VFOG_SAY_SET);
@@ -755,22 +821,96 @@ static int vfog_inject_record(void) {
         vfog_say(VFOG_SAY_SET);
         return 0;
     }
+    float density, falloff, saturation, temperature, brightness, light;
+    __atomic_load((const float*)&g_settings.volumetric_fog_density, &density, __ATOMIC_RELAXED);
+    __atomic_load((const float*)&g_settings.volumetric_fog_height_falloff, &falloff, __ATOMIC_RELAXED);
+    __atomic_load((const float*)&g_settings.volumetric_fog_saturation, &saturation, __ATOMIC_RELAXED);
+    __atomic_load((const float*)&g_settings.volumetric_fog_color_temperature, &temperature, __ATOMIC_RELAXED);
+    __atomic_load((const float*)&g_settings.volumetric_fog_brightness, &brightness, __ATOMIC_RELAXED);
+    __atomic_load((const float*)&g_settings.volumetric_light_strength, &light, __ATOMIC_RELAXED);
+    g_vfog.light_strength = light;
+
+    const u64 now = plat_ns();
+    if (!g_vfog.clock_started) {
+        g_vfog.clock_started = 1;
+        g_vfog.clock_start = (double)now;
+    }
+    const double seconds = ((double)now - g_vfog.clock_start) / 1e9;
+    float offset[3];
+    vfog_noise_offset(seconds, offset);
+
+    float dir[3];
+    const int dir_ok = vfog_view_dir(g_vfog.lit.m, g_vfog.lit.e19, dir);
+    int have = g_vfog.have_history && !fresh && dir_ok;
+    float prev_inv[16];
+    memset(prev_inv, 0, sizeof prev_inv);
+    if (have) {
+        if (!vfog_mat4_inverse(g_vfog.prev_m, prev_inv)) {
+            have = 0;
+            vfog_say(VFOG_SAY_INVERSE);
+        } else {
+            const float dx = g_vfog.lit.e19[0] - g_vfog.prev_e19[0];
+            const float dy = g_vfog.lit.e19[1] - g_vfog.prev_e19[1];
+            const float dz = g_vfog.lit.e19[2] - g_vfog.prev_e19[2];
+            const float cut_dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            float dot = g_vfog.prev_dir[0] * dir[0] + g_vfog.prev_dir[1] * dir[1] + g_vfog.prev_dir[2] * dir[2];
+            dot = dot < -1.0f ? -1.0f : (dot > 1.0f ? 1.0f : dot);
+            const float cut_angle = acosf(dot) * (180.0f / 3.14159265358979323846f);
+            if (vfog_history_cut(g_vfog.prev_e19, g_vfog.lit.e19, g_vfog.prev_dir, dir)) {
+                have = 0;
+                vfog_log_cut(cut_dist, cut_angle);
+            }
+        }
+    }
+
     VfogInject uniform;
     memset(&uniform, 0, sizeof uniform);
-    memcpy(uniform.c, g_vfog.lit.c, sizeof uniform.c);
+    float tinted[3];
+    vfog_tint(g_vfog.lit.c, saturation, temperature, brightness, tinted);
+    uniform.c[0] = tinted[0];
+    uniform.c[1] = tinted[1];
+    uniform.c[2] = tinted[2];
+    uniform.c[3] = g_vfog.lit.c[3];
     memcpy(uniform.e64, g_vfog.lit.e64, sizeof uniform.e64);
     memcpy(uniform.e19, g_vfog.lit.e19, sizeof uniform.e19);
     memcpy(uniform.m, g_vfog.lit.m, sizeof uniform.m);
     memcpy(uniform.viewport, g_vfog.lit.viewport, sizeof uniform.viewport);
-    __atomic_load((const float*)&g_settings.volumetric_fog_density, &uniform.settings[0], __ATOMIC_RELAXED);
-    __atomic_load((const float*)&g_settings.volumetric_fog_height_falloff, &uniform.settings[1], __ATOMIC_RELAXED);
+    uniform.settings[0] = density;
+    uniform.settings[1] = falloff;
     uniform.settings[2] = g_vfog.lit.floor_value;
     uniform.settings[3] = 1.0f;
+    for (int i = 0; i < 3; ++i) {
+        uniform.offset[i] = offset[i];
+        uniform.prev_e19[i] = g_vfog.prev_e19[i];
+    }
+    uniform.prev_e19[3] = g_vfog.prev_far;
+    memcpy(uniform.prev_inv_m, prev_inv, sizeof uniform.prev_inv_m);
+    uniform.history[0] = vfog_jitter(frame);
+    uniform.history[1] = have ? 1.0f : 0.0f;
     memcpy(scene_bytes, &uniform, sizeof uniform);
     vfog_set_write_ubo(set, VFOG_INJECT_SCENE_BINDING, scene_buf, scene_off, sizeof uniform);
-    vfog_set_write_storage(set, VFOG_INJECT_VOLUME_BINDING, g_vfog.volume.view);
+    vfog_set_write_storage(set, VFOG_INJECT_VOLUME_BINDING, current->view);
+    vfog_set_write_sampled(set, VFOG_INJECT_HISTORY_BINDING, g_vfog.volume_sampler, history->view,
+                           VK_IMAGE_LAYOUT_GENERAL);
     VkCommandBuffer cb = vk_cmd();
-    vfog_volume_storage(cb);
+    if (!current->init) {
+        vfog_density_storage(cb, current);
+        current->init = 1;
+    }
+    if (!history->init) {
+        vfog_density_storage(cb, history);
+        history->init = 1;
+    }
+    /* image cur was read before as the history and the integrate input (compute) and by the Density view (fragment):
+       those reads end before this write */
+    vk_barrier(cb, current->img, VK_IMAGE_ASPECT_COLOR_BIT,
+               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
+    /* the history's last write is visible to this frame's sampled read */
+    vk_barrier(cb, history->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
     /* the host's uniform write is visible to the compute stage */
     VkMemoryBarrier2 host_barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                                      .srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
@@ -784,10 +924,16 @@ static int vfog_inject_record(void) {
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vfog.pl_inject, 0, 1, &set, 0, NULL);
     rec_CmdDispatch(cb, (VFOG_GRID_X + VFOG_INJECT_GROUP - 1u) / VFOG_INJECT_GROUP,
                     (VFOG_GRID_Y + VFOG_INJECT_GROUP - 1u) / VFOG_INJECT_GROUP, 1);
-    vk_barrier(cb, g_vfog.volume.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+    vk_barrier(cb, current->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
+    memcpy(g_vfog.prev_m, g_vfog.lit.m, sizeof g_vfog.prev_m);
+    for (int i = 0; i < 3; ++i) g_vfog.prev_e19[i] = g_vfog.lit.e19[i];
+    g_vfog.prev_far = vfog_far(g_vfog.lit.e64[1]);
+    for (int i = 0; i < 3; ++i) g_vfog.prev_dir[i] = dir_ok ? dir[i] : 0.0f;
+    g_vfog.have_history = 1;
+    g_vfog.inject_frames++;
     return 1;
 }
 
@@ -800,7 +946,8 @@ static int vfog_integrate_record(void) {
         vfog_say(VFOG_SAY_SET);
         return 0;
     }
-    vfog_set_write_sampled(set, VFOG_INTEGRATE_DENSITY_BINDING, g_vfog.volume_sampler, g_vfog.volume.view);
+    vfog_set_write_sampled(set, VFOG_INTEGRATE_DENSITY_BINDING, g_vfog.volume_sampler,
+                           g_vfog.density[g_vfog.cur].view, VK_IMAGE_LAYOUT_GENERAL);
     vfog_set_write_storage(set, VFOG_INTEGRATE_VOLUME_BINDING, g_vfog.integrated.view);
     VfogRange range;
     memset(&range, 0, sizeof range);
@@ -858,13 +1005,15 @@ static int vfog_record(Surf* scene, Surf* depth, int debug) {
     uniform.floorv[0] = g_vfog.lit.floor_value;
     uniform.floorv[1] = 1.0f;
     memcpy(scene_bytes, &uniform, sizeof uniform);
-    vfog_set_write_sampled(set, VFOG_SAMPLER_BINDING, g_vfog.sampler, depth_view);
+    vfog_set_write_sampled(set, VFOG_SAMPLER_BINDING, g_vfog.sampler, depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vfog_set_write_ubo(set, VFOG_SCENE_BINDING, scene_buf, scene_off, sizeof uniform);
     VfogPush push;
     memset(&push, 0, sizeof push);
     push.mode[0] = (uint32_t)debug;
-    vfog_set_write_sampled(set, VFOG_VOLUME_BINDING, g_vfog.volume_sampler, g_vfog.volume.view);
-    vfog_set_write_sampled(set, VFOG_INTEGRATED_BINDING, g_vfog.volume_sampler, g_vfog.integrated.view);
+    vfog_set_write_sampled(set, VFOG_VOLUME_BINDING, g_vfog.volume_sampler, g_vfog.density[g_vfog.cur].view,
+                           VK_IMAGE_LAYOUT_GENERAL);
+    vfog_set_write_sampled(set, VFOG_INTEGRATED_BINDING, g_vfog.volume_sampler, g_vfog.integrated.view,
+                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkCommandBuffer cb = vk_cmd();
     vk_surf_use(cb, scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -917,8 +1066,15 @@ void vk_vfog_free(void) {
     g_vfog.pipe_inject = VK_NULL_HANDLE;
     g_vfog.pipe_integrate = VK_NULL_HANDLE;
     g_vfog.format = VK_FORMAT_UNDEFINED;
-    vfog_image_drop(&g_vfog.volume);
+    vfog_image_drop(&g_vfog.density[0]);
+    vfog_image_drop(&g_vfog.density[1]);
     vfog_image_drop(&g_vfog.integrated);
+    g_vfog.have_history = 0;
+    g_vfog.new_images = 0;
+    g_vfog.inject_frames = 0;
+    g_vfog.cur = 0;
+    g_vfog.clock_started = 0;
+    g_vfog.cut_valid = 0;
     g_vfog.frame_valid = 0;
     g_vfog.tried = 0;
     g_vfog.captured = 0;
@@ -929,6 +1085,8 @@ void vk_vfog_free(void) {
 }
 
 void vk_vfog_present(void) {
+    /* a frame that did not run the inject breaks the history chain */
+    if (!g_vfog.ran_frame) g_vfog.have_history = 0;
     g_vfog.frame_valid = 0;
     g_vfog.tried = 0;
     g_vfog.captured = 0;

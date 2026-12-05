@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
-/* The volumetric fog: it captures the game's fog constants, removes the game's fog mix from the lit draws, fills a
-   host density volume with a compute pass, integrates that volume front to back into a second 3D image, and applies the
-   fog to the lit scene (Off). The debug views rebuild the game fog (Replica), write a flat colour or show the density
-   volume (Density). All images, views, pipelines and descriptor sets are the host's; nothing is written to guest memory.
-   With the setting off, nothing is captured, muted or drawn. The rules are in vfog_math.h. */
+/* The volumetric fog: it captures the game's fog constants, removes the game's fog mix from the lit draws, fills two
+   host density volumes with a compute pass, integrates the current one into a third 3D image, and applies the fog to
+   the lit scene (Off). The noise moves with time and a jittered depth, a two-image history calms it, and a camera cut
+   drops the history. The debug views rebuild the game fog (Replica), write a flat colour, show the density volume
+   (Density) or the fog over black (Fog only). All images, views, pipelines and descriptor sets are the host's; nothing
+   is written to guest memory. With the setting off, nothing is captured, muted or drawn. The rules are in
+   vfog_math.h. */
 #ifndef SNX_VK_VFOG_H
 #define SNX_VK_VFOG_H
 #include "nx/gpu/vk/vk.h"

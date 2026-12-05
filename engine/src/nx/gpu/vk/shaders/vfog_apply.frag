@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the NXAevora contributors
-// The volumetric fog, third unit: the real apply on the lit scene colour. With the debug view Off it samples the
+// The volumetric fog, fourth unit: the real apply on the lit scene colour. With the debug view Off it samples the
 // integrated volume, so the blend writes S + scene * T. The game's own fog mix is already removed from the scene, so
 // the debug views still add it back from the captured constants (Replica), write a flat fog colour (Flat colour) or
-// sample the density volume as grey (Density). The sky (stored depth 0) writes S = 0 and T = 1 so it keeps the scene.
+// sample the density volume as grey (Density). Fog only writes S over black. The sky (stored depth 0) writes S = 0 and
+// T = 1 so it keeps the scene, and black in Fog only.
 #version 450
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_fog;
@@ -19,7 +20,7 @@ layout(set = 0, binding = 1) uniform Vfog {
     vec4 floorv;    // x: the floor of both normalisers; y: 1 when the values are valid
 } fog;
 layout(push_constant) uniform VfogPush {
-    uvec4 mode; // x: the debug view, 1 Replica, 2 Flat colour or 3 Density
+    uvec4 mode; // x: the debug view, 1 Replica, 2 Flat colour, 3 Density or 4 Fog only
 } pc;
 
 // The froxel grid and its slices, as vfog_math.h; near is fixed, far is e64.y clamped.
@@ -34,9 +35,9 @@ const float DEBUG_SIGMA_DISTANCE = 100.0;
 void main() {
     ivec2 pix = ivec2(gl_FragCoord.xy);
     float stored = texelFetch(u_depth, pix, 0).r;
-    // The far plane (stored depth 0, no geometry) is not fogged.
+    // The far plane (stored depth 0, no geometry) is not fogged. Fog only shows the fog over black, so it is black.
     if (!(stored > 0.0)) {
-        o_fog = vec4(0.0, 0.0, 0.0, 1.0);
+        o_fog = pc.mode.x == 4u ? vec4(0.0) : vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     if (pc.mode.x == 2u) {
@@ -105,5 +106,7 @@ void main() {
     // as vfog_slice_index in vfog_math.h
     if (far > NEAR && dist > 0.0) index = clamp(float(SLICES) * log(dist / NEAR) / log(far / NEAR), 0.0, float(SLICES));
     vec2 t = (gl_FragCoord.xy - fog.viewport.xy) / fog.viewport.zw;
-    o_fog = texture(u_integrated, vec3(t, index / float(SLICES)));
+    vec4 outv = texture(u_integrated, vec3(t, index / float(SLICES)));
+    // Fog only writes S with T = 0, so the blend leaves the fog over black.
+    o_fog = pc.mode.x == 4u ? vec4(outv.rgb, 0.0) : outv;
 }

@@ -109,14 +109,15 @@ static void test_replica(void) {
     vfog_replica(c, 0.0f, s, NULL);
 }
 
-/* The debug view: 0, 1, 2 and 3 stay, and a value out of 0 to 3 gives 0. */
+/* The debug view: 0 to 4 stay, and a value out of 0 to 4 gives 0. */
 static void test_debug_mode(void) {
     assert(vfog_debug_mode(0) == 0);
     assert(vfog_debug_mode(1) == 1);
     assert(vfog_debug_mode(2) == 2);
     assert(vfog_debug_mode(3) == 3);
+    assert(vfog_debug_mode(4) == 4);
     assert(vfog_debug_mode(-1) == 0);
-    assert(vfog_debug_mode(4) == 0);
+    assert(vfog_debug_mode(5) == 0);
 }
 
 /* The slices: d(0) = near, d(64) = far, d strictly grows; the round trip s(d(s)) = s for 0, 17, 63.5 and 64; s(d)
@@ -340,6 +341,143 @@ static void test_integrate_column_clear(void) {
     }
 }
 
+/* The jitter: frames 0, 1, 2, 3 give 0.5, 0.25, 0.75, 0.125, frame 8 repeats frame 0, and frames 0 to 15 are in
+   [0, 1). The values are the base-2 radical inverse of (frame % 8) + 1. */
+static void test_jitter(void) {
+    const float want[4] = {0.5f, 0.25f, 0.75f, 0.125f};
+    for (uint32_t f = 0; f < 4; ++f) assert(close_to(vfog_jitter(f), want[f]));
+    assert(close_to(vfog_jitter(8), vfog_jitter(0)));
+    for (uint32_t f = 0; f < 16; ++f) {
+        const float j = vfog_jitter(f);
+        assert(j >= 0.0f && j < 1.0f);
+    }
+}
+
+/* The noise offset: 0 at t 0, 10 * VFOG_WIND at t 10, and the same at t 3600 + 10. The noise at 1000 points along
+   the offset path stays in [0, 1] and is the same when the point is sampled twice. */
+static void test_noise_offset(void) {
+    float o[3];
+    vfog_noise_offset(0.0, o);
+    for (int i = 0; i < 3; ++i) assert(close_to(o[i], 0.0f));
+    vfog_noise_offset(10.0, o);
+    for (int i = 0; i < 3; ++i) assert(fabsf(o[i] - 10.0f * VFOG_WIND[i]) <= 1e-4f);
+    float a[3], b[3];
+    vfog_noise_offset(3600.0 + 10.0, a);
+    vfog_noise_offset(10.0, b);
+    for (int i = 0; i < 3; ++i) assert(fabsf(a[i] - b[i]) <= 1e-4f);
+    for (int p = 0; p < 1000; ++p) {
+        vfog_noise_offset((double)p * 0.1, o);
+        const float v1 = vfog_noise3(o[0], o[1], o[2]);
+        const float v2 = vfog_noise3(o[0], o[1], o[2]);
+        assert(v1 >= 0.0f && v1 <= 1.0f);
+        assert(v1 == v2);
+    }
+}
+
+/* Column-major 4 x 4 multiply, the same convention as vfog_unproject: out[4 * j + i] is row i of column j. */
+static void mat_mul(const float a[16], const float b[16], float out[16]) {
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k) sum += a[4 * k + i] * b[4 * j + k];
+            out[4 * j + i] = sum;
+        }
+}
+
+/* The inverse of a reversed-Z perspective-like M gives M * inv = identity. A matrix with a zero row is refused and
+   leaves out unchanged. */
+static void test_mat4_inverse(void) {
+    const float m[16] = {0.6666666667f, 0.0f, 0.0f, 0.0f, 0.0f, 0.6666666667f, 0.0f, 0.0f,
+                         0.0f, 0.0f, 0.0f, -0.2f, 0.0f, 0.0f, -1.0f, 0.20004f};
+    float inv[16];
+    assert(vfog_mat4_inverse(m, inv) == 1);
+    float r[16];
+    mat_mul(m, inv, r);
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) assert(fabsf(r[4 * j + i] - (i == j ? 1.0f : 0.0f)) <= 1e-5f);
+    const float zero[16] = {0};
+    float out[16];
+    for (int i = 0; i < 16; ++i) out[i] = 7.0f;
+    assert(vfog_mat4_inverse(zero, out) == 0);
+    for (int i = 0; i < 16; ++i) assert(out[i] == 7.0f);
+}
+
+/* With prev = current, the world point of froxel (u, v, s) reprojects to the same (u, v, s / 64) for a near, a middle
+   and a far slice. A point behind the camera is refused. */
+static void test_reproject(void) {
+    const float m[16] = {0.6666666667f, 0.0f, 0.0f, 0.0f, 0.0f, 0.6666666667f, 0.0f, 0.0f,
+                         0.0f, 0.0f, 0.0f, -0.2f, 0.0f, 0.0f, -1.0f, 0.20004f};
+    const float e19[3] = {0.0f, 0.0f, 0.0f};
+    const float far_dist = 800.0f;
+    const float u = 0.25f, v = 0.5f;
+    const float ndc[2] = {2.0f * u - 1.0f, 2.0f * v - 1.0f};
+    float inv[16];
+    assert(vfog_mat4_inverse(m, inv) == 1);
+    const float slices[3] = {0.5f, 32.5f, 63.5f};
+    for (int i = 0; i < 3; ++i) {
+        const float dist = vfog_slice_depth(slices[i], VFOG_NEAR, far_dist, (float)VFOG_SLICES);
+        float p[3];
+        assert(vfog_froxel_world(m, e19, ndc, VFOG_DIR_DEPTH, dist, p) == 1);
+        float uvw[3];
+        assert(vfog_reproject(inv, e19, far_dist, p, uvw) == 1);
+        assert(fabsf(uvw[0] - u) <= 1e-3f);
+        assert(fabsf(uvw[1] - v) <= 1e-3f);
+        assert(fabsf(uvw[2] - slices[i] / 64.0f) <= 1e-3f);
+    }
+    const float behind[3] = {0.0f, 0.0f, 10.0f};
+    float uvw[3];
+    assert(vfog_reproject(inv, e19, far_dist, behind, uvw) == 0);
+}
+
+/* The history weight is VFOG_HISTORY_KEEP only when both flags are set. A zero weight returns the current value
+   exactly, and a weight of 0.9 blends cur 1 and hist 0 to 0.1. */
+static void test_history_weight_blend(void) {
+    assert(close_to(vfog_history_weight(0, 1), 0.0f));
+    assert(close_to(vfog_history_weight(1, 0), 0.0f));
+    assert(close_to(vfog_history_weight(0, 0), 0.0f));
+    assert(close_to(vfog_history_weight(1, 1), VFOG_HISTORY_KEEP));
+    const float cur[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    const float hist[4] = {4.0f, 3.0f, 2.0f, 1.0f};
+    float out[4];
+    vfog_history_blend(cur, hist, 0.0f, out);
+    for (int i = 0; i < 4; ++i) assert(out[i] == cur[i]);
+    const float cur1[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    const float hist0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    vfog_history_blend(cur1, hist0, 0.9f, out);
+    for (int i = 0; i < 4; ++i) assert(fabsf(out[i] - 0.1f) <= 1e-6f);
+}
+
+/* The cut: the same pose 0, a 5 m move 1, a 3 m move 0, a 40 degree turn 1 and a 20 degree turn 0. */
+static void test_history_cut(void) {
+    const float origin[3] = {0.0f, 0.0f, 0.0f};
+    const float dir[3] = {0.0f, 0.0f, -1.0f};
+    assert(vfog_history_cut(origin, origin, dir, dir) == 0);
+    const float moved5[3] = {5.0f, 0.0f, 0.0f};
+    assert(vfog_history_cut(origin, moved5, dir, dir) == 1);
+    const float moved3[3] = {3.0f, 0.0f, 0.0f};
+    assert(vfog_history_cut(origin, moved3, dir, dir) == 0);
+    const float rad40 = 40.0f * 3.14159265358979323846f / 180.0f;
+    const float dir40[3] = {sinf(rad40), 0.0f, -cosf(rad40)};
+    assert(vfog_history_cut(origin, origin, dir, dir40) == 1);
+    const float rad20 = 20.0f * 3.14159265358979323846f / 180.0f;
+    const float dir20[3] = {sinf(rad20), 0.0f, -cosf(rad20)};
+    assert(vfog_history_cut(origin, origin, dir, dir20) == 0);
+}
+
+/* The tint: the neutral (1, 0, 1) returns C, saturation 0 gives the Rec. 709 luma in all three channels, and
+   brightness 2 gives 2 * C. */
+static void test_tint(void) {
+    const float c[3] = {0.8f, 0.5f, 0.2f};
+    float out[3];
+    vfog_tint(c, 1.0f, 0.0f, 1.0f, out);
+    for (int i = 0; i < 3; ++i) assert(close_to(out[i], c[i]));
+    vfog_tint(c, 0.0f, 0.0f, 1.0f, out);
+    const float luma = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+    for (int i = 0; i < 3; ++i) assert(close_to(out[i], luma));
+    vfog_tint(c, 1.0f, 0.0f, 2.0f, out);
+    for (int i = 0; i < 3; ++i) assert(close_to(out[i], 2.0f * c[i]));
+}
+
 int main(void) {
     test_lit_program();
     test_banks();
@@ -356,6 +494,13 @@ int main(void) {
     test_noise_factor();
     test_height();
     test_noise();
+    test_jitter();
+    test_noise_offset();
+    test_mat4_inverse();
+    test_reproject();
+    test_history_weight_blend();
+    test_history_cut();
+    test_tint();
     test_debug_grey();
     test_froxel_world();
     test_extinction();

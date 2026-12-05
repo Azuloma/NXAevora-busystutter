@@ -5,6 +5,7 @@
    call, no global and no allocation; a refused call returns 0 and changes nothing. */
 #ifndef SNX_VK_VFOG_MATH_H
 #define SNX_VK_VFOG_MATH_H
+#include "nx/gpu/vk/grade_math.h"
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -44,6 +45,16 @@
 #define VFOG_DEBUG_REPLICA 1
 #define VFOG_DEBUG_FLAT 2
 #define VFOG_DEBUG_DENSITY 3
+#define VFOG_DEBUG_FOG_ONLY 4
+
+/* The noise drift in noise units per second, the time wrap of the offset and the jitter cycle. */
+#define VFOG_NOISE_WRAP_SECONDS 3600.0
+#define VFOG_JITTER_FRAMES 8u
+static const float VFOG_WIND[3] = {0.03f, 0.005f, 0.015f};
+/* The history keep, and the camera move that drops it. */
+#define VFOG_HISTORY_KEEP 0.9f
+#define VFOG_CUT_DISTANCE 4.0f
+#define VFOG_CUT_ANGLE_DEG 30.0f
 
 /* The density volume: a fixed 160 x 90 grid of columns and 64 slices. */
 #define VFOG_GRID_X 160
@@ -125,8 +136,8 @@ static inline float vfog_slice_sigma(float k0, float k1, float len, float densit
     return density * noise_factor * height_factor * diff / len;
 }
 
-/* The debug view: the value 0 to 3, else 0. */
-static inline int vfog_debug_mode(int value) { return value >= 0 && value <= VFOG_DEBUG_DENSITY ? value : 0; }
+/* The debug view: the value 0 to 4, else 0. */
+static inline int vfog_debug_mode(int value) { return value >= 0 && value <= VFOG_DEBUG_FOG_ONLY ? value : 0; }
 
 /* The game's fog end clamped to the froxel far range. The shader copy is the far clamp in vfog_apply.frag and
    vfog_inject.comp. */
@@ -272,6 +283,126 @@ static inline void vfog_replica(const float c[3], float k, float out_s[3], float
     out_s[1] = c[1] * k;
     out_s[2] = c[2] * k;
     *out_t = 1.0f - k;
+}
+
+/* The base-2 radical inverse of (frame % VFOG_JITTER_FRAMES) + 1: frames 0, 1, 2, 3 give 0.5, 0.25, 0.75, 0.125. */
+static inline float vfog_jitter(uint32_t frame) {
+    uint32_t n = frame % VFOG_JITTER_FRAMES + 1u;
+    float value = 0.0f, place = 0.5f;
+    while (n) {
+        if (n & 1u) value += place;
+        n >>= 1;
+        place *= 0.5f;
+    }
+    return value;
+}
+
+/* The noise offset of VFOG_WIND * fmod(t, VFOG_NOISE_WRAP_SECONDS), in noise units. */
+static inline void vfog_noise_offset(double t, float out[3]) {
+    if (!out) return;
+    const float wrapped = (float)fmod(t, VFOG_NOISE_WRAP_SECONDS);
+    for (int i = 0; i < 3; ++i) out[i] = VFOG_WIND[i] * wrapped;
+}
+
+/* The inverse of a column-major 4 x 4. 0 and no change when |det| < 1e-12 or a pointer is NULL. */
+static inline int vfog_mat4_inverse(const float m[16], float out[16]) {
+    if (!m || !out) return 0;
+    float inv[16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] +
+             m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] -
+             m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] +
+             m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] -
+              m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] -
+             m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] +
+             m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] -
+             m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] +
+              m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] +
+             m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] -
+             m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] +
+              m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] -
+              m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] -
+             m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] +
+             m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] -
+              m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] +
+              m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    const float det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if (!(fabsf(det) > 1e-12f)) return 0;
+    const float inv_det = 1.0f / det;
+    for (int i = 0; i < 16; ++i) out[i] = inv[i] * inv_det;
+    return 1;
+}
+
+/* The previous texture coordinate of a world point p, from the previous inverse M, e19 and far: ndc = clip.xy / clip.w,
+   the slice from |p - prev_e19|, and uvw = (ndc * 0.5 + 0.5, slice / VFOG_SLICES). 1 when inside, else 0.
+   The shader copy is reproject in vfog_inject.comp. */
+static inline int vfog_reproject(const float prev_inv_m[16], const float prev_e19[3], float prev_far, const float p[3],
+                                 float out_uvw[3]) {
+    if (!prev_inv_m || !prev_e19 || !p || !out_uvw) return 0;
+    float clip[4];
+    for (int row = 0; row < 4; ++row)
+        clip[row] = prev_inv_m[row] * p[0] + prev_inv_m[4 + row] * p[1] + prev_inv_m[8 + row] * p[2] +
+                    prev_inv_m[12 + row];
+    if (!(clip[3] > 0.0f)) return 0;
+    const float dx = p[0] - prev_e19[0], dy = p[1] - prev_e19[1], dz = p[2] - prev_e19[2];
+    const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    const float s = vfog_slice_index(dist, VFOG_NEAR, prev_far, (float)VFOG_SLICES);
+    const float uvw[3] = {clip[0] / clip[3] * 0.5f + 0.5f, clip[1] / clip[3] * 0.5f + 0.5f,
+                          s / (float)VFOG_SLICES};
+    if (uvw[0] < 0.0f || uvw[0] > 1.0f || uvw[1] < 0.0f || uvw[1] > 1.0f || uvw[2] < 0.0f || uvw[2] > 1.0f)
+        return 0;
+    for (int i = 0; i < 3; ++i) out_uvw[i] = uvw[i];
+    return 1;
+}
+
+/* The history weight: VFOG_HISTORY_KEEP only when both the history and the reprojection are valid. */
+static inline float vfog_history_weight(int have_history, int inside) {
+    return have_history && inside ? VFOG_HISTORY_KEEP : 0.0f;
+}
+
+/* result = mix(current, history, w) on the four channels. A NULL pointer changes nothing. */
+static inline void vfog_history_blend(const float cur[4], const float hist[4], float w, float out[4]) {
+    if (!cur || !hist || !out) return;
+    for (int i = 0; i < 4; ++i) out[i] = cur[i] + (hist[i] - cur[i]) * w;
+}
+
+/* 1 when the camera moved more than VFOG_CUT_DISTANCE or turned more than VFOG_CUT_ANGLE_DEG. */
+static inline int vfog_history_cut(const float prev_e19[3], const float e19[3], const float prev_dir[3],
+                                   const float dir[3]) {
+    if (!prev_e19 || !e19 || !prev_dir || !dir) return 0;
+    const float dx = e19[0] - prev_e19[0], dy = e19[1] - prev_e19[1], dz = e19[2] - prev_e19[2];
+    if (dx * dx + dy * dy + dz * dz > VFOG_CUT_DISTANCE * VFOG_CUT_DISTANCE) return 1;
+    float dot = prev_dir[0] * dir[0] + prev_dir[1] * dir[1] + prev_dir[2] * dir[2];
+    dot = dot < -1.0f ? -1.0f : (dot > 1.0f ? 1.0f : dot);
+    const float angle = acosf(dot) * (180.0f / 3.14159265358979323846f);
+    return angle > VFOG_CUT_ANGLE_DEG;
+}
+
+/* The fog colour c corrected by the grade U of vfog_math's grade_correction with a neutral contrast: the offset is 0, so
+   only U * c is left. Each channel is clamped to >= 0. A NULL pointer changes nothing. */
+static inline void vfog_tint(const float c[3], float saturation, float temperature, float brightness, float out[3]) {
+    if (!c || !out) return;
+    float u[3][3], offset[3];
+    grade_correction(saturation, GRADE_CONTRAST_NEUTRAL, brightness, temperature, u, offset);
+    for (int i = 0; i < 3; ++i) {
+        float value = offset[i];
+        for (int j = 0; j < 3; ++j) value += u[i][j] * c[j];
+        out[i] = value > 0.0f ? value : 0.0f;
+    }
 }
 
 #endif
