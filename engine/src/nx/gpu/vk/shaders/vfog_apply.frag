@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the NXAevora contributors
-// The volumetric fog, second unit: one debug apply on the lit scene colour. The game's own fog mix is already removed
-// from the scene, so this pass adds it back from the captured constants (Replica), writes a flat fog colour (Flat
-// colour) or samples the density volume as grey (Density). The shader outputs (S, T) and the blend writes S + scene *
-// T; the sky (stored depth 0) writes S = 0 and T = 1 so it keeps the scene.
+// The volumetric fog, third unit: the real apply on the lit scene colour. With the debug view Off it samples the
+// integrated volume, so the blend writes S + scene * T. The game's own fog mix is already removed from the scene, so
+// the debug views still add it back from the captured constants (Replica), write a flat fog colour (Flat colour) or
+// sample the density volume as grey (Density). The sky (stored depth 0) writes S = 0 and T = 1 so it keeps the scene.
 #version 450
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_fog;
 layout(set = 0, binding = 0) uniform sampler2D u_depth; // the scene depth, the raw value in R
 layout(set = 0, binding = 2) uniform sampler3D u_volume; // the injected density volume, rgb C.rgb and a sigma
+layout(set = 0, binding = 3) uniform sampler3D u_integrated; // the integrated volume, rgb S and a T
 layout(set = 0, binding = 1) uniform Vfog {
     vec4 c;         // bank 3 element 63: rgb fog colour, a fog alpha
     vec4 e64;       // bank 3 element 64: x, y distance ramp; z, w height ramp
@@ -55,30 +56,54 @@ void main() {
             return;
         }
         float dist = length(p.xyz / p.w - fog.e19.xyz);
-        float far = clamp(fog.e64.y, FAR_MIN, FAR_MAX);
+        float far = clamp(fog.e64.y, FAR_MIN, FAR_MAX); // as vfog_far in vfog_math.h
         float index = 0.0;
+        // as vfog_slice_index in vfog_math.h
         if (far > NEAR && dist > 0.0) index = clamp(float(SLICES) * log(dist / NEAR) / log(far / NEAR), 0.0, float(SLICES));
         vec2 t = (gl_FragCoord.xy - fog.viewport.xy) / fog.viewport.zw;
         float sigma = texture(u_volume, vec3(t, index / float(SLICES))).a;
-        float g = 1.0 - exp(-sigma * DEBUG_SIGMA_DISTANCE);
+        float g = 1.0 - exp(-sigma * DEBUG_SIGMA_DISTANCE); // as vfog_debug_grey in vfog_math.h
         o_fog = vec4(g, g, g, 0.0);
         return;
     }
-    // The lit draw's fog factor k: the two ramps of D and H, their sum clamped, times the fog alpha.
-    float k = 0.0;
-    if (fog.floorv.y > 0.5 && fog.viewport.z != 0.0 && fog.viewport.w != 0.0) {
-        vec2 ndc = 2.0 * (gl_FragCoord.xy - fog.viewport.xy) / fog.viewport.zw - 1.0;
-        vec4 p = fog.m * vec4(ndc, stored, 1.0);
-        if (abs(p.w) > 1e-9) {
-            vec3 world = p.xyz / p.w;
-            float dist = length(world - fog.e19.xyz);
-            float height = abs(world.y - fog.e19.y);
-            float denom_d = max(fog.e64.y - fog.e64.x, fog.floorv.x);
-            float denom_h = max(fog.e64.w - fog.e64.z, fog.floorv.x);
-            float ramp_d = denom_d > 0.0 ? clamp((dist - fog.e64.x) / denom_d, 0.0, 1.0) : 0.0;
-            float ramp_h = denom_h > 0.0 ? clamp((height - fog.e64.z) / denom_h, 0.0, 1.0) : 0.0;
-            k = clamp(ramp_d + ramp_h, 0.0, 1.0) * fog.c.a;
+    // Replica: the lit draw's fog factor k, the two ramps of D and H, their sum clamped, times the fog alpha.
+    if (pc.mode.x == 1u) {
+        // as vfog_fog_k in vfog_math.h
+        float k = 0.0;
+        if (fog.floorv.y > 0.5 && fog.viewport.z != 0.0 && fog.viewport.w != 0.0) {
+            vec2 ndc = 2.0 * (gl_FragCoord.xy - fog.viewport.xy) / fog.viewport.zw - 1.0;
+            vec4 p = fog.m * vec4(ndc, stored, 1.0);
+            if (abs(p.w) > 1e-9) {
+                vec3 world = p.xyz / p.w;
+                float dist = length(world - fog.e19.xyz);
+                float height = abs(world.y - fog.e19.y);
+                float denom_d = max(fog.e64.y - fog.e64.x, fog.floorv.x);
+                float denom_h = max(fog.e64.w - fog.e64.z, fog.floorv.x);
+                float ramp_d = denom_d > 0.0 ? clamp((dist - fog.e64.x) / denom_d, 0.0, 1.0) : 0.0;
+                float ramp_h = denom_h > 0.0 ? clamp((height - fog.e64.z) / denom_h, 0.0, 1.0) : 0.0;
+                k = clamp(ramp_d + ramp_h, 0.0, 1.0) * fog.c.a;
+            }
         }
+        // as vfog_replica in vfog_math.h
+        o_fog = vec4(fog.c.rgb * k, 1.0 - k);
+        return;
     }
-    o_fog = vec4(fog.c.rgb * k, 1.0 - k);
+    // Off: the real apply samples the integrated volume at the pixel's froxel, S = rgb and T = a.
+    if (fog.viewport.z == 0.0 || fog.viewport.w == 0.0) {
+        o_fog = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    vec2 ndc = 2.0 * (gl_FragCoord.xy - fog.viewport.xy) / fog.viewport.zw - 1.0;
+    vec4 p = fog.m * vec4(ndc, stored, 1.0);
+    if (!(abs(p.w) > 1e-9)) {
+        o_fog = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    float dist = length(p.xyz / p.w - fog.e19.xyz);
+    float far = clamp(fog.e64.y, FAR_MIN, FAR_MAX); // as vfog_far in vfog_math.h
+    float index = 0.0;
+    // as vfog_slice_index in vfog_math.h
+    if (far > NEAR && dist > 0.0) index = clamp(float(SLICES) * log(dist / NEAR) / log(far / NEAR), 0.0, float(SLICES));
+    vec2 t = (gl_FragCoord.xy - fog.viewport.xy) / fog.viewport.zw;
+    o_fog = texture(u_integrated, vec3(t, index / float(SLICES)));
 }

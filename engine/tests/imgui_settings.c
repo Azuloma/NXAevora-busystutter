@@ -40,7 +40,7 @@ static float g_grade_saturation = 1.0f, g_grade_contrast = 1.0f, g_grade_brightn
 static float g_ao_strength = 0.40f, g_foliage_light_strength = 0.80f;
 static int g_foliage_light;
 static int g_volumetric_fog, g_volumetric_fog_debug_view;
-static float g_volumetric_fog_density = 1.0f, g_volumetric_fog_height_falloff = 0.1f;
+static float g_volumetric_fog_density = 1.0f, g_volumetric_fog_height_falloff = 0.0f;
 static char g_fps_text[16] = "game", g_heap_text[32] = "512", g_jit_text[2] = "2";
 static char g_renderdoc_text[80] = "";
 
@@ -82,7 +82,7 @@ static const IniOpt VISUALS[] = {
      "Volumetric fog debug view", "Off|Replica|Flat colour|Density", 0, 0, 0},
     {"volumetric_fog_density", "1", "the fog density", INI_FLOAT, 0, &g_volumetric_fog_density, 0.0, 2.0, NULL,
      "Volumetric fog density", NULL, 0, 0, 0},
-    {"volumetric_fog_height_falloff", "0.1", "the fog height falloff", INI_FLOAT, 0, &g_volumetric_fog_height_falloff,
+    {"volumetric_fog_height_falloff", "0", "the fog height falloff", INI_FLOAT, 0, &g_volumetric_fog_height_falloff,
      0.0, 1.0, NULL, "Volumetric fog height falloff", NULL, 0, 0, 0},
     {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
 static const IniOpt PERFORMANCE[] = {
@@ -205,7 +205,7 @@ int main(void) {
               r.lo == 0.0 && r.hi == 2.0,
           "the volumetric fog density row");
     check(row_of("Visuals", "volumetric_fog_height_falloff", &r) && r.type == IMGUI_SETTING_FLOAT &&
-              r.fvalue == 0.1f && r.lo == 0.0 && r.hi == 1.0,
+              r.fvalue == 0.0f && r.lo == 0.0 && r.hi == 1.0,
           "the volumetric fog height falloff row");
     check(!row_of("Graphics", "ao_strength", &r) && !row_of("Graphics", "foliage_light", &r),
           "the moved rows left the Graphics page");

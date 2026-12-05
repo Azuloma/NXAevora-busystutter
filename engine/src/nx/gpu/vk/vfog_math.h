@@ -55,8 +55,8 @@
 #define VFOG_FAR_MAX 5000.0f
 /* The froxel direction's depth in the inverse projection: the stored depth is reversed, so use 0.5. */
 #define VFOG_DIR_DEPTH 0.5f
-/* The density's start values from the caller's decision; unit 3 tunes the extinction. */
-#define VFOG_EXTINCTION_SCALE 2.0f
+/* The density's start values from the caller's decision. */
+#define VFOG_K_MAX 0.999f
 #define VFOG_NOISE_AMOUNT 0.3f
 #define VFOG_NOISE_SCALE 0.05f
 /* The density debug view: the grey's distance. */
@@ -90,7 +90,8 @@ static inline int vfog_mute_alpha(uint8_t* bytes, uint32_t size) {
 
 /* The game lit draw's fog factor: two linear saturating ramps (distance and height), their sum clamped to 1, times the
    fog alpha. Each ramp's normaliser is the game's max(range, floor). A zero normaliser (no range and no floor) leaves
-   its ramp at 0. The height is the absolute world height difference, so the caller passes |world.y - e19.y|. */
+   its ramp at 0. The height is the absolute world height difference, so the caller passes |world.y - e19.y|.
+   The shader copies are the k block in vfog_apply.frag and fog_k in vfog_inject.comp. */
 static inline float vfog_fog_k(float dist, float height, float e64x, float e64y, float e64z, float e64w,
                                float floor_value, float alpha) {
     const float span_d = e64y - e64x;
@@ -105,16 +106,37 @@ static inline float vfog_fog_k(float dist, float height, float e64x, float e64y,
     return (sum < 1.0f ? sum : 1.0f) * alpha;
 }
 
+/* The optical depth of the game's fog factor k: -ln(1 - min(k, VFOG_K_MAX)). k <= 0 gives 0.
+   The shader copy is optical_depth in vfog_inject.comp. */
+static inline float vfog_optical_depth(float k) {
+    if (!(k > 0.0f)) return 0.0f;
+    const float kk = k < VFOG_K_MAX ? k : VFOG_K_MAX;
+    return -logf(1.0f - kk);
+}
+
+/* One slice's extinction from the game's fog factor at its two ends: density * n * hd * max(0, depth(k1) - depth(k0))
+   / len. A zero or negative len, or a k1 not above k0, gives 0.
+   The shader copy is slice_sigma in vfog_inject.comp. */
+static inline float vfog_slice_sigma(float k0, float k1, float len, float density, float noise_factor,
+                                     float height_factor) {
+    if (!(len > 0.0f)) return 0.0f;
+    const float diff = vfog_optical_depth(k1) - vfog_optical_depth(k0);
+    if (!(diff > 0.0f)) return 0.0f;
+    return density * noise_factor * height_factor * diff / len;
+}
+
 /* The debug view: the value 0 to 3, else 0. */
 static inline int vfog_debug_mode(int value) { return value >= 0 && value <= VFOG_DEBUG_DENSITY ? value : 0; }
 
-/* The game's fog end clamped to the froxel far range. */
+/* The game's fog end clamped to the froxel far range. The shader copy is the far clamp in vfog_apply.frag and
+   vfog_inject.comp. */
 static inline float vfog_far(float e64y) {
     return e64y < VFOG_FAR_MIN ? VFOG_FAR_MIN : (e64y > VFOG_FAR_MAX ? VFOG_FAR_MAX : e64y);
 }
 
 /* The distance of a continuous slice s in [0, n]: near * (far / near)^(s / n). s = 0 gives near and s = n gives far.
-   A near of 0 or less, a far not past near, or an n of 0 or less is refused with 0. */
+   A near of 0 or less, a far not past near, or an n of 0 or less is refused with 0.
+   The shader copy is slice_depth in vfog_integrate.comp. */
 static inline float vfog_slice_depth(float s, float near_dist, float far_dist, float n) {
     if (!(near_dist > 0.0f) || !(far_dist > near_dist) || !(n > 0.0f)) return 0.0f;
     if (!(s > 0.0f)) return near_dist;
@@ -123,42 +145,36 @@ static inline float vfog_slice_depth(float s, float near_dist, float far_dist, f
 }
 
 /* The continuous slice of a distance d: n * ln(d / near) / ln(far / near), clamped to [0, n]. A zero or negative d,
-   a near of 0 or less, a far not past near or an n of 0 or less is refused with 0. */
+   a near of 0 or less, a far not past near or an n of 0 or less is refused with 0.
+   The shader copy is the slice index in vfog_apply.frag. */
 static inline float vfog_slice_index(float d, float near_dist, float far_dist, float n) {
     if (!(near_dist > 0.0f) || !(far_dist > near_dist) || !(n > 0.0f) || !(d > 0.0f)) return 0.0f;
     const float index = n * logf(d / near_dist) / logf(far_dist / near_dist);
     return index < 0.0f ? 0.0f : (index > n ? n : index);
 }
 
-/* The game's distance ramp: saturate((dist - e64x) / max(e64y - e64x, floor)). A zero normaliser gives 0. */
-static inline float vfog_ramp(float dist, float e64x, float e64y, float floor_value) {
-    const float span = e64y - e64x;
-    const float denom = span > floor_value ? span : floor_value;
-    if (!(denom > 0.0f)) return 0.0f;
-    const float d = (dist - e64x) / denom;
-    return d < 0.0f ? 0.0f : (d > 1.0f ? 1.0f : d);
-}
-
-/* The height falloff: exp(-falloff * max(0, py - e19y)); 1 at and below the camera height. */
+/* The height falloff: exp(-falloff * max(0, py - e19y)); 1 at and below the camera height.
+   The shader copy is hd in vfog_inject.comp. */
 static inline float vfog_height(float py, float e19y, float falloff) {
     const float h = py - e19y;
     return expf(-falloff * (h > 0.0f ? h : 0.0f));
 }
 
-/* One 32-bit hash of a lattice point. */
+/* One 32-bit hash of a lattice point. The shader copy is noise_hash in vfog_inject.comp. */
 static inline uint32_t vfog_noise_hash(int32_t x, int32_t y, int32_t z) {
     uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + (uint32_t)z * 2147483647u;
     h = (h ^ (h >> 13)) * 1274126177u;
     return h ^ (h >> 16);
 }
 
-/* A lattice point's value in [0, 1]. */
+/* A lattice point's value in [0, 1]. The shader copy is noise_unit in vfog_inject.comp. */
 static inline float vfog_noise_unit(int32_t x, int32_t y, int32_t z) {
     return (float)(vfog_noise_hash(x, y, z) >> 8) * (1.0f / 16777216.0f);
 }
 
 /* A static 3D value noise at a world point: a trilinear blend of the eight lattice values, each in [0, 1], so the
-   result is in [0, 1] too. The same point gives the same value in every run. */
+   result is in [0, 1] too. The same point gives the same value in every run.
+   The shader copy is value_noise in vfog_inject.comp. */
 static inline float vfog_noise3(float x, float y, float z) {
     const float fx = floorf(x), fy = floorf(y), fz = floorf(z);
     const int32_t ix = (int32_t)fx, iy = (int32_t)fy, iz = (int32_t)fz;
@@ -176,27 +192,55 @@ static inline float vfog_noise3(float x, float y, float z) {
     return c0 + (c1 - c0) * tz;
 }
 
-/* The noise factor: 1 - amount + amount * noise, in [1 - amount, 1]. */
+/* The noise factor with mean 1: 1 + amount * (2 * noise - 1), in [1 - amount, 1 + amount].
+   The shader copy is n in vfog_inject.comp. */
 static inline float vfog_noise_factor(float noise) {
-    return 1.0f - VFOG_NOISE_AMOUNT + VFOG_NOISE_AMOUNT * noise;
+    return 1.0f + VFOG_NOISE_AMOUNT * (2.0f * noise - 1.0f);
 }
 
-/* The voxel's extinction: density * alpha * scale * ramp * height * noise / max(e64y - e64x, floor). A zero
-   normaliser gives 0, and alpha 0 gives 0, so no fog as the game. */
-static inline float vfog_sigma(float density, float alpha, float dist, float py, float e64x, float e64y, float e19y,
-                               float floor_value, float falloff, float noise) {
-    const float span = e64y - e64x;
-    const float denom = span > floor_value ? span : floor_value;
-    if (!(denom > 0.0f)) return 0.0f;
-    const float rd = vfog_ramp(dist, e64x, e64y, floor_value);
-    const float hd = vfog_height(py, e19y, falloff);
-    return density * alpha * VFOG_EXTINCTION_SCALE * rd * hd * vfog_noise_factor(noise) / denom;
+/* The transmittance over len of a medium with extinction sigma: exp(-sigma * len). A zero or negative len, or a zero
+   or negative sigma, gives 1. The shader copy is extinction in vfog_integrate.comp. */
+static inline float vfog_extinction(float sigma, float len) {
+    if (!(len > 0.0f) || !(sigma > 0.0f)) return 1.0f;
+    return expf(-sigma * len);
 }
 
-/* The density debug view's grey: 1 - exp(-sigma * distance), 0 for sigma 0. */
+/* One front-to-back step: S += colour * (1 - ext) * T with T before the update, then T *= ext. A NULL pointer changes
+   nothing. The shader copy is integrate_step in vfog_integrate.comp. */
+static inline void vfog_integrate_step(const float colour[3], float sigma, float len, float s[3], float* t) {
+    if (colour == NULL || s == NULL || t == NULL) return;
+    const float ext = vfog_extinction(sigma, len);
+    const float weight = (1.0f - ext) * *t;
+    for (int i = 0; i < 3; ++i) s[i] += colour[i] * weight;
+    *t *= ext;
+}
+
+/* One column of VFOG_SLICES voxels front to back: step to d(i + 0.5), store vec4(S, T) at texel i, then step to
+   d(i + 1). voxels[i] is rgb = colour and a = sigma. A NULL pointer changes nothing.
+   The shader copy is main in vfog_integrate.comp. */
+static inline void vfog_integrate_column(const float voxels[][4], float near_dist, float far_dist, float out[][4]) {
+    if (voxels == NULL || out == NULL) return;
+    float s[3] = {0.0f, 0.0f, 0.0f};
+    float t = 1.0f;
+    for (int i = 0; i < VFOG_SLICES; ++i) {
+        const float d0 = vfog_slice_depth((float)i, near_dist, far_dist, (float)VFOG_SLICES);
+        const float dc = vfog_slice_depth((float)i + 0.5f, near_dist, far_dist, (float)VFOG_SLICES);
+        const float d1 = vfog_slice_depth((float)i + 1.0f, near_dist, far_dist, (float)VFOG_SLICES);
+        vfog_integrate_step(voxels[i], voxels[i][3], dc - d0, s, &t);
+        out[i][0] = s[0];
+        out[i][1] = s[1];
+        out[i][2] = s[2];
+        out[i][3] = t;
+        vfog_integrate_step(voxels[i], voxels[i][3], d1 - dc, s, &t);
+    }
+}
+
+/* The density debug view's grey: 1 - exp(-sigma * distance), 0 for sigma 0.
+   The shader copy is g in vfog_apply.frag. */
 static inline float vfog_debug_grey(float sigma) { return 1.0f - expf(-sigma * VFOG_DEBUG_SIGMA_DISTANCE); }
 
-/* The inverse projection of a column: (m * vec4(ndc, depth, 1)), four components, column-major m. */
+/* The inverse projection of a column: (m * vec4(ndc, depth, 1)), four components, column-major m.
+   The shader copy is the unprojection in vfog_inject.comp. */
 static inline void vfog_unproject(const float m[16], const float ndc[2], float depth, float out[4]) {
     if (!m || !ndc || !out) return;
     for (int row = 0; row < 4; ++row)
@@ -204,7 +248,8 @@ static inline void vfog_unproject(const float m[16], const float ndc[2], float d
 }
 
 /* The froxel's world point: e19 + normalize(unproject(ndc, dir_depth) - e19) * dist. 1 when written; 0 and no change
-   for a NULL pointer or a zero w or a zero direction length. */
+   for a NULL pointer or a zero w or a zero direction length.
+   The shader copy is the froxel point p in vfog_inject.comp. */
 static inline int vfog_froxel_world(const float m[16], const float e19[3], const float ndc[2], float dir_depth,
                                     float dist, float out[3]) {
     if (!m || !e19 || !ndc || !out) return 0;
@@ -219,7 +264,8 @@ static inline int vfog_froxel_world(const float m[16], const float e19[3], const
 }
 
 /* The replica colour: S = C.rgb * k and T = 1 - k. The caller gives k = 0 for the sky (stored depth 0), which gives
-   S = 0 and T = 1, so the sky keeps the scene colour. A NULL pointer changes nothing. */
+   S = 0 and T = 1, so the sky keeps the scene colour. A NULL pointer changes nothing.
+   The shader copy is the Replica output in vfog_apply.frag. */
 static inline void vfog_replica(const float c[3], float k, float out_s[3], float* out_t) {
     if (c == NULL || out_s == NULL || out_t == NULL) return;
     out_s[0] = c[0] * k;

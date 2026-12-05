@@ -1,20 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
-/* The volumetric fog: the second unit captures the game's fog constants, removes the game's fog mix from the lit
-   draws, fills a host density volume with a compute pass, and draws one debug apply that rebuilds the game fog
-   (Replica), writes a flat colour or shows the volume (Density). All images, views, pipelines and descriptor sets are
-   the host's; nothing is written to guest memory. With the setting off, nothing is captured, muted or drawn. The
-   rules are in vfog_math.h. */
+/* The volumetric fog: it captures the game's fog constants, removes the game's fog mix from the lit draws, fills a
+   host density volume with a compute pass, integrates that volume front to back into a second 3D image, and applies the
+   fog to the lit scene (Off). The debug views rebuild the game fog (Replica), write a flat colour or show the density
+   volume (Density). All images, views, pipelines and descriptor sets are the host's; nothing is written to guest memory.
+   With the setting off, nothing is captured, muted or drawn. The rules are in vfog_math.h. */
 #ifndef SNX_VK_VFOG_H
 #define SNX_VK_VFOG_H
 #include "nx/gpu/vk/vk.h"
 
-/* The pass's fragment program (shaders/vfog_apply.frag) and compute program (shaders/vfog_inject.comp), in
-   generated/spirv/. */
+/* The pass's fragment program (shaders/vfog_apply.frag) and compute programs (shaders/vfog_inject.comp and
+   shaders/vfog_integrate.comp), in generated/spirv/. */
 extern const u32 vfog_apply_spv[];
 extern const u64 vfog_apply_spv_size;
 extern const u32 vfog_inject_spv[];
 extern const u64 vfog_inject_spv_size;
+extern const u32 vfog_integrate_spv[];
+extern const u64 vfog_integrate_spv_size;
 
 /* 1 when the setting runs the pass this frame and no make step failed for the run. */
 int vk_vfog_on(void);

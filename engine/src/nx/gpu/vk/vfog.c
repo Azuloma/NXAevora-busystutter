@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
-/* The volumetric fog, second unit: it captures the game's fog constants at the lit draws, removes the game's fog mix
+/* The volumetric fog, third unit: it captures the game's fog constants at the lit draws, removes the game's fog mix
    from those draws in a host copy of the constant bank, fills a 160 x 90 x 64 density volume with one compute pass,
-   and draws one debug apply at the AO and foliage hook. Replica rebuilds the game fog from the captured values; Flat
-   colour writes the fog colour; Density shows the volume as grey. No integrated volume, sun scattering, history,
-   animated noise or colour setting is made here. All host objects; nothing to guest memory. */
+   integrates it front to back into a second 3D image, and applies the fog to the lit scene at the AO and foliage hook.
+   Replica rebuilds the game fog from the captured values; Flat colour writes the fog colour; Density shows the volume
+   as grey. No sun scattering, history, jitter, animated noise or colour setting is made here. All host objects; nothing
+   to guest memory. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,18 +19,23 @@
 #include "nx/runtime/options.h"
 #include "nx/runtime/platform/log.h"
 
-/* The apply's descriptor set: the depth, the scene uniform and the density volume. */
-#define VFOG_BINDINGS 3u
+/* The apply's descriptor set: the depth, the scene uniform, the density and the integrated volume. */
+#define VFOG_BINDINGS 4u
 #define VFOG_SAMPLER_BINDING 0u
 #define VFOG_SCENE_BINDING 1u
 #define VFOG_VOLUME_BINDING 2u
+#define VFOG_INTEGRATED_BINDING 3u
 /* The inject's descriptor set: the scene uniform and the density volume as a storage image. */
 #define VFOG_INJECT_BINDINGS 2u
 #define VFOG_INJECT_SCENE_BINDING 0u
 #define VFOG_INJECT_VOLUME_BINDING 1u
-/* The inject dispatch: 8 x 8 columns, one invocation per column with a loop over the slices. */
+/* The integrate's descriptor set: the density volume as a sampled image and the integrated volume as a storage image. */
+#define VFOG_INTEGRATE_BINDINGS 2u
+#define VFOG_INTEGRATE_DENSITY_BINDING 0u
+#define VFOG_INTEGRATE_VOLUME_BINDING 1u
+/* The compute dispatch: 8 x 8 columns, one invocation per column with a loop over the slices. */
 #define VFOG_INJECT_GROUP 8u
-/* The density volume's format. */
+/* The volume images' format. */
 #define VFOG_VOLUME_FORMAT VK_FORMAT_R16G16B16A16_SFLOAT
 
 typedef struct {
@@ -46,6 +52,12 @@ typedef struct {
     uint32_t mode[4]; /* x: the debug view, 1 Replica, 2 Flat colour or 3 Density */
 } VfogPush;
 _Static_assert(sizeof(VfogPush) == 16, "the volumetric fog push is 16 bytes");
+
+/* The integrate's push: x the near distance, y the far distance. */
+typedef struct {
+    float range[4];
+} VfogRange;
+_Static_assert(sizeof(VfogRange) == 16, "the volumetric fog integrate push is 16 bytes");
 
 /* The inject's uniform: the lit draw's values and the two density settings. */
 typedef struct {
@@ -71,6 +83,7 @@ typedef struct {
     Surf* depth;
     uint64_t scene_gva;
     int pass;
+    uint64_t hash;
     float c[4];
     float e64[4];
     float e121[4];
@@ -82,6 +95,18 @@ typedef struct {
     float floor_value;
     float viewport[4];
 } VfogLit;
+
+/* The values of one probe line. */
+typedef struct {
+    float c[4];
+    float e64[4];
+    float e121[4];
+    float sun[3];
+    float intensity;
+    float floor_value;
+    uint64_t hash;
+    uint32_t frame;
+} VfogLog;
 
 /* Why a line is written, at most once for each cause in the run. */
 enum {
@@ -110,14 +135,11 @@ static struct {
     int pass_count;
     int disabled;   /* a make step failed: the pass is off for the run */
     uint32_t said;  /* one line for each cause */
-    float c[3];     /* the last logged state of the probe line */
-    float e64[4];
-    float e121[4];
-    float sun[3];
-    float intensity;
-    float floor_value;
+    VfogLog printed; /* the last printed probe line */
+    VfogLog pending; /* the state that starts the next line */
     int log_valid;
     uint32_t log_frame;
+    int log_pending;
     int diff_said;
     VkSampler sampler;
     VkSampler volume_sampler;
@@ -126,9 +148,13 @@ static struct {
     VkPipeline pipe;
     VkFormat format;
     VfogImage volume;
+    VfogImage integrated;
     VkDescriptorSetLayout dsl_inject;
     VkPipelineLayout pl_inject;
     VkPipeline pipe_inject;
+    VkDescriptorSetLayout dsl_integrate;
+    VkPipelineLayout pl_integrate;
+    VkPipeline pipe_integrate;
 } g_vfog = {.format = VK_FORMAT_UNDEFINED};
 
 int vk_vfog_on(void) {
@@ -207,30 +233,49 @@ static int vfog_differs4(const float* now, const float* was) {
     return 0;
 }
 
-/* The probe line, at the first valid capture and then when C, e64 or the floor moved by more than the delta, at most
-   one line in VFOG_LOG_FRAMES frames. The sun and e121 are printed but do not start a line: they move slowly. */
+/* Fills a probe line from a capture, with the frame that started it. */
+static void vfog_log_fill(VfogLog* out, const VfogLit* lit) {
+    memcpy(out->c, lit->c, sizeof out->c);
+    memcpy(out->e64, lit->e64, sizeof out->e64);
+    memcpy(out->e121, lit->e121, sizeof out->e121);
+    memcpy(out->sun, lit->sun_dir, sizeof out->sun);
+    out->intensity = lit->sun_intensity;
+    out->floor_value = lit->floor_value;
+    out->hash = lit->hash;
+    out->frame = g_vk_present;
+}
+
+/* The probe line, at the first valid capture and then when C, e64 or the floor moved by more than the delta from the
+   last printed line, at most one line in VFOG_LOG_FRAMES frames. The line prints the values that started it, with the
+   capture hash and the frame, so a flip between two states shows as alternating lines. The sun and e121 are printed but
+   do not start a line: they move slowly. */
 static void vfog_probe(void) {
     const VfogLit* lit = &g_vfog.lit;
-    int changed = !g_vfog.log_valid;
-    if (!changed) {
-        changed = vfog_log_changed4(lit->c, g_vfog.c) || vfog_log_changed4(lit->e64, g_vfog.e64) ||
-                  fabsf(lit->floor_value - g_vfog.floor_value) > VFOG_LOG_DELTA;
+    if (!g_vfog.log_pending) {
+        int changed = !g_vfog.log_valid;
+        if (!changed) {
+            changed = vfog_log_changed4(lit->c, g_vfog.printed.c) ||
+                      vfog_log_changed4(lit->e64, g_vfog.printed.e64) ||
+                      fabsf(lit->floor_value - g_vfog.printed.floor_value) > VFOG_LOG_DELTA;
+        }
+        if (!changed) return;
+        vfog_log_fill(&g_vfog.pending, lit);
+        g_vfog.log_pending = 1;
     }
-    if (!changed) return;
     if (g_vfog.log_valid && g_vk_present - g_vfog.log_frame < VFOG_LOG_FRAMES) return;
-    memcpy(g_vfog.c, lit->c, sizeof g_vfog.c);
-    memcpy(g_vfog.e64, lit->e64, sizeof g_vfog.e64);
-    memcpy(g_vfog.e121, lit->e121, sizeof g_vfog.e121);
-    memcpy(g_vfog.sun, lit->sun_dir, sizeof g_vfog.sun);
-    g_vfog.intensity = lit->sun_intensity;
-    g_vfog.floor_value = lit->floor_value;
+    g_vfog.printed = g_vfog.pending;
+    g_vfog.log_pending = 0;
     g_vfog.log_valid = 1;
     g_vfog.log_frame = g_vk_present;
-    LOG("vfog: C=(%g,%g,%g,%g) e64=(%g,%g,%g,%g) e121=(%g,%g,%g,%g) sun=(%g,%g,%g)x%g floor=%g\n",
-        (double)lit->c[0], (double)lit->c[1], (double)lit->c[2], (double)lit->c[3], (double)lit->e64[0],
-        (double)lit->e64[1], (double)lit->e64[2], (double)lit->e64[3], (double)lit->e121[0],
-        (double)lit->e121[1], (double)lit->e121[2], (double)lit->e121[3], (double)lit->sun_dir[0],
-        (double)lit->sun_dir[1], (double)lit->sun_dir[2], (double)lit->sun_intensity, (double)lit->floor_value);
+    LOG("vfog: hash=%016llx frame=%u C=(%g,%g,%g,%g) e64=(%g,%g,%g,%g) e121=(%g,%g,%g,%g) "
+        "sun=(%g,%g,%g)x%g floor=%g\n",
+        (unsigned long long)g_vfog.printed.hash, g_vfog.printed.frame, (double)g_vfog.printed.c[0],
+        (double)g_vfog.printed.c[1], (double)g_vfog.printed.c[2], (double)g_vfog.printed.c[3],
+        (double)g_vfog.printed.e64[0], (double)g_vfog.printed.e64[1], (double)g_vfog.printed.e64[2],
+        (double)g_vfog.printed.e64[3], (double)g_vfog.printed.e121[0], (double)g_vfog.printed.e121[1],
+        (double)g_vfog.printed.e121[2], (double)g_vfog.printed.e121[3], (double)g_vfog.printed.sun[0],
+        (double)g_vfog.printed.sun[1], (double)g_vfog.printed.sun[2], (double)g_vfog.printed.intensity,
+        (double)g_vfog.printed.floor_value);
 }
 
 /* One line, once in the run, when a later lighting draw of the same frame has another C or e64. */
@@ -303,6 +348,7 @@ static void vfog_capture(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n
     lit.depth = zt;
     lit.scene_gva = scene->gva;
     lit.pass = pass;
+    lit.hash = fs0->hash;
     g_vfog.lit = lit;
     g_vfog.captured = 1;
     g_vfog.have_lit = 1;
@@ -336,25 +382,17 @@ static VkPipelineLayout vfog_pl_make(VkDescriptorSetLayout dsl) {
     return pl;
 }
 
-/* Drops the density volume and its view after the frames in flight. */
-static void vfog_image_drop(void) {
-    if (g_vfog.volume.view) vk_defer_image(VK_NULL_HANDLE, VK_NULL_HANDLE, g_vfog.volume.view, VK_NULL_HANDLE);
-    if (g_vfog.volume.img) vk_defer_image(g_vfog.volume.img, g_vfog.volume.mem, VK_NULL_HANDLE, VK_NULL_HANDLE);
-    g_vfog.volume = (VfogImage){0};
+/* Drops one volume image and its view after the frames in flight. */
+static void vfog_image_drop(VfogImage* image) {
+    if (!image) return;
+    if (image->view) vk_defer_image(VK_NULL_HANDLE, VK_NULL_HANDLE, image->view, VK_NULL_HANDLE);
+    if (image->img) vk_defer_image(image->img, image->mem, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    *image = (VfogImage){0};
 }
 
-/* The 160 x 90 x 64 RGBA16F density volume, made on demand. 0 when the format has no storage and sampled support, or
-   the image or its 3D view could not be made: one line, and the pass is off for the run. */
-static int vfog_image_ensure(void) {
-    if (g_vfog.disabled) return 0;
-    if (g_vfog.volume.img) return 1;
-    VkFormatProperties props;
-    vkGetPhysicalDeviceFormatProperties(g_vk.phys, VFOG_VOLUME_FORMAT, &props);
-    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-    if ((props.optimalTilingFeatures & need) != need) {
-        vfog_make_fail("the 3D RGBA16F format has no storage and sampled support");
-        return 0;
-    }
+/* Makes one 160 x 90 x 64 RGBA16F volume and its 3D view. 0 and one line when the image or its view could not be
+   made; image_step and view_step name the failure. */
+static int vfog_image_make(VfogImage* image, const char* image_step, const char* view_step) {
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                             .imageType = VK_IMAGE_TYPE_3D,
                             .format = VFOG_VOLUME_FORMAT,
@@ -366,21 +404,44 @@ static int vfog_image_ensure(void) {
                             .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                             .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-    if (!vk_image_create(&ii, &g_vfog.volume.img, &g_vfog.volume.mem)) {
-        g_vfog.volume = (VfogImage){0};
-        vfog_make_fail("the density volume image could not be made");
+    if (!vk_image_create(&ii, &image->img, &image->mem)) {
+        *image = (VfogImage){0};
+        vfog_make_fail(image_step);
         return 0;
     }
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                                .image = g_vfog.volume.img,
+                                .image = image->img,
                                 .viewType = VK_IMAGE_VIEW_TYPE_3D,
                                 .format = VFOG_VOLUME_FORMAT,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    if (!VK_OK(vkCreateImageView(g_vk.dev, &vi, NULL, &g_vfog.volume.view))) {
-        vfog_image_drop();
-        vfog_make_fail("the density volume view could not be made");
+    if (!VK_OK(vkCreateImageView(g_vk.dev, &vi, NULL, &image->view))) {
+        vfog_image_drop(image);
+        vfog_make_fail(view_step);
         return 0;
     }
+    return 1;
+}
+
+/* The density and the integrated volumes, made on demand. 0 when the format has no storage and sampled support, or an
+   image or its 3D view could not be made: one line, and the pass is off for the run. */
+static int vfog_image_ensure(void) {
+    if (g_vfog.disabled) return 0;
+    if (g_vfog.volume.img && g_vfog.integrated.img) return 1;
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, VFOG_VOLUME_FORMAT, &props);
+    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if ((props.optimalTilingFeatures & need) != need) {
+        vfog_make_fail("the 3D RGBA16F format has no storage and sampled support");
+        return 0;
+    }
+    if (!g_vfog.volume.img &&
+        !vfog_image_make(&g_vfog.volume, "the density volume image could not be made",
+                         "the density volume view could not be made"))
+        return 0;
+    if (!g_vfog.integrated.img &&
+        !vfog_image_make(&g_vfog.integrated, "the integrated volume image could not be made",
+                         "the integrated volume view could not be made"))
+        return 0;
     return 1;
 }
 
@@ -435,6 +496,65 @@ static int vfog_inject_objects(void) {
     }
     if (!g_vfog.pipe_inject && !(g_vfog.pipe_inject = vfog_inject_pipe_make(g_vfog.pl_inject))) {
         vfog_make_fail("the inject pipeline could not be made");
+        return 0;
+    }
+    return 1;
+}
+
+/* The integrate's set layout: the density volume as a sampled image and the integrated volume as a storage image. */
+static VkDescriptorSetLayout vfog_integrate_dsl_make(void) {
+    const VkDescriptorSetLayoutBinding b[VFOG_INTEGRATE_BINDINGS] = {
+        {VFOG_INTEGRATE_DENSITY_BINDING, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {VFOG_INTEGRATE_VOLUME_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                                          .bindingCount = VFOG_INTEGRATE_BINDINGS,
+                                          .pBindings = b};
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    if (!VK_OK(vkCreateDescriptorSetLayout(g_vk.dev, &ci, NULL, &dsl))) return VK_NULL_HANDLE;
+    return dsl;
+}
+
+static VkPipelineLayout vfog_integrate_pl_make(VkDescriptorSetLayout dsl) {
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(VfogRange)};
+    VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                     .setLayoutCount = 1,
+                                     .pSetLayouts = &dsl,
+                                     .pushConstantRangeCount = 1,
+                                     .pPushConstantRanges = &range};
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    if (!VK_OK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &pl))) return VK_NULL_HANDLE;
+    return pl;
+}
+
+static VkPipeline vfog_integrate_pipe_make(VkPipelineLayout pl) {
+    VkShaderModule module = vk_module_spv(vfog_integrate_spv, (size_t)(vfog_integrate_spv_size / 4));
+    if (!module) return VK_NULL_HANDLE;
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                                .module = module,
+                                                .pName = "main"},
+                                      .layout = pl};
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (!VK_OK(vkCreateComputePipelines(g_vk.dev, vk_pipeline_cache(), 1, &ci, NULL, &pipe))) pipe = VK_NULL_HANDLE;
+    vkDestroyShaderModule(g_vk.dev, module, NULL);
+    return pipe;
+}
+
+/* The integrate's set layout, pipeline layout and pipeline, made on demand. 0 when one cannot be made, with one line
+   and the pass off for the run. */
+static int vfog_integrate_objects(void) {
+    if (g_vfog.disabled) return 0;
+    if (!g_vfog.dsl_integrate && !(g_vfog.dsl_integrate = vfog_integrate_dsl_make())) {
+        vfog_make_fail("the integrate descriptor set layout could not be made");
+        return 0;
+    }
+    if (!g_vfog.pl_integrate && !(g_vfog.pl_integrate = vfog_integrate_pl_make(g_vfog.dsl_integrate))) {
+        vfog_make_fail("the integrate pipeline layout could not be made");
+        return 0;
+    }
+    if (!g_vfog.pipe_integrate && !(g_vfog.pipe_integrate = vfog_integrate_pipe_make(g_vfog.pl_integrate))) {
+        vfog_make_fail("the integrate pipeline could not be made");
         return 0;
     }
     return 1;
@@ -612,8 +732,15 @@ static void vfog_volume_storage(VkCommandBuffer cb) {
                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 }
 
+/* Moves the integrated volume to GENERAL for the integrate's writes, as the inject does for the density. */
+static void vfog_integrated_storage(VkCommandBuffer cb) {
+    vk_barrier(cb, g_vfog.integrated.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+               VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
+}
+
 /* The inject's dispatch: one invocation per froxel column writes all 64 slices, then a barrier makes the writes a
-   fragment sampled read. It runs in every debug view that draws. The caller ended the game's pass. */
+   compute and fragment sampled read. It runs in every view that draws. The caller ended the game's pass. */
 static int vfog_inject_record(void) {
     if (!vfog_inject_objects() || !vfog_image_ensure()) return 0;
     VkDescriptorSet set = vk_desc_alloc(g_vfog.dsl_inject);
@@ -658,13 +785,42 @@ static int vfog_inject_record(void) {
     rec_CmdDispatch(cb, (VFOG_GRID_X + VFOG_INJECT_GROUP - 1u) / VFOG_INJECT_GROUP,
                     (VFOG_GRID_Y + VFOG_INJECT_GROUP - 1u) / VFOG_INJECT_GROUP, 1);
     vk_barrier(cb, g_vfog.volume.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
+               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return 1;
+}
+
+/* The integrate's dispatch: one invocation per froxel column reads the density slices and writes the integrated
+   volume, then a barrier makes the writes a fragment sampled read. It runs each time the inject runs. */
+static int vfog_integrate_record(void) {
+    if (!vfog_integrate_objects() || !vfog_image_ensure()) return 0;
+    VkDescriptorSet set = vk_desc_alloc(g_vfog.dsl_integrate);
+    if (!set) {
+        vfog_say(VFOG_SAY_SET);
+        return 0;
+    }
+    vfog_set_write_sampled(set, VFOG_INTEGRATE_DENSITY_BINDING, g_vfog.volume_sampler, g_vfog.volume.view);
+    vfog_set_write_storage(set, VFOG_INTEGRATE_VOLUME_BINDING, g_vfog.integrated.view);
+    VfogRange range;
+    memset(&range, 0, sizeof range);
+    range.range[0] = VFOG_NEAR;
+    range.range[1] = vfog_far(g_vfog.lit.e64[1]);
+    VkCommandBuffer cb = vk_cmd();
+    vfog_integrated_storage(cb);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vfog.pipe_integrate);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vfog.pl_integrate, 0, 1, &set, 0, NULL);
+    rec_CmdPushConstants(cb, g_vfog.pl_integrate, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof range, &range);
+    rec_CmdDispatch(cb, (VFOG_GRID_X + VFOG_INJECT_GROUP - 1u) / VFOG_INJECT_GROUP,
+                    (VFOG_GRID_Y + VFOG_INJECT_GROUP - 1u) / VFOG_INJECT_GROUP, 1);
+    vk_barrier(cb, g_vfog.integrated.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return 1;
 }
 
-/* The pass: the inject in every debug view, then one fullscreen draw into the scene colour. The caller ended the
-   game's pass. */
+/* The pass: the inject and the integrate in every view, then one fullscreen draw into the scene colour. The caller
+   ended the game's pass. */
 static int vfog_record(Surf* scene, Surf* depth, int debug) {
     if (scene->sw == 0 || scene->sh == 0 || scene->sw != depth->sw || scene->sh != depth->sh) {
         vfog_say(VFOG_SAY_SIZE);
@@ -679,6 +835,7 @@ static int vfog_record(Surf* scene, Surf* depth, int debug) {
     }
     vk_render_end();
     if (!vfog_inject_record()) return 0;
+    if (!vfog_integrate_record()) return 0;
     VkDescriptorSet set = vk_desc_alloc(g_vfog.dsl);
     if (!set) {
         vfog_say(VFOG_SAY_SET);
@@ -707,6 +864,7 @@ static int vfog_record(Surf* scene, Surf* depth, int debug) {
     memset(&push, 0, sizeof push);
     push.mode[0] = (uint32_t)debug;
     vfog_set_write_sampled(set, VFOG_VOLUME_BINDING, g_vfog.volume_sampler, g_vfog.volume.view);
+    vfog_set_write_sampled(set, VFOG_INTEGRATED_BINDING, g_vfog.volume_sampler, g_vfog.integrated.view);
     VkCommandBuffer cb = vk_cmd();
     vk_surf_use(cb, scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -749,15 +907,18 @@ static int vfog_record(Surf* scene, Surf* depth, int debug) {
     return 1;
 }
 
-/* Drops the pass's pipelines and density volume at a renderer reset, after the frames in flight, as foliage.c retires
+/* Drops the pass's pipelines and volume images at a renderer reset, after the frames in flight, as foliage.c retires
    its pipeline. The samplers, the set layouts and the pipeline layouts depend on no scene and stay. */
 void vk_vfog_free(void) {
     vfog_pipeline_retire(g_vfog.pipe);
     vfog_pipeline_retire(g_vfog.pipe_inject);
+    vfog_pipeline_retire(g_vfog.pipe_integrate);
     g_vfog.pipe = VK_NULL_HANDLE;
     g_vfog.pipe_inject = VK_NULL_HANDLE;
+    g_vfog.pipe_integrate = VK_NULL_HANDLE;
     g_vfog.format = VK_FORMAT_UNDEFINED;
-    vfog_image_drop();
+    vfog_image_drop(&g_vfog.volume);
+    vfog_image_drop(&g_vfog.integrated);
     g_vfog.frame_valid = 0;
     g_vfog.tried = 0;
     g_vfog.captured = 0;
@@ -837,7 +998,7 @@ void vk_vfog_before(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n, Sur
             vfog_compare_draw(ch);
         }
     }
-    if (g_vfog.have_lit && !g_vfog.ran_frame && debug != VFOG_DEBUG_OFF) {
+    if (g_vfog.have_lit && !g_vfog.ran_frame) {
         const uint64_t color_gva = scene ? scene->gva : 0;
         const uint64_t depth_gva = zt ? zt->gva : 0;
         if (foliage_inject(1, g_vfog.lit.scene_gva, g_vfog.lit.depth ? g_vfog.lit.depth->gva : 0, g_vfog.lit.pass,

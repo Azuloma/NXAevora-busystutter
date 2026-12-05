@@ -162,25 +162,80 @@ static void test_far(void) {
     assert(close_to(vfog_far(9000.0f), 5000.0f));
 }
 
-/* The density: 0 for alpha 0 and below e64.x, grows with the distance inside the ramp, the height falloff 1 at and
-   below the camera and exp(-falloff * 10) at 10 above, and the noise factor stays in [0.7, 1]. */
-static void test_density(void) {
-    const float e64x = 5.0f, e64y = 105.0f, e19y = 10.0f, floor_value = 0.5f, falloff = 0.1f;
-    assert(close_to(vfog_sigma(1.0f, 0.0f, 50.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f), 0.0f));
-    assert(close_to(vfog_sigma(1.0f, 1.0f, 4.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f), 0.0f));
-    const float s1 = vfog_sigma(1.0f, 1.0f, 50.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f);
-    const float s2 = vfog_sigma(1.0f, 1.0f, 80.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f);
-    assert(s1 > 0.0f && s2 > s1);
-    /* rd = (55 - 5) / 100 = 0.5, hd = 1, noise = 0.7 + 0.3 * 0.5 = 0.85. */
-    /* sigma = 1 * 1 * 2.0 * 0.5 * 1 * 0.85 / 100 = 0.0085. */
-    assert(close_to(vfog_sigma(1.0f, 1.0f, 55.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f), 0.0085f));
+/* The optical depth: 0 for k 0 and k -1, -ln(0.5) for 0.5, and -ln(1 - VFOG_K_MAX) for k 1 and k 2. */
+static void test_optical_depth(void) {
+    assert(close_to(vfog_optical_depth(0.0f), 0.0f));
+    assert(close_to(vfog_optical_depth(-1.0f), 0.0f));
+    assert(close_to(vfog_optical_depth(0.5f), -logf(0.5f)));
+    assert(close_to(vfog_optical_depth(1.0f), -logf(1.0f - VFOG_K_MAX)));
+    assert(close_to(vfog_optical_depth(2.0f), -logf(1.0f - VFOG_K_MAX)));
+}
+
+/* The slice's sigma: 0 when k1 is not above k0 and for len 0, (depth(0.5) - depth(0.2)) / 10 for k0 0.2, k1 0.5 and
+   len 10 with density 1, noise 1 and height 1, and twice that with density 2. */
+static void test_slice_sigma(void) {
+    assert(close_to(vfog_slice_sigma(0.5f, 0.2f, 10.0f, 1.0f, 1.0f, 1.0f), 0.0f));
+    assert(close_to(vfog_slice_sigma(0.2f, 0.2f, 10.0f, 1.0f, 1.0f, 1.0f), 0.0f));
+    assert(close_to(vfog_slice_sigma(0.2f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f), 0.0f));
+    const float want = (vfog_optical_depth(0.5f) - vfog_optical_depth(0.2f)) / 10.0f;
+    assert(close_to(vfog_slice_sigma(0.2f, 0.5f, 10.0f, 1.0f, 1.0f, 1.0f), want));
+    assert(close_to(vfog_slice_sigma(0.2f, 0.5f, 10.0f, 2.0f, 1.0f, 1.0f), 2.0f * want));
+}
+
+/* The key test: a column along a flat ray (height 0) with C.a 0.706, e64 (5, 800, 30, 200), floor 1e-4, near 0.5 and
+   far 800. The sigma of each slice comes from vfog_slice_sigma with density 1, noise 1 and height 1, and the 64
+   slices are integrated over their full length. After slice i the transmittance is 1 - k(d(i + 1)) for i = 0, 31 and
+   63. The same holds at i = 63 for a ray whose height is 0.2 * d. */
+static void test_game_match(void) {
+    const float e64x = 5.0f, e64y = 800.0f, e64z = 30.0f, e64w = 200.0f;
+    const float floor_value = 1e-4f, alpha = 0.706f, near_dist = 0.5f, far_dist = 800.0f;
+    const float colour[3] = {1.0f, 1.0f, 1.0f};
+    float s[3] = {0.0f, 0.0f, 0.0f};
+    float t = 1.0f;
+    for (int i = 0; i < 64; ++i) {
+        const float d0 = near_dist * powf(far_dist / near_dist, (float)i / 64.0f);
+        const float d1 = near_dist * powf(far_dist / near_dist, (float)(i + 1) / 64.0f);
+        const float k0 = board_k(d0, 0.0f, e64x, e64y, e64z, e64w, floor_value, alpha);
+        const float k1 = board_k(d1, 0.0f, e64x, e64y, e64z, e64w, floor_value, alpha);
+        const float sigma = vfog_slice_sigma(k0, k1, d1 - d0, 1.0f, 1.0f, 1.0f);
+        vfog_integrate_step(colour, sigma, d1 - d0, s, &t);
+        if (i == 0 || i == 31 || i == 63) {
+            const float want = 1.0f - vfog_fog_k(d1, 0.0f, e64x, e64y, e64z, e64w, floor_value, alpha);
+            assert(fabsf(t - want) <= 1e-4f);
+        }
+    }
+    float s2[3] = {0.0f, 0.0f, 0.0f};
+    float t2 = 1.0f;
+    for (int i = 0; i < 64; ++i) {
+        const float d0 = near_dist * powf(far_dist / near_dist, (float)i / 64.0f);
+        const float d1 = near_dist * powf(far_dist / near_dist, (float)(i + 1) / 64.0f);
+        const float k0 = board_k(d0, 0.2f * d0, e64x, e64y, e64z, e64w, floor_value, alpha);
+        const float k1 = board_k(d1, 0.2f * d1, e64x, e64y, e64z, e64w, floor_value, alpha);
+        const float sigma = vfog_slice_sigma(k0, k1, d1 - d0, 1.0f, 1.0f, 1.0f);
+        vfog_integrate_step(colour, sigma, d1 - d0, s2, &t2);
+    }
+    const float top = near_dist * (far_dist / near_dist);
+    const float want = 1.0f - vfog_fog_k(top, 0.2f * top, e64x, e64y, e64z, e64w, floor_value, alpha);
+    assert(fabsf(t2 - want) <= 1e-4f);
+}
+
+/* The noise factor with mean 1: 0.7 for noise 0, 1 for 0.5, 1.3 for 1, and it stays in [0.7, 1.3]. */
+static void test_noise_factor(void) {
+    assert(close_to(vfog_noise_factor(0.0f), 0.7f));
+    assert(close_to(vfog_noise_factor(0.5f), 1.0f));
+    assert(close_to(vfog_noise_factor(1.0f), 1.3f));
+    for (float noise = 0.0f; noise <= 1.0f; noise += 0.05f) {
+        const float n = vfog_noise_factor(noise);
+        assert(n >= 0.7f - 1e-6f && n <= 1.3f + 1e-6f);
+    }
+}
+
+/* The height falloff: 1 at and below the camera height and exp(-falloff * 10) at 10 above. */
+static void test_height(void) {
+    const float e19y = 10.0f, falloff = 0.1f;
     assert(close_to(vfog_height(10.0f, e19y, falloff), 1.0f));
     assert(close_to(vfog_height(5.0f, e19y, falloff), 1.0f));
     assert(close_to(vfog_height(20.0f, e19y, falloff), expf(-falloff * 10.0f)));
-    for (float noise = 0.0f; noise <= 1.0f; noise += 0.05f) {
-        const float n = vfog_noise_factor(noise);
-        assert(n >= 0.7f - 1e-6f && n <= 1.0f + 1e-6f);
-    }
 }
 
 /* The noise: the same point gives the same value, and values stay in [0, 1] over a grid of points. */
@@ -213,6 +268,78 @@ static void test_froxel_world(void) {
     assert(vfog_froxel_world(m, e19, ndc, VFOG_DIR_DEPTH, 2.0f, NULL) == 0);
 }
 
+/* The extinction: 1 for sigma 0 or len 0, and exp(-1) for sigma 0.01 over 100. */
+static void test_extinction(void) {
+    assert(close_to(vfog_extinction(0.0f, 5.0f), 1.0f));
+    assert(fabsf(vfog_extinction(0.01f, 100.0f) - expf(-1.0f)) <= 1e-6f);
+    assert(close_to(vfog_extinction(0.5f, 0.0f), 1.0f));
+}
+
+/* One step uses T before the update: ext 0.5, T 0.5 and colour (1, 0.5, 0.25) give S = (0.25, 0.125, 0.0625) and
+   T = 0.25. */
+static void test_integrate_step(void) {
+    const float colour[3] = {1.0f, 0.5f, 0.25f};
+    float s[3] = {0.0f, 0.0f, 0.0f};
+    float t = 0.5f;
+    vfog_integrate_step(colour, 1.0f, logf(2.0f), s, &t);
+    assert(fabsf(s[0] - 0.25f) <= 1e-6f);
+    assert(fabsf(s[1] - 0.125f) <= 1e-6f);
+    assert(fabsf(s[2] - 0.0625f) <= 1e-6f);
+    assert(fabsf(t - 0.25f) <= 1e-6f);
+}
+
+/* With colour (1,1,1), S.r + T stays 1 over 64 steps of different sigma and len, including sigma 0. */
+static void test_integrate_conservation(void) {
+    const float colour[3] = {1.0f, 1.0f, 1.0f};
+    float s[3] = {0.0f, 0.0f, 0.0f};
+    float t = 1.0f;
+    for (int i = 0; i < 64; ++i) {
+        const float sigma = (i % 7 == 0) ? 0.0f : 0.001f * (float)(i % 5 + 1);
+        const float len = 0.5f + 0.01f * (float)i;
+        vfog_integrate_step(colour, sigma, len, s, &t);
+        assert(fabsf(s[0] + t - 1.0f) <= 1e-5f);
+    }
+}
+
+/* The column: constant sigma 0.002, near 0.5 and far 800 give texel i T = exp(-0.002 * (d(i + 0.5) - near)) for
+   i = 0, 31 and 63, and T falls from texel to texel. */
+static void test_integrate_column(void) {
+    float voxels[64][4];
+    float out[64][4];
+    for (int i = 0; i < 64; ++i) {
+        voxels[i][0] = 1.0f;
+        voxels[i][1] = 1.0f;
+        voxels[i][2] = 1.0f;
+        voxels[i][3] = 0.002f;
+    }
+    vfog_integrate_column(voxels, 0.5f, 800.0f, out);
+    const int check[3] = {0, 31, 63};
+    for (int c = 0; c < 3; ++c) {
+        const int i = check[c];
+        const float centre = 0.5f * powf(800.0f / 0.5f, ((float)i + 0.5f) / 64.0f);
+        const float want = expf(-0.002f * (centre - 0.5f));
+        assert(fabsf(out[i][3] - want) <= 1e-4f);
+    }
+    for (int i = 1; i < 64; ++i) assert(out[i][3] < out[i - 1][3]);
+}
+
+/* A column of sigma 0: every texel is S = 0 and T = 1. */
+static void test_integrate_column_clear(void) {
+    float voxels[64][4];
+    float out[64][4];
+    for (int i = 0; i < 64; ++i) {
+        voxels[i][0] = 0.3f;
+        voxels[i][1] = 0.4f;
+        voxels[i][2] = 0.5f;
+        voxels[i][3] = 0.0f;
+    }
+    vfog_integrate_column(voxels, 0.5f, 800.0f, out);
+    for (int i = 0; i < 64; ++i) {
+        assert(close_to(out[i][0], 0.0f) && close_to(out[i][1], 0.0f) && close_to(out[i][2], 0.0f));
+        assert(close_to(out[i][3], 1.0f));
+    }
+}
+
 int main(void) {
     test_lit_program();
     test_banks();
@@ -223,10 +350,19 @@ int main(void) {
     test_slices();
     test_slice_center();
     test_far();
-    test_density();
+    test_optical_depth();
+    test_slice_sigma();
+    test_game_match();
+    test_noise_factor();
+    test_height();
     test_noise();
     test_debug_grey();
     test_froxel_world();
+    test_extinction();
+    test_integrate_step();
+    test_integrate_conservation();
+    test_integrate_column();
+    test_integrate_column_clear();
     puts("vfog_math: ok");
     return 0;
 }
