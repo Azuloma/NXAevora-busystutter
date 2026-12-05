@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the NXAevora contributors
-// The volumetric fog, first unit: one debug apply on the lit scene colour. The game's own fog mix is already removed
-// from the scene, so this pass adds it back from the captured constants (Replica) or writes a flat fog colour (Flat
-// colour). The shader outputs (S, T) and the blend writes S + scene * T; the sky (stored depth 0) writes S = 0 and
-// T = 1 so it keeps the scene.
+// The volumetric fog, second unit: one debug apply on the lit scene colour. The game's own fog mix is already removed
+// from the scene, so this pass adds it back from the captured constants (Replica), writes a flat fog colour (Flat
+// colour) or samples the density volume as grey (Density). The shader outputs (S, T) and the blend writes S + scene *
+// T; the sky (stored depth 0) writes S = 0 and T = 1 so it keeps the scene.
 #version 450
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_fog;
 layout(set = 0, binding = 0) uniform sampler2D u_depth; // the scene depth, the raw value in R
+layout(set = 0, binding = 2) uniform sampler3D u_volume; // the injected density volume, rgb C.rgb and a sigma
 layout(set = 0, binding = 1) uniform Vfog {
     vec4 c;         // bank 3 element 63: rgb fog colour, a fog alpha
     vec4 e64;       // bank 3 element 64: x, y distance ramp; z, w height ramp
@@ -17,8 +18,17 @@ layout(set = 0, binding = 1) uniform Vfog {
     vec4 floorv;    // x: the floor of both normalisers; y: 1 when the values are valid
 } fog;
 layout(push_constant) uniform VfogPush {
-    uvec4 mode; // x: the debug view, 1 Replica or 2 Flat colour
+    uvec4 mode; // x: the debug view, 1 Replica, 2 Flat colour or 3 Density
 } pc;
+
+// The froxel grid and its slices, as vfog_math.h; near is fixed, far is e64.y clamped.
+const int GRID_X = 160;
+const int GRID_Y = 90;
+const int SLICES = 64;
+const float NEAR = 0.5;
+const float FAR_MIN = 50.0;
+const float FAR_MAX = 5000.0;
+const float DEBUG_SIGMA_DISTANCE = 100.0;
 
 void main() {
     ivec2 pix = ivec2(gl_FragCoord.xy);
@@ -30,6 +40,28 @@ void main() {
     }
     if (pc.mode.x == 2u) {
         o_fog = vec4(fog.c.rgb, 0.0);
+        return;
+    }
+    // The density view: the volume at the pixel's froxel, grey 1 - exp(-sigma * distance), so T = 0.
+    if (pc.mode.x == 3u) {
+        if (fog.viewport.z == 0.0 || fog.viewport.w == 0.0) {
+            o_fog = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
+        vec2 ndc = 2.0 * (gl_FragCoord.xy - fog.viewport.xy) / fog.viewport.zw - 1.0;
+        vec4 p = fog.m * vec4(ndc, stored, 1.0);
+        if (!(abs(p.w) > 1e-9)) {
+            o_fog = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
+        float dist = length(p.xyz / p.w - fog.e19.xyz);
+        float far = clamp(fog.e64.y, FAR_MIN, FAR_MAX);
+        float index = 0.0;
+        if (far > NEAR && dist > 0.0) index = clamp(float(SLICES) * log(dist / NEAR) / log(far / NEAR), 0.0, float(SLICES));
+        vec2 t = (gl_FragCoord.xy - fog.viewport.xy) / fog.viewport.zw;
+        float sigma = texture(u_volume, vec3(t, index / float(SLICES))).a;
+        float g = 1.0 - exp(-sigma * DEBUG_SIGMA_DISTANCE);
+        o_fog = vec4(g, g, g, 0.0);
         return;
     }
     // The lit draw's fog factor k: the two ramps of D and H, their sum clamped, times the fog alpha.

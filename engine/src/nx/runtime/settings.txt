@@ -253,15 +253,28 @@ setting Volumetric fog
     int 0 1
     default 0
     words Off|On
-    help Removes the game's fog mix from the lit draws and draws a debug view of it: Replica rebuilds the game fog,
+    help Removes the game's fog mix from the lit draws and draws a debug view of it. Replica rebuilds the game fog,
     help Flat colour writes the fog colour. With the debug view Off it only removes the game fog.
 setting Volumetric fog debug view
     key volumetric_fog_debug_view
-    int 0 2
+    int 0 3
     default 0
-    words Off|Replica|Flat colour
-    help Replica rebuilds the game fog from the captured constants, so the picture looks as with the setting off;
-    help Flat colour writes the fog colour. The effects, the water and the menus are still drawn over it.
+    words Off|Replica|Flat colour|Density
+    help Replica rebuilds the game fog from the captured constants, so the picture looks as with the setting off.
+    help Flat colour writes the fog colour. Density shows the fog volume as grey. The effects, the water and the menus
+    help are still drawn over it. A later version makes the fog itself change the normal picture.
+setting Volumetric fog density
+    key volumetric_fog_density
+    float 0.0 2.0
+    default 1.0
+    help How thick the fog is. 0 = no fog, 2 = the thickest. A later version
+    help makes it change the normal picture. For now only the Density debug view shows it.
+setting Volumetric fog height falloff
+    key volumetric_fog_height_falloff
+    float 0.0 1.0
+    default 0.1
+    help How quickly the fog thins above the camera, so that it lies low. 0 = the same at all heights. A later version
+    help makes it change the normal picture. For now only the Density debug view shows it.
 
 table g_graphics_ini
 setting Render resolution

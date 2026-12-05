@@ -109,13 +109,108 @@ static void test_replica(void) {
     vfog_replica(c, 0.0f, s, NULL);
 }
 
-/* The debug view: 0, 1 and 2 stay, and a value out of 0 to 2 gives 0. */
+/* The debug view: 0, 1, 2 and 3 stay, and a value out of 0 to 3 gives 0. */
 static void test_debug_mode(void) {
     assert(vfog_debug_mode(0) == 0);
     assert(vfog_debug_mode(1) == 1);
     assert(vfog_debug_mode(2) == 2);
+    assert(vfog_debug_mode(3) == 3);
     assert(vfog_debug_mode(-1) == 0);
-    assert(vfog_debug_mode(3) == 0);
+    assert(vfog_debug_mode(4) == 0);
+}
+
+/* The slices: d(0) = near, d(64) = far, d strictly grows; the round trip s(d(s)) = s for 0, 17, 63.5 and 64; s(d)
+   clamps to 0 below near and to 64 above far. Values from the caller's brief. */
+static void test_slices(void) {
+    const float near_dist = 0.5f, far_dist = 800.0f, n = 64.0f;
+    assert(close_to(vfog_slice_depth(0.0f, near_dist, far_dist, n), near_dist));
+    assert(close_to(vfog_slice_depth(n, near_dist, far_dist, n), far_dist));
+    float prev = vfog_slice_depth(0.0f, near_dist, far_dist, n);
+    for (int s = 1; s <= 64; ++s) {
+        const float d = vfog_slice_depth((float)s, near_dist, far_dist, n);
+        assert(d > prev);
+        prev = d;
+    }
+    const float want[4] = {0.0f, 17.0f, 63.5f, 64.0f};
+    for (int i = 0; i < 4; ++i) {
+        const float back = vfog_slice_index(vfog_slice_depth(want[i], near_dist, far_dist, n), near_dist, far_dist, n);
+        assert(fabsf(back - want[i]) <= 1e-4f);
+    }
+    assert(vfog_slice_index(0.1f, near_dist, far_dist, n) == 0.0f);
+    assert(vfog_slice_index(2000.0f, near_dist, far_dist, n) == 64.0f);
+}
+
+/* The apply's continuous slice of a slice centre is the texel centre (i + 0.5) / 64, for far = 50, 800 and 5000. */
+static void test_slice_center(void) {
+    const float near_dist = 0.5f, n = 64.0f;
+    const float fars[3] = {50.0f, 800.0f, 5000.0f};
+    for (int f = 0; f < 3; ++f) {
+        const float far_dist = fars[f];
+        for (int i = 0; i < 64; ++i) {
+            const float centre = (float)i + 0.5f;
+            const float back =
+                vfog_slice_index(vfog_slice_depth(centre, near_dist, far_dist, n), near_dist, far_dist, n);
+            assert(fabsf(back - centre) <= 1e-3f);
+        }
+    }
+}
+
+/* The far range clamps the game's fog end to 50..5000. */
+static void test_far(void) {
+    assert(close_to(vfog_far(10.0f), 50.0f));
+    assert(close_to(vfog_far(800.0f), 800.0f));
+    assert(close_to(vfog_far(9000.0f), 5000.0f));
+}
+
+/* The density: 0 for alpha 0 and below e64.x, grows with the distance inside the ramp, the height falloff 1 at and
+   below the camera and exp(-falloff * 10) at 10 above, and the noise factor stays in [0.7, 1]. */
+static void test_density(void) {
+    const float e64x = 5.0f, e64y = 105.0f, e19y = 10.0f, floor_value = 0.5f, falloff = 0.1f;
+    assert(close_to(vfog_sigma(1.0f, 0.0f, 50.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f), 0.0f));
+    assert(close_to(vfog_sigma(1.0f, 1.0f, 4.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f), 0.0f));
+    const float s1 = vfog_sigma(1.0f, 1.0f, 50.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f);
+    const float s2 = vfog_sigma(1.0f, 1.0f, 80.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f);
+    assert(s1 > 0.0f && s2 > s1);
+    /* rd = (55 - 5) / 100 = 0.5, hd = 1, noise = 0.7 + 0.3 * 0.5 = 0.85. */
+    /* sigma = 1 * 1 * 2.0 * 0.5 * 1 * 0.85 / 100 = 0.0085. */
+    assert(close_to(vfog_sigma(1.0f, 1.0f, 55.0f, 10.0f, e64x, e64y, e19y, floor_value, falloff, 0.5f), 0.0085f));
+    assert(close_to(vfog_height(10.0f, e19y, falloff), 1.0f));
+    assert(close_to(vfog_height(5.0f, e19y, falloff), 1.0f));
+    assert(close_to(vfog_height(20.0f, e19y, falloff), expf(-falloff * 10.0f)));
+    for (float noise = 0.0f; noise <= 1.0f; noise += 0.05f) {
+        const float n = vfog_noise_factor(noise);
+        assert(n >= 0.7f - 1e-6f && n <= 1.0f + 1e-6f);
+    }
+}
+
+/* The noise: the same point gives the same value, and values stay in [0, 1] over a grid of points. */
+static void test_noise(void) {
+    assert(vfog_noise3(12.3f, -4.5f, 6.7f) == vfog_noise3(12.3f, -4.5f, 6.7f));
+    for (float x = -3.0f; x <= 3.0f; x += 0.37f)
+        for (float y = -3.0f; y <= 3.0f; y += 0.41f)
+            for (float z = -3.0f; z <= 3.0f; z += 0.43f) {
+                const float v = vfog_noise3(x, y, z);
+                assert(v >= 0.0f && v <= 1.0f);
+            }
+}
+
+/* The debug grey: 0 for sigma 0, and 1 - exp(-1) for sigma 0.01 (distance 100). */
+static void test_debug_grey(void) {
+    assert(close_to(vfog_debug_grey(0.0f), 0.0f));
+    assert(close_to(vfog_debug_grey(0.01f), 1.0f - expf(-1.0f)));
+}
+
+/* The froxel world point: with an identity matrix, a centre column and e19 at the origin, the direction is +z, so a
+   distance of 2 gives (0, 0, 2); NULL is refused. */
+static void test_froxel_world(void) {
+    const float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    const float e19[3] = {0.0f, 0.0f, 0.0f};
+    const float ndc[2] = {0.0f, 0.0f};
+    float out[3] = {9.0f, 9.0f, 9.0f};
+    assert(vfog_froxel_world(m, e19, ndc, VFOG_DIR_DEPTH, 2.0f, out) == 1);
+    assert(close_to(out[0], 0.0f) && close_to(out[1], 0.0f) && close_to(out[2], 2.0f));
+    assert(vfog_froxel_world(NULL, e19, ndc, VFOG_DIR_DEPTH, 2.0f, out) == 0);
+    assert(vfog_froxel_world(m, e19, ndc, VFOG_DIR_DEPTH, 2.0f, NULL) == 0);
 }
 
 int main(void) {
@@ -125,6 +220,13 @@ int main(void) {
     test_fog_k();
     test_replica();
     test_debug_mode();
+    test_slices();
+    test_slice_center();
+    test_far();
+    test_density();
+    test_noise();
+    test_debug_grey();
+    test_froxel_world();
     puts("vfog_math: ok");
     return 0;
 }

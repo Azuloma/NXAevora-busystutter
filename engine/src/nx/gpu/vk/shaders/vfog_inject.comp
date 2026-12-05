@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the NXAevora contributors
+// The volumetric fog, second unit: one invocation per froxel column writes the density volume. Each slice's distance is
+// near * (far / near)^(s / N) at the slice centre s + 0.5; the voxel is vec4(C.rgb, sigma), with the game's distance
+// ramp, a height falloff and a static world-space value noise. The rules are vfog_math.h's.
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform VfogInject {
+    vec4 c;         // bank 3 element 63: rgb fog colour, a fog alpha
+    vec4 e64;       // bank 3 element 64: x, y distance ramp; z, w height ramp
+    vec4 e19;       // bank 4 element 19: xyz the reference point
+    mat4 m;         // bank 4 elements 12-15: the four columns of M
+    vec4 viewport;  // scene viewport x, y, width, height
+    vec4 settings;  // x: density, y: height falloff, z: the floor, w: 1 when the values are valid
+} fog;
+layout(set = 0, binding = 1, rgba16f) uniform image3D u_volume;
+
+const int GRID_X = 160;
+const int GRID_Y = 90;
+const int SLICES = 64;
+const float NEAR = 0.5;
+const float FAR_MIN = 50.0;
+const float FAR_MAX = 5000.0;
+const float DIR_DEPTH = 0.5;
+const float EXTINCTION_SCALE = 2.0;
+const float NOISE_AMOUNT = 0.3;
+const float NOISE_SCALE = 0.05;
+
+// One 32-bit hash of a lattice point, as vfog_noise_hash.
+uint noise_hash(ivec3 p) {
+    uint h = uint(p.x) * 374761393u + uint(p.y) * 668265263u + uint(p.z) * 2147483647u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+// A lattice point's value in [0, 1].
+float noise_unit(ivec3 p) { return float(noise_hash(p) >> 8) * (1.0 / 16777216.0); }
+
+// A static 3D value noise: a trilinear blend of eight lattice values, each in [0, 1].
+float noise3(vec3 p) {
+    vec3 f = floor(p);
+    ivec3 i = ivec3(f);
+    vec3 t = p - f;
+    t = t * t * (3.0 - 2.0 * t);
+    float c000 = noise_unit(i + ivec3(0, 0, 0)), c100 = noise_unit(i + ivec3(1, 0, 0));
+    float c010 = noise_unit(i + ivec3(0, 1, 0)), c110 = noise_unit(i + ivec3(1, 1, 0));
+    float c001 = noise_unit(i + ivec3(0, 0, 1)), c101 = noise_unit(i + ivec3(1, 0, 1));
+    float c011 = noise_unit(i + ivec3(0, 1, 1)), c111 = noise_unit(i + ivec3(1, 1, 1));
+    float c00 = mix(c000, c100, t.x), c10 = mix(c010, c110, t.x);
+    float c01 = mix(c001, c101, t.x), c11 = mix(c011, c111, t.x);
+    return mix(mix(c00, c10, t.y), mix(c01, c11, t.y), t.z);
+}
+
+void main() {
+    ivec2 col = ivec2(gl_GlobalInvocationID.xy);
+    if (col.x >= GRID_X || col.y >= GRID_Y) return;
+    float far = clamp(fog.e64.y, FAR_MIN, FAR_MAX);
+    if (!(far > NEAR)) far = NEAR * 2.0;
+    // The column's direction: its centre over the whole scene viewport, unprojected at DIR_DEPTH.
+    vec2 ndc = 2.0 * (vec2(col) + 0.5) / vec2(float(GRID_X), float(GRID_Y)) - 1.0;
+    vec3 dir = vec3(0.0, 0.0, 1.0);
+    vec4 q = fog.m * vec4(ndc, DIR_DEPTH, 1.0);
+    if (abs(q.w) > 1e-9) {
+        vec3 v = q.xyz / q.w - fog.e19.xyz;
+        float len = length(v);
+        if (len > 1e-9) dir = v / len;
+    }
+    float span = fog.e64.y - fog.e64.x;
+    float denom = max(span, fog.settings.z);
+    for (int i = 0; i < SLICES; ++i) {
+        float s = float(i) + 0.5;
+        float d = NEAR * pow(far / NEAR, s / float(SLICES));
+        vec3 p = fog.e19.xyz + dir * d;
+        float rd = denom > 0.0 ? clamp((d - fog.e64.x) / denom, 0.0, 1.0) : 0.0;
+        float hd = exp(-fog.settings.y * max(0.0, p.y - fog.e19.y));
+        float n = 1.0 - NOISE_AMOUNT + NOISE_AMOUNT * noise3(p * NOISE_SCALE);
+        float sigma = denom > 0.0 ? fog.settings.x * fog.c.a * EXTINCTION_SCALE * rd * hd * n / denom : 0.0;
+        imageStore(u_volume, ivec3(col, i), vec4(fog.c.rgb, sigma));
+    }
+}

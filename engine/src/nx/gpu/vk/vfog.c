@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the NXAevora contributors */
-/* The volumetric fog, first unit: it captures the game's fog constants at the lit draws, removes the game's fog mix
-   from those draws in a host copy of the constant bank, and draws one debug apply at the AO and foliage hook.
-   Replica rebuilds the game fog from the captured values; Flat colour writes the fog colour. No image, noise,
-   history, density or colour setting is made here. All host objects; nothing to guest memory. */
+/* The volumetric fog, second unit: it captures the game's fog constants at the lit draws, removes the game's fog mix
+   from those draws in a host copy of the constant bank, fills a 160 x 90 x 64 density volume with one compute pass,
+   and draws one debug apply at the AO and foliage hook. Replica rebuilds the game fog from the captured values; Flat
+   colour writes the fog colour; Density shows the volume as grey. No integrated volume, sun scattering, history,
+   animated noise or colour setting is made here. All host objects; nothing to guest memory. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,10 +18,19 @@
 #include "nx/runtime/options.h"
 #include "nx/runtime/platform/log.h"
 
-/* The descriptor set: the depth and the scene uniform. */
-#define VFOG_BINDINGS 2u
+/* The apply's descriptor set: the depth, the scene uniform and the density volume. */
+#define VFOG_BINDINGS 3u
 #define VFOG_SAMPLER_BINDING 0u
 #define VFOG_SCENE_BINDING 1u
+#define VFOG_VOLUME_BINDING 2u
+/* The inject's descriptor set: the scene uniform and the density volume as a storage image. */
+#define VFOG_INJECT_BINDINGS 2u
+#define VFOG_INJECT_SCENE_BINDING 0u
+#define VFOG_INJECT_VOLUME_BINDING 1u
+/* The inject dispatch: 8 x 8 columns, one invocation per column with a loop over the slices. */
+#define VFOG_INJECT_GROUP 8u
+/* The density volume's format. */
+#define VFOG_VOLUME_FORMAT VK_FORMAT_R16G16B16A16_SFLOAT
 
 typedef struct {
     float c[4];       /* bank 3 element 63: rgb fog colour, a fog alpha */
@@ -33,9 +43,27 @@ typedef struct {
 _Static_assert(sizeof(VfogScene) == 144, "the volumetric fog scene uniform is 144 bytes");
 
 typedef struct {
-    uint32_t mode[4]; /* x: the debug view, 1 Replica or 2 Flat colour */
+    uint32_t mode[4]; /* x: the debug view, 1 Replica, 2 Flat colour or 3 Density */
 } VfogPush;
 _Static_assert(sizeof(VfogPush) == 16, "the volumetric fog push is 16 bytes");
+
+/* The inject's uniform: the lit draw's values and the two density settings. */
+typedef struct {
+    float c[4];        /* bank 3 element 63: rgb fog colour, a fog alpha */
+    float e64[4];      /* bank 3 element 64: x, y distance ramp; z, w height ramp */
+    float e19[4];      /* bank 4 element 19: xyz the reference point */
+    float m[16];       /* bank 4 elements 12-15: the four columns of M */
+    float viewport[4]; /* x, y, width, height of the lit draw's scene viewport */
+    float settings[4]; /* x: density, y: height falloff, z: the floor, w: 1 when the values are valid */
+} VfogInject;
+_Static_assert(sizeof(VfogInject) == 144, "the volumetric fog inject uniform is 144 bytes");
+
+/* The density volume: one host 3D image and its view. */
+typedef struct {
+    VkImage img;
+    VmaAllocation mem;
+    VkImageView view;
+} VfogImage;
 
 /* The lit draw's inputs, valid for the frame of the capture only. */
 typedef struct {
@@ -92,10 +120,15 @@ static struct {
     uint32_t log_frame;
     int diff_said;
     VkSampler sampler;
+    VkSampler volume_sampler;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout pl;
     VkPipeline pipe;
     VkFormat format;
+    VfogImage volume;
+    VkDescriptorSetLayout dsl_inject;
+    VkPipelineLayout pl_inject;
+    VkPipeline pipe_inject;
 } g_vfog = {.format = VK_FORMAT_UNDEFINED};
 
 int vk_vfog_on(void) {
@@ -174,18 +207,14 @@ static int vfog_differs4(const float* now, const float* was) {
     return 0;
 }
 
-/* The probe line, at the first valid capture and then when a value moved by more than the delta, at most one line in
-   VFOG_LOG_FRAMES frames. */
+/* The probe line, at the first valid capture and then when C, e64 or the floor moved by more than the delta, at most
+   one line in VFOG_LOG_FRAMES frames. The sun and e121 are printed but do not start a line: they move slowly. */
 static void vfog_probe(void) {
     const VfogLit* lit = &g_vfog.lit;
     int changed = !g_vfog.log_valid;
     if (!changed) {
         changed = vfog_log_changed4(lit->c, g_vfog.c) || vfog_log_changed4(lit->e64, g_vfog.e64) ||
-                  vfog_log_changed4(lit->e121, g_vfog.e121);
-        for (int i = 0; i < 3 && !changed; ++i)
-            if (fabsf(lit->sun_dir[i] - g_vfog.sun[i]) > VFOG_LOG_DELTA) changed = 1;
-        if (fabsf(lit->sun_intensity - g_vfog.intensity) > VFOG_LOG_DELTA) changed = 1;
-        if (fabsf(lit->floor_value - g_vfog.floor_value) > VFOG_LOG_DELTA) changed = 1;
+                  fabsf(lit->floor_value - g_vfog.floor_value) > VFOG_LOG_DELTA;
     }
     if (!changed) return;
     if (g_vfog.log_valid && g_vk_present - g_vfog.log_frame < VFOG_LOG_FRAMES) return;
@@ -307,6 +336,110 @@ static VkPipelineLayout vfog_pl_make(VkDescriptorSetLayout dsl) {
     return pl;
 }
 
+/* Drops the density volume and its view after the frames in flight. */
+static void vfog_image_drop(void) {
+    if (g_vfog.volume.view) vk_defer_image(VK_NULL_HANDLE, VK_NULL_HANDLE, g_vfog.volume.view, VK_NULL_HANDLE);
+    if (g_vfog.volume.img) vk_defer_image(g_vfog.volume.img, g_vfog.volume.mem, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    g_vfog.volume = (VfogImage){0};
+}
+
+/* The 160 x 90 x 64 RGBA16F density volume, made on demand. 0 when the format has no storage and sampled support, or
+   the image or its 3D view could not be made: one line, and the pass is off for the run. */
+static int vfog_image_ensure(void) {
+    if (g_vfog.disabled) return 0;
+    if (g_vfog.volume.img) return 1;
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, VFOG_VOLUME_FORMAT, &props);
+    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if ((props.optimalTilingFeatures & need) != need) {
+        vfog_make_fail("the 3D RGBA16F format has no storage and sampled support");
+        return 0;
+    }
+    VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                            .imageType = VK_IMAGE_TYPE_3D,
+                            .format = VFOG_VOLUME_FORMAT,
+                            .extent = {VFOG_GRID_X, VFOG_GRID_Y, VFOG_SLICES},
+                            .mipLevels = 1,
+                            .arrayLayers = 1,
+                            .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    if (!vk_image_create(&ii, &g_vfog.volume.img, &g_vfog.volume.mem)) {
+        g_vfog.volume = (VfogImage){0};
+        vfog_make_fail("the density volume image could not be made");
+        return 0;
+    }
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                                .image = g_vfog.volume.img,
+                                .viewType = VK_IMAGE_VIEW_TYPE_3D,
+                                .format = VFOG_VOLUME_FORMAT,
+                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (!VK_OK(vkCreateImageView(g_vk.dev, &vi, NULL, &g_vfog.volume.view))) {
+        vfog_image_drop();
+        vfog_make_fail("the density volume view could not be made");
+        return 0;
+    }
+    return 1;
+}
+
+/* The inject's set layout: the scene uniform and the density volume as a storage image. */
+static VkDescriptorSetLayout vfog_inject_dsl_make(void) {
+    const VkDescriptorSetLayoutBinding b[VFOG_INJECT_BINDINGS] = {
+        {VFOG_INJECT_SCENE_BINDING, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {VFOG_INJECT_VOLUME_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                                          .bindingCount = VFOG_INJECT_BINDINGS,
+                                          .pBindings = b};
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    if (!VK_OK(vkCreateDescriptorSetLayout(g_vk.dev, &ci, NULL, &dsl))) return VK_NULL_HANDLE;
+    return dsl;
+}
+
+static VkPipelineLayout vfog_inject_pl_make(VkDescriptorSetLayout dsl) {
+    VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                     .setLayoutCount = 1,
+                                     .pSetLayouts = &dsl};
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    if (!VK_OK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &pl))) return VK_NULL_HANDLE;
+    return pl;
+}
+
+static VkPipeline vfog_inject_pipe_make(VkPipelineLayout pl) {
+    VkShaderModule module = vk_module_spv(vfog_inject_spv, (size_t)(vfog_inject_spv_size / 4));
+    if (!module) return VK_NULL_HANDLE;
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                                .module = module,
+                                                .pName = "main"},
+                                      .layout = pl};
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (!VK_OK(vkCreateComputePipelines(g_vk.dev, vk_pipeline_cache(), 1, &ci, NULL, &pipe))) pipe = VK_NULL_HANDLE;
+    vkDestroyShaderModule(g_vk.dev, module, NULL);
+    return pipe;
+}
+
+/* The inject's set layout, pipeline layout and pipeline, made on demand. 0 when one cannot be made, with one line and
+   the pass off for the run. */
+static int vfog_inject_objects(void) {
+    if (g_vfog.disabled) return 0;
+    if (!g_vfog.dsl_inject && !(g_vfog.dsl_inject = vfog_inject_dsl_make())) {
+        vfog_make_fail("the inject descriptor set layout could not be made");
+        return 0;
+    }
+    if (!g_vfog.pl_inject && !(g_vfog.pl_inject = vfog_inject_pl_make(g_vfog.dsl_inject))) {
+        vfog_make_fail("the inject pipeline layout could not be made");
+        return 0;
+    }
+    if (!g_vfog.pipe_inject && !(g_vfog.pipe_inject = vfog_inject_pipe_make(g_vfog.pl_inject))) {
+        vfog_make_fail("the inject pipeline could not be made");
+        return 0;
+    }
+    return 1;
+}
+
 /* The apply's fragment pass into the scene colour. The shader outputs (S, T): the blend writes S + scene * T (source
    ONE, destination SRC_ALPHA), so the sky's S = 0 and T = 1 keep the scene and the alpha stays (source ZERO,
    destination ONE). */
@@ -387,25 +520,33 @@ static void vfog_pipeline_retire(VkPipeline pipe) {
     vk_defer_call(vfog_pipeline_destroy, hold);
 }
 
-/* The sampler, the set layout, the pipeline layout and the pipeline of the scene format, made on demand. 0 when one
+/* One sampler of the pass: nearest for the depth, linear for the density volume. 0 when it cannot be made. */
+static int vfog_sampler_make(VkSampler* out, VkFilter filter) {
+    VkSamplerCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+                               .magFilter = filter,
+                               .minFilter = filter,
+                               .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                               .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               .minLod = 0.0f,
+                               .maxLod = 0.0f};
+    *out = VK_NULL_HANDLE;
+    if (!VK_OK(vkCreateSampler(g_vk.dev, &sci, NULL, out))) *out = VK_NULL_HANDLE;
+    return *out ? 1 : 0;
+}
+
+/* The samplers, the set layout, the pipeline layout and the pipeline of the scene format, made on demand. 0 when one
    cannot be made, with one line and the pass off for the run. */
 static int vfog_objects(VkFormat fmt) {
     if (g_vfog.disabled) return 0;
-    if (!g_vfog.sampler) {
-        VkSamplerCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-                                   .magFilter = VK_FILTER_NEAREST,
-                                   .minFilter = VK_FILTER_NEAREST,
-                                   .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-                                   .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                                   .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                                   .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                                   .minLod = 0.0f,
-                                   .maxLod = 0.0f};
-        if (!VK_OK(vkCreateSampler(g_vk.dev, &sci, NULL, &g_vfog.sampler))) g_vfog.sampler = VK_NULL_HANDLE;
-        if (!g_vfog.sampler) {
-            vfog_make_fail("the sampler could not be made");
-            return 0;
-        }
+    if (!g_vfog.sampler && !vfog_sampler_make(&g_vfog.sampler, VK_FILTER_NEAREST)) {
+        vfog_make_fail("the depth sampler could not be made");
+        return 0;
+    }
+    if (!g_vfog.volume_sampler && !vfog_sampler_make(&g_vfog.volume_sampler, VK_FILTER_LINEAR)) {
+        vfog_make_fail("the density volume sampler could not be made");
+        return 0;
     }
     if (!g_vfog.dsl && !(g_vfog.dsl = vfog_dsl_make())) {
         vfog_make_fail("the descriptor set layout could not be made");
@@ -439,18 +580,91 @@ static void vfog_set_write_ubo(VkDescriptorSet set, u32 binding, VkBuffer buf, u
     vkUpdateDescriptorSets(g_vk.dev, 1, &wr, 0, NULL);
 }
 
-static void vfog_set_write_depth(VkDescriptorSet set, VkImageView view) {
-    VkDescriptorImageInfo di = {g_vfog.sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+/* Writes a sampled image binding of a fresh set. */
+static void vfog_set_write_sampled(VkDescriptorSet set, u32 binding, VkSampler sampler, VkImageView view) {
+    VkDescriptorImageInfo di = {sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                .dstSet = set,
-                               .dstBinding = VFOG_SAMPLER_BINDING,
+                               .dstBinding = binding,
                                .descriptorCount = 1,
                                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                .pImageInfo = &di};
     vkUpdateDescriptorSets(g_vk.dev, 1, &wr, 0, NULL);
 }
 
-/* The pass: one fullscreen draw into the scene colour. The caller ended the game's pass. */
+/* Writes the density volume as a storage image of a fresh set, in GENERAL. */
+static void vfog_set_write_storage(VkDescriptorSet set, u32 binding, VkImageView view) {
+    VkDescriptorImageInfo di = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                               .dstSet = set,
+                               .dstBinding = binding,
+                               .descriptorCount = 1,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                               .pImageInfo = &di};
+    vkUpdateDescriptorSets(g_vk.dev, 1, &wr, 0, NULL);
+}
+
+/* Moves the density volume to GENERAL for the inject's writes. The inject writes every voxel, so the old content is
+   not needed and the old layout is always UNDEFINED. */
+static void vfog_volume_storage(VkCommandBuffer cb) {
+    vk_barrier(cb, g_vfog.volume.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+               VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
+}
+
+/* The inject's dispatch: one invocation per froxel column writes all 64 slices, then a barrier makes the writes a
+   fragment sampled read. It runs in every debug view that draws. The caller ended the game's pass. */
+static int vfog_inject_record(void) {
+    if (!vfog_inject_objects() || !vfog_image_ensure()) return 0;
+    VkDescriptorSet set = vk_desc_alloc(g_vfog.dsl_inject);
+    if (!set) {
+        vfog_say(VFOG_SAY_SET);
+        return 0;
+    }
+    VkBuffer scene_buf;
+    u64 scene_off;
+    u8* scene_bytes = vk_stage(sizeof(VfogInject), vk_stage_align(), &scene_buf, &scene_off);
+    if (!scene_bytes) {
+        vfog_say(VFOG_SAY_SET);
+        return 0;
+    }
+    VfogInject uniform;
+    memset(&uniform, 0, sizeof uniform);
+    memcpy(uniform.c, g_vfog.lit.c, sizeof uniform.c);
+    memcpy(uniform.e64, g_vfog.lit.e64, sizeof uniform.e64);
+    memcpy(uniform.e19, g_vfog.lit.e19, sizeof uniform.e19);
+    memcpy(uniform.m, g_vfog.lit.m, sizeof uniform.m);
+    memcpy(uniform.viewport, g_vfog.lit.viewport, sizeof uniform.viewport);
+    __atomic_load((const float*)&g_settings.volumetric_fog_density, &uniform.settings[0], __ATOMIC_RELAXED);
+    __atomic_load((const float*)&g_settings.volumetric_fog_height_falloff, &uniform.settings[1], __ATOMIC_RELAXED);
+    uniform.settings[2] = g_vfog.lit.floor_value;
+    uniform.settings[3] = 1.0f;
+    memcpy(scene_bytes, &uniform, sizeof uniform);
+    vfog_set_write_ubo(set, VFOG_INJECT_SCENE_BINDING, scene_buf, scene_off, sizeof uniform);
+    vfog_set_write_storage(set, VFOG_INJECT_VOLUME_BINDING, g_vfog.volume.view);
+    VkCommandBuffer cb = vk_cmd();
+    vfog_volume_storage(cb);
+    /* the host's uniform write is visible to the compute stage */
+    VkMemoryBarrier2 host_barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                     .srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                                     .srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT,
+                                     .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                     .dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT};
+    VkDependencyInfo host_dep = {
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &host_barrier};
+    rec_CmdPipelineBarrier2(cb, &host_dep);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vfog.pipe_inject);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vfog.pl_inject, 0, 1, &set, 0, NULL);
+    rec_CmdDispatch(cb, (VFOG_GRID_X + VFOG_INJECT_GROUP - 1u) / VFOG_INJECT_GROUP,
+                    (VFOG_GRID_Y + VFOG_INJECT_GROUP - 1u) / VFOG_INJECT_GROUP, 1);
+    vk_barrier(cb, g_vfog.volume.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return 1;
+}
+
+/* The pass: the inject in every debug view, then one fullscreen draw into the scene colour. The caller ended the
+   game's pass. */
 static int vfog_record(Surf* scene, Surf* depth, int debug) {
     if (scene->sw == 0 || scene->sh == 0 || scene->sw != depth->sw || scene->sh != depth->sh) {
         vfog_say(VFOG_SAY_SIZE);
@@ -463,6 +677,8 @@ static int vfog_record(Surf* scene, Surf* depth, int debug) {
         vfog_say(VFOG_SAY_VIEW);
         return 0;
     }
+    vk_render_end();
+    if (!vfog_inject_record()) return 0;
     VkDescriptorSet set = vk_desc_alloc(g_vfog.dsl);
     if (!set) {
         vfog_say(VFOG_SAY_SET);
@@ -485,12 +701,12 @@ static int vfog_record(Surf* scene, Surf* depth, int debug) {
     uniform.floorv[0] = g_vfog.lit.floor_value;
     uniform.floorv[1] = 1.0f;
     memcpy(scene_bytes, &uniform, sizeof uniform);
-    vfog_set_write_depth(set, depth_view);
+    vfog_set_write_sampled(set, VFOG_SAMPLER_BINDING, g_vfog.sampler, depth_view);
     vfog_set_write_ubo(set, VFOG_SCENE_BINDING, scene_buf, scene_off, sizeof uniform);
     VfogPush push;
     memset(&push, 0, sizeof push);
     push.mode[0] = (uint32_t)debug;
-    vk_render_end();
+    vfog_set_write_sampled(set, VFOG_VOLUME_BINDING, g_vfog.volume_sampler, g_vfog.volume.view);
     VkCommandBuffer cb = vk_cmd();
     vk_surf_use(cb, scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -533,12 +749,15 @@ static int vfog_record(Surf* scene, Surf* depth, int debug) {
     return 1;
 }
 
-/* Drops the pass's pipeline at a renderer reset, after the frames in flight, as foliage.c retires its pipeline. The
-   sampler, the set layout and the pipeline layout depend on no scene and stay. */
+/* Drops the pass's pipelines and density volume at a renderer reset, after the frames in flight, as foliage.c retires
+   its pipeline. The samplers, the set layouts and the pipeline layouts depend on no scene and stay. */
 void vk_vfog_free(void) {
     vfog_pipeline_retire(g_vfog.pipe);
+    vfog_pipeline_retire(g_vfog.pipe_inject);
     g_vfog.pipe = VK_NULL_HANDLE;
+    g_vfog.pipe_inject = VK_NULL_HANDLE;
     g_vfog.format = VK_FORMAT_UNDEFINED;
+    vfog_image_drop();
     g_vfog.frame_valid = 0;
     g_vfog.tried = 0;
     g_vfog.captured = 0;
