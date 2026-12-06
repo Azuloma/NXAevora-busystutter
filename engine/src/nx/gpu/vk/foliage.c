@@ -396,11 +396,52 @@ static void foliage_pipeline_retire(VkPipeline pipe) {
     if (!pipe) return;
     VkPipeline* hold = malloc(sizeof *hold);
     if (!hold) {
-        vkDestroyPipeline(g_vk.dev, pipe, NULL);
+        /* the pipeline can still be in use; a leak on an out-of-memory path is safe, an early destroy is not */
+        LOG_LIMIT(1, "foliage: no memory to retire the old pipeline, it is leaked\n");
         return;
     }
     *hold = pipe;
     vk_defer_call(foliage_pipeline_destroy, hold);
+}
+
+/* The sampler, the set layout and the pipeline layout a recorded frame may still use: destroyed after the frames in
+   flight. */
+typedef struct {
+    VkSampler sampler;
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout pl;
+} FoliageHold;
+
+static void foliage_hold_destroy(FoliageHold* hold) {
+    if (hold->pl) vkDestroyPipelineLayout(g_vk.dev, hold->pl, NULL);
+    if (hold->dsl) vkDestroyDescriptorSetLayout(g_vk.dev, hold->dsl, NULL);
+    if (hold->sampler) vkDestroySampler(g_vk.dev, hold->sampler, NULL);
+}
+
+static void foliage_hold_destroy_deferred(void* arg) {
+    FoliageHold* hold = arg;
+    foliage_hold_destroy(hold);
+    free(hold);
+}
+
+/* Releases the sampler, the layouts and the pipelines; the next enable makes them again. */
+static void foliage_objects_free(void) {
+    if (!g_foliage.sampler && !g_foliage.dsl && !g_foliage.pl && !g_foliage.pipe && !g_foliage.pipe_debug) return;
+    FoliageHold* hold = malloc(sizeof *hold);
+    if (!hold) {
+        LOG_LIMIT(1, "foliage: no memory for the deferred drop, the drop is deferred to the next call\n");
+        return;
+    }
+    foliage_pipeline_retire(g_foliage.pipe);
+    foliage_pipeline_retire(g_foliage.pipe_debug);
+    g_foliage.pipe = VK_NULL_HANDLE;
+    g_foliage.pipe_debug = VK_NULL_HANDLE;
+    g_foliage.format = VK_FORMAT_UNDEFINED;
+    *hold = (FoliageHold){.sampler = g_foliage.sampler, .dsl = g_foliage.dsl, .pl = g_foliage.pl};
+    g_foliage.sampler = VK_NULL_HANDLE;
+    g_foliage.dsl = VK_NULL_HANDLE;
+    g_foliage.pl = VK_NULL_HANDLE;
+    vk_defer_call(foliage_hold_destroy_deferred, hold);
 }
 
 /* The sampler, the set layout, the pipeline layout and the pipeline of the scene format, made on demand. 0 when one
@@ -538,16 +579,6 @@ static int foliage_record(Surf* scene, Surf* depth) {
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     vk_surf_use(cb, g_foliage.lit.shadow, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    /* the host's uniform write is visible to the fragment stage */
-    VkMemoryBarrier2 uniform_barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                                        .srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
-                                        .srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT,
-                                        .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                                        .dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT};
-    VkDependencyInfo uniform_dep = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-                                    .memoryBarrierCount = 1,
-                                    .pMemoryBarriers = &uniform_barrier};
-    rec_CmdPipelineBarrier2(cb, &uniform_dep);
     VkRenderingAttachmentInfo at = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
                                     .imageView = scene->att,
                                     .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -602,6 +633,7 @@ void vk_foliage_before(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n, 
     if (!vk_foliage_on()) {
         foliage_stats_reset();
         g_foliage.frame_valid = 0;
+        foliage_objects_free();
         return;
     }
     if (!g_foliage.frame_valid || g_foliage.frame != g_vk_present) {
@@ -652,4 +684,16 @@ void vk_foliage_before(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n, 
             }
         }
     }
+}
+
+/* Releases the foliage objects at the state reset and when the setting goes off; the next enable makes them again. */
+void vk_foliage_free(void) {
+    foliage_objects_free();
+    g_foliage.frame_valid = 0;
+    g_foliage.have_lit = 0;
+    g_foliage.lit = (FoliageLit){0};
+    g_foliage.ran_frame = 0;
+    g_foliage.had_capture = 0;
+    g_foliage.had_inject = 0;
+    g_foliage.had_match = 0;
 }

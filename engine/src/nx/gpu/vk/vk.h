@@ -1123,8 +1123,8 @@ void vk_temporal_recorded(const VkViewport* viewport, const VkRect2D* scissor);
 void vk_temporal_sampler(u32 slot, VkSampler sampler);
 void vk_temporal_before(u64 fs0_hash);
 /* The AO's read of a frame, without a copy of the temporal rules: the scene colour and depth, the camera's
-   projection without the jitter, the viewport's depth range and the scene viewport, the reprojection, this frame's
-   jitter and the camera cut. 0 when a number is not known; the struct is zeroed then. */
+   projection without the jitter, the viewport's depth range and the scene viewport, this frame's jitter, and the
+   area gate. 0 when a number is not known; the struct is zeroed then. */
 typedef struct {
     const Surf* scene;
     const Surf* depth;
@@ -1132,10 +1132,7 @@ typedef struct {
     float depth_translate;
     float depth_scale;
     float viewport[4]; /* x, y, width, height of the scene's viewport in image pixels (height may be negative) */
-    float reproject[16];
-    int have_reproject; /* 0 on the first frame: the temporal pass writes the current value only then */
     float jitter[2]; /* the frame's jitter in clip units over w, 0 without TAA */
-    int camera_cut;
     int use_area; /* 1 with the rectangle's gate: the AO keeps to area_x, area_y, area_w, area_h */
     int area_x, area_y, area_w, area_h;
 } VkAoProbe;

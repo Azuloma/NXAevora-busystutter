@@ -16,6 +16,7 @@
 #include "nx/runtime/platform/log.h"
 
 #define AO_GROUP 16 /* threads of each compute pass, one texel a thread */
+#define AO_PIPELINE_COUNT 5 /* the pipelines ao_pipelines makes: prefilter, main, denoise, apply and apply mask */
 #define AO_DEPTH_FORMAT VK_FORMAT_R32_SFLOAT
 #define AO_AO_FORMAT VK_FORMAT_R8_UNORM
 #define AO_LOG_EVERY 600u
@@ -516,14 +517,14 @@ static VkPipeline ao_apply_make(VkPipelineLayout pl, VkFormat fmt, int mask) {
 
 /* The pipelines with the layouts and set layouts they use, made in one call so that a failure leaves none. */
 typedef struct {
-    VkDescriptorSetLayout dsl[6];
-    VkPipelineLayout pl[6];
-    VkPipeline pipe[6];
+    VkDescriptorSetLayout dsl[AO_PIPELINE_COUNT];
+    VkPipelineLayout pl[AO_PIPELINE_COUNT];
+    VkPipeline pipe[AO_PIPELINE_COUNT];
 } AoPipeSet;
 
 /* Destroys what a failed make left. Nothing was bound yet, so no recorded frame uses them. */
 static void ao_pipe_set_drop(AoPipeSet* set) {
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < AO_PIPELINE_COUNT; ++i) {
         if (set->pipe[i]) vkDestroyPipeline(g_vk.dev, set->pipe[i], NULL);
         if (set->pl[i]) vkDestroyPipelineLayout(g_vk.dev, set->pl[i], NULL);
         if (set->dsl[i]) vkDestroyDescriptorSetLayout(g_vk.dev, set->dsl[i], NULL);
@@ -542,11 +543,58 @@ static void ao_pipeline_retire(VkPipeline pipe) {
     if (!pipe) return;
     VkPipeline* hold = malloc(sizeof *hold);
     if (!hold) {
-        vkDestroyPipeline(g_vk.dev, pipe, NULL);
+        /* the pipeline can still be in use; a leak on an out-of-memory path is safe, an early destroy is not */
+        LOG_LIMIT(1, "ao: no memory to retire the old pipeline, it is leaked\n");
         return;
     }
     *hold = pipe;
     vk_defer_call(ao_pipeline_destroy, hold);
+}
+
+/* The sampler, the set layouts and the pipeline layouts a recorded frame may still use: destroyed after the frames
+   in flight. */
+typedef struct {
+    VkSampler sampler;
+    VkDescriptorSetLayout dsl[4];
+    VkPipelineLayout pl[4];
+} AoHold;
+
+static void ao_hold_destroy(AoHold* hold) {
+    for (int i = 0; i < 4; ++i) {
+        if (hold->pl[i]) vkDestroyPipelineLayout(g_vk.dev, hold->pl[i], NULL);
+        if (hold->dsl[i]) vkDestroyDescriptorSetLayout(g_vk.dev, hold->dsl[i], NULL);
+    }
+    if (hold->sampler) vkDestroySampler(g_vk.dev, hold->sampler, NULL);
+}
+
+static void ao_hold_destroy_deferred(void* arg) {
+    AoHold* hold = arg;
+    ao_hold_destroy(hold);
+    free(hold);
+}
+
+/* Releases the pipelines, the layouts and the sampler; the next enable makes them again. */
+static void ao_objects_drop(void) {
+    if (!g_ao.point && !g_ao.dsl_prefilter && !g_ao.pl_prefilter && !g_ao.prefilter) return;
+    AoHold* hold = malloc(sizeof *hold);
+    if (!hold) {
+        LOG_LIMIT(1, "ao: no memory for the deferred drop, the drop is deferred to the next call\n");
+        return;
+    }
+    ao_pipeline_retire(g_ao.prefilter);
+    ao_pipeline_retire(g_ao.main_pass);
+    ao_pipeline_retire(g_ao.denoise);
+    ao_pipeline_retire(g_ao.apply);
+    ao_pipeline_retire(g_ao.apply_mask);
+    g_ao.prefilter = g_ao.main_pass = g_ao.denoise = g_ao.apply = g_ao.apply_mask = VK_NULL_HANDLE;
+    g_ao.apply_format = VK_FORMAT_UNDEFINED;
+    *hold = (AoHold){.sampler = g_ao.point,
+                     .dsl = {g_ao.dsl_prefilter, g_ao.dsl_main, g_ao.dsl_denoise, g_ao.dsl_apply},
+                     .pl = {g_ao.pl_prefilter, g_ao.pl_main, g_ao.pl_denoise, g_ao.pl_apply}};
+    g_ao.point = VK_NULL_HANDLE;
+    g_ao.dsl_prefilter = g_ao.dsl_main = g_ao.dsl_denoise = g_ao.dsl_apply = VK_NULL_HANDLE;
+    g_ao.pl_prefilter = g_ao.pl_main = g_ao.pl_denoise = g_ao.pl_apply = VK_NULL_HANDLE;
+    vk_defer_call(ao_hold_destroy_deferred, hold);
 }
 
 static int ao_pipelines(VkFormat scene_format) {
@@ -781,14 +829,6 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
     }
     ao_normal_ubo_fill((AoNormalUbo*)normal_bytes);
     ao_set_write_ubo_off(set, 4, normal_buf, normal_off, sizeof(AoNormalUbo));
-    VkMemoryBarrier2 normal_barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                                       .srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
-                                       .srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT,
-                                       .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                       .dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT};
-    VkDependencyInfo normal_dep = {
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &normal_barrier};
-    rec_CmdPipelineBarrier2(cb, &normal_dep);
     ao_dispatch(cb, g_ao.main_pass, g_ao.pl_main, set, &push, sizeof push, aw, ah);
     /* 3. the denoise: ping-pong between the AO and denoised images, the last pass writes denoised */
     ao_use_sampled(cb, &g_ao.edges, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
@@ -816,15 +856,6 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk_surf_use(cb, scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    /* the host's fog uniform write is visible to the apply's fragment stage */
-    VkMemoryBarrier2 fog_barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                                    .srcStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
-                                    .srcAccessMask = VK_ACCESS_2_HOST_WRITE_BIT,
-                                    .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                                    .dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT};
-    VkDependencyInfo fog_dep = {
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &fog_barrier};
-    rec_CmdPipelineBarrier2(cb, &fog_dep);
     AoApplyPush ap = {0};
     ap.depth[0] = consts->DepthUnpackConsts[0];
     ap.depth[1] = consts->DepthUnpackConsts[1];
@@ -1114,7 +1145,10 @@ int vk_ao_hook_lit(int* pass) {
 }
 
 void vk_ao_present(void) {
-    if (!vk_ao_on() && g_ao.active) ao_images_drop();
+    if (!vk_ao_on()) {
+        if (g_ao.active) ao_images_drop();
+        ao_objects_drop();
+    }
     if (vk_ao_on() && g_ao.frame && g_ao.frame == g_vk_present && g_ao.ran_frame != g_ao.frame)
         ao_skip(AO_SKIP_NO_HOOK, "no draw fired the hook in the frame");
     g_ao.frames++;
@@ -1134,6 +1168,7 @@ void vk_ao_present(void) {
 
 void vk_ao_free(void) {
     ao_images_drop();
+    ao_objects_drop();
     g_ao.fog = (AoFog){0};
     g_ao.normal = (AoNormal){0};
     g_ao.hook = (AoHook){0};

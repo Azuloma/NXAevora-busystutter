@@ -18,5 +18,7 @@ int vk_foliage_on(void);
    fragment program (NULL without one), rt its colour targets, n their count and zt its depth target. Called on the
    draw's thread. */
 void vk_foliage_before(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n, Surf* zt);
+/* Releases the foliage objects at the state reset and when the setting goes off; the next enable makes them again. */
+void vk_foliage_free(void);
 
 #endif
