@@ -20,6 +20,8 @@
 #define AO_THIN_OCCLUDER_COMPENSATION 0.0f
 #define AO_DEPTH_MIP_OFFSET 3.30f
 #define AO_DENOISE_BLUR_BETA 1.2f
+/* The factor the earlier denoise passes divide the blur beta by (XeGTAO's 1/5). */
+#define AO_DENOISE_BETA_DIVISOR 5.0f
 #define AO_DENOISE_PASSES 3 /* the denoise passes of every mode, to average the fixed noise */
 /* The apply reads the denoised image, which the last pass writes only when its index is even: the count is odd. */
 _Static_assert(AO_DENOISE_PASSES % 2 == 1, "AO_DENOISE_PASSES must be odd for the apply to read the denoised image");
@@ -34,6 +36,14 @@ _Static_assert(AO_DENOISE_PASSES % 2 == 1, "AO_DENOISE_PASSES must be odd for th
 #define AO_NOISE_R2_X 0.75487766624669276005f
 #define AO_NOISE_R2_Y 0.5698402909980532659114f
 #define AO_OCCLUSION_TERM_SCALE 1.5f
+
+/* 1 on the last denoise pass, which writes the denoised image and restores the term scale. */
+static inline int ao_denoise_final(int pass) { return pass + 1 == AO_DENOISE_PASSES; }
+
+/* The blur beta of a denoise pass: the full beta on the last pass, a fifth of it on the others. */
+static inline float ao_denoise_beta(float blur_beta, int final_pass) {
+    return final_pass ? blur_beta : blur_beta / AO_DENOISE_BETA_DIVISOR;
+}
 
 /* The Hilbert index of a position in the tile: XeGTAO.h's HilbertIndex (XE_HILBERT_LEVEL 6) in uint. The tile
    repeats, so the position is taken modulo the width. */

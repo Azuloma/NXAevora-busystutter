@@ -131,12 +131,13 @@ typedef struct {
 } AoPortPush;
 _Static_assert(sizeof(AoPortPush) == 128, "the port passes' push is 128 bytes");
 
-/* the denoise pass's push block: AoConstants then 1 on the final pass */
+/* the denoise pass's push block: AoConstants then the final flag and the pass's blur beta */
 typedef struct {
     AoConstants consts;
     int32_t final_pass;
+    float denoise_beta;
 } AoDenoisePush;
-_Static_assert(sizeof(AoDenoisePush) == 100, "the denoise push is 100 bytes");
+_Static_assert(sizeof(AoDenoisePush) == 104, "the denoise push is 104 bytes");
 
 typedef struct {
     float depth[4];    /* DepthUnpackConsts x and y, the strength's power, 1 at half size */
@@ -844,7 +845,9 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
         set = ao_set_make(g_ao.dsl_denoise);
         if (!set) return 0;
         ao_set_write(set, denoise_types, denoise_views, 3);
-        AoDenoisePush dp = {.consts = *consts, .final_pass = pass + 1 == AO_DENOISE_PASSES ? 1 : 0};
+        const int final = ao_denoise_final(pass);
+        AoDenoisePush dp = {.consts = *consts, .final_pass = final,
+                            .denoise_beta = ao_denoise_beta(consts->DenoiseBlurBeta, final)};
         ao_dispatch(cb, g_ao.denoise, g_ao.pl_denoise, set, &dp, sizeof dp, aw, ah);
     }
     /* 4. the apply into the scene colour, at the scene's size: the denoise output is read directly */

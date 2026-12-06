@@ -53,7 +53,7 @@ typedef struct {
     Surf* albedo;
     Surf* normal;
     Surf* shadow;
-    Surf* depth;
+    uint64_t depth_gva;
     uint64_t scene_gva;
     int pass;
     float sun[3]; /* normalized T */
@@ -104,12 +104,14 @@ static struct {
     uint32_t captured; /* the captures that passed all checks in the stats period */
     uint32_t injected; /* the injections in the stats period */
     uint32_t no_inject; /* the frames with a capture and no injection in the stats period */
+    uint32_t other_lit; /* the later lit draws with another colour 0 or depth in the stats period */
     float last_sun_i;
     float last_sun_rgb[3];
     float last_strength;
     /* The shadow surface of the last log line: a new surface or a change of its size or format writes a line. */
     int shadow_logged;
     int shadow_period_logged; /* a shadow line is already in this stats period */
+    int other_lit_logged;     /* the other lit draw's line is already in this stats period */
     u64 shadow_gva;
     u32 shadow_w, shadow_h;
     VkFormat shadow_format;
@@ -281,7 +283,7 @@ static void foliage_capture(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u3
     lit.albedo = albedo;
     lit.normal = normal;
     lit.shadow = shadow;
-    lit.depth = zt;
+    lit.depth_gva = zt->gva;
     lit.scene_gva = scene->gva;
     lit.pass = pass;
     g_foliage.lit = lit;
@@ -516,7 +518,9 @@ static int foliage_record(Surf* scene, Surf* depth) {
         return 0;
     }
     const VkComponentMapping identity = {0};
-    const VkImageView albedo_view = vk_tex_view(g_foliage.lit.albedo, VK_IMAGE_VIEW_TYPE_2D, 1, &identity, 0);
+    Surf* const albedo = g_foliage.lit.albedo;
+    const int albedo_srgb = vk_srgb_as(albedo->f.vk, 0) != albedo->f.vk;
+    const VkImageView albedo_view = vk_tex_view(albedo, VK_IMAGE_VIEW_TYPE_2D, albedo_srgb, &identity, 0);
     const VkImageView normal_view = vk_tex_view(g_foliage.lit.normal, VK_IMAGE_VIEW_TYPE_2D, 0, &identity, 0);
     const VkImageView depth_view = vk_tex_view(depth, VK_IMAGE_VIEW_TYPE_2D, 0, &identity, 0);
     const VkImageView shadow_view = vk_tex_view(g_foliage.lit.shadow, VK_IMAGE_VIEW_TYPE_2D, 0, &identity, 0);
@@ -613,19 +617,22 @@ static void foliage_stats_reset(void) {
     g_foliage.captured = 0;
     g_foliage.injected = 0;
     g_foliage.no_inject = 0;
+    g_foliage.other_lit = 0;
     g_foliage.last_sun_i = 0.0f;
     g_foliage.last_sun_rgb[0] = g_foliage.last_sun_rgb[1] = g_foliage.last_sun_rgb[2] = 0.0f;
     g_foliage.last_strength = 0.0f;
     g_foliage.shadow_period_logged = 0;
+    g_foliage.other_lit_logged = 0;
 }
 
 /* One line for each stats period: the counts, the last skip reason and the last captured sun. */
 static void foliage_stats_say(void) {
-    LOG("foliage: stats frames=%u lit=%u captured=%u injected=%u no_inject=%u last_skip=\"%s\" sun_i=%g "
+    LOG("foliage: stats frames=%u lit=%u captured=%u injected=%u no_inject=%u other_lit=%u last_skip=\"%s\" sun_i=%g "
         "sun_rgb=%g,%g,%g strength=%g\n",
         g_foliage.frames, g_foliage.lit_draws, g_foliage.captured, g_foliage.injected, g_foliage.no_inject,
-        foliage_reason_text(g_foliage.reason), (double)g_foliage.last_sun_i, (double)g_foliage.last_sun_rgb[0],
-        (double)g_foliage.last_sun_rgb[1], (double)g_foliage.last_sun_rgb[2], (double)g_foliage.last_strength);
+        g_foliage.other_lit, foliage_reason_text(g_foliage.reason), (double)g_foliage.last_sun_i,
+        (double)g_foliage.last_sun_rgb[0], (double)g_foliage.last_sun_rgb[1], (double)g_foliage.last_sun_rgb[2],
+        (double)g_foliage.last_strength);
     foliage_stats_reset();
 }
 
@@ -662,8 +669,8 @@ void vk_foliage_before(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n, 
     if (g_foliage.have_lit && !g_foliage.ran_frame) {
         const uint64_t color_gva = scene ? scene->gva : 0;
         const uint64_t depth_gva = zt ? zt->gva : 0;
-        if (foliage_inject(1, g_foliage.lit.scene_gva, g_foliage.lit.depth ? g_foliage.lit.depth->gva : 0,
-                           g_foliage.lit.pass, color_gva, depth_gva, pass, g_foliage.ran_frame)) {
+        if (foliage_inject(1, g_foliage.lit.scene_gva, g_foliage.lit.depth_gva, g_foliage.lit.pass, color_gva,
+                           depth_gva, pass, g_foliage.ran_frame)) {
             g_foliage.have_lit = 0;
             g_foliage.had_match = 1;
             if (foliage_record(scene, zt)) {
@@ -676,11 +683,25 @@ void vk_foliage_before(GpuChannel* ch, const VkSh* fs0, Surf* const* rt, u32 n, 
     }
     if (fs0 && fs0->hash == FOLIAGE_LIT_HASH) {
         g_foliage.lit_draws++;
-        if (!g_foliage.ran_frame) {
+        if (!g_foliage.had_capture) {
             foliage_capture(ch, fs0, rt, n, zt, pass);
             if (g_foliage.have_lit) {
                 g_foliage.captured++;
                 g_foliage.had_capture = 1;
+            }
+        } else {
+            const uint64_t lit_depth_gva = g_foliage.lit.depth_gva;
+            const uint64_t color_gva = scene ? scene->gva : 0;
+            const uint64_t depth_gva = zt ? zt->gva : 0;
+            if (!foliage_same_capture(g_foliage.lit.scene_gva, lit_depth_gva, color_gva, depth_gva)) {
+                g_foliage.other_lit++;
+                if (!g_foliage.other_lit_logged) {
+                    g_foliage.other_lit_logged = 1;
+                    LOG("foliage: a later lit draw has colour 0 at %llx and depth at %llx; the kept capture has colour "
+                        "0 at %llx and depth at %llx\n",
+                        (unsigned long long)color_gva, (unsigned long long)depth_gva,
+                        (unsigned long long)g_foliage.lit.scene_gva, (unsigned long long)lit_depth_gva);
+                }
             }
         }
     }

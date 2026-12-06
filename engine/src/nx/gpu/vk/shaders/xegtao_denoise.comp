@@ -28,6 +28,7 @@ layout(push_constant) uniform AoPush {
     float DepthMIPSamplingOffset;
     int NoiseIndex;
     int FinalPass; // 1 on the last pass
+    float DenoiseBeta; // the blur beta of this pass; the host gives the full beta on the last pass, a fifth otherwise
 } pc;
 #include "xegtao_common.glsl"
 
@@ -42,7 +43,7 @@ void main() {
     ivec2 limit = pc.ViewportSize - ivec2(1);
     vec4 center_edges = edges_at(pix);
     float center = ao_at(pix);
-    float beta = pc.FinalPass != 0 ? pc.DenoiseBlurBeta : pc.DenoiseBlurBeta / 5.0;
+    float beta = pc.DenoiseBeta;
     float diag_weight = 0.85 * 0.5;
     float sum = center * beta;
     float sum_weight = beta;

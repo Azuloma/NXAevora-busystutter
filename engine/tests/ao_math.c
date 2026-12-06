@@ -270,6 +270,16 @@ static void test_noise(void) {
 /* The term scale that the main pass divides by and the final denoise multiplies (XeGTAO.h:114). */
 static void test_occlusion_term_scale(void) { assert(AO_OCCLUSION_TERM_SCALE == 1.5f); }
 
+/* The denoise beta and final flag: the last pass keeps the full beta and the others divide it by 5; only the last
+   pass is final. */
+static void test_denoise_beta(void) {
+    const float tol = 1e-6f;
+    assert(fabs((double)ao_denoise_beta(1.2f, 0) - 1.2 / 5.0) <= tol);
+    assert(fabs((double)ao_denoise_beta(1.2f, 1) - 1.2) <= tol);
+    for (int pass = 0; pass < AO_DENOISE_PASSES; ++pass)
+        assert(ao_denoise_final(pass) == (pass == AO_DENOISE_PASSES - 1));
+}
+
 static void test_quality(void) {
     static const int slices[4] = {1, 2, 3, 9};
     static const int steps[4] = {2, 2, 3, 3};
@@ -737,6 +747,7 @@ int main(void) {
     test_hilbert_index();
     test_noise();
     test_occlusion_term_scale();
+    test_denoise_beta();
     puts("ao_math: ok");
     return 0;
 }

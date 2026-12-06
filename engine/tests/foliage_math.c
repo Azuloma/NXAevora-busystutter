@@ -115,6 +115,19 @@ static void test_no_inject(void) {
     assert(foliage_no_inject(1, 1) == 0);
 }
 
+/* The capture compare: the same colour 0 and depth are one capture; another colour 0 or depth is not, and a zero
+   address matches only a zero address. */
+static void test_same_capture(void) {
+    const uint64_t color = 0x1000;
+    const uint64_t depth = 0x2000;
+    assert(foliage_same_capture(color, depth, color, depth) == 1);
+    assert(foliage_same_capture(color, depth, 0x1004, depth) == 0);
+    assert(foliage_same_capture(color, depth, color, 0x2004) == 0);
+    assert(foliage_same_capture(color, depth, 0, depth) == 0);
+    assert(foliage_same_capture(color, depth, color, 0) == 0);
+    assert(foliage_same_capture(0, 0, 0, 0) == 1);
+}
+
 /* The stats period: 299 frames is not due, 300 is due, and 0 is not. */
 static void test_stats_due(void) {
     assert(foliage_stats_due(299) == 0);
@@ -164,6 +177,7 @@ int main(void) {
     test_sun();
     test_inject();
     test_no_inject();
+    test_same_capture();
     test_stats_due();
     test_light_ok();
     test_debug_mode();

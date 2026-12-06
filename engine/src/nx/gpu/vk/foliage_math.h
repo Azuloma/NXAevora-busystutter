@@ -142,4 +142,10 @@ static inline int foliage_inject(int have_lit, uint64_t lit_color, uint64_t lit_
 /* 1 when the frame counts NO_INJECT: a capture passed and no later pass matched it. */
 static inline int foliage_no_inject(int had_capture, int had_match) { return had_capture && !had_match; }
 
+/* 1 when a later lit draw has the same colour target 0 and depth as the captured one. The addresses are compared as
+   they are, so a zero address matches only a zero address. */
+static inline int foliage_same_capture(uint64_t lit_color, uint64_t lit_depth, uint64_t color, uint64_t depth) {
+    return lit_color == color && lit_depth == depth;
+}
+
 #endif
