@@ -166,20 +166,90 @@ void HudPlacement() {
 }
 
 void Rows() {
-    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelOff) == 0);
-    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelMinimal) == 1);
-    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelStandard) == 3);
-    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelDetailed) == 12);
-    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelMinimal) <
-           debug_overlay::PerfRowCount(debug_overlay::kLevelStandard));
-    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelStandard) <
-           debug_overlay::PerfRowCount(debug_overlay::kLevelDetailed));
+    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelOff, 0) == 0);
+    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelMinimal, 0) == 1);
+    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelStandard, 0) == 3);
+    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelDetailed, 0) == 17);
+    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelDetailed, 1) == 18);
+    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelMinimal, 0) <
+           debug_overlay::PerfRowCount(debug_overlay::kLevelStandard, 0));
+    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelStandard, 0) <
+           debug_overlay::PerfRowCount(debug_overlay::kLevelDetailed, 0));
+    assert(debug_overlay::PerfRowCount(debug_overlay::kLevelDetailed, 1) ==
+           debug_overlay::PerfRowCount(debug_overlay::kLevelDetailed, 0) + 1);
 }
 
 // The width of a text at 10 pixels for each byte.
 float TenPxPerByte(const char* text, void* ctx) {
     (void)ctx;
     return 10.0f * static_cast<float>(std::strlen(text));
+}
+
+void UpscalerText() {
+    char out[64];
+    // Render: no upscaler keeps the output's resolution.
+    debug_overlay::FormatRenderValue(out, sizeof out, debug_overlay::kFrameUpscalerNone,
+                                     debug_overlay::kFrameQualityNative, 1280, 720, 1920, 1080);
+    assert(std::strcmp(out, "1920 x 1080") == 0);
+    // Render: an upscaler at Native with equal extents keeps the resolution.
+    debug_overlay::FormatRenderValue(out, sizeof out, debug_overlay::kFrameUpscalerFsr,
+                                     debug_overlay::kFrameQualityNative, 1920, 1080, 1920, 1080);
+    assert(std::strcmp(out, "1920 x 1080") == 0);
+    // Render: a 3/4 extent ratio at Quality shows its input, then its output.
+    debug_overlay::FormatRenderValue(out, sizeof out, debug_overlay::kFrameUpscalerFsr,
+                                     debug_overlay::kFrameQualityQuality, 1440, 810, 1920, 1080);
+    assert(std::strcmp(out, "1440x810 -> 1920x1080") == 0);
+    // Render: an upscaler at a quality other than Native with equal extents shows one extent, no arrow.
+    debug_overlay::FormatRenderValue(out, sizeof out, debug_overlay::kFrameUpscalerSpatial,
+                                     debug_overlay::kFrameQualityQuality, 1920, 1080, 1920, 1080);
+    assert(std::strcmp(out, "1920 x 1080") == 0);
+    // Render: an upscaler at Native shows the output extent, no arrow, even when the extents differ.
+    debug_overlay::FormatRenderValue(out, sizeof out, debug_overlay::kFrameUpscalerSpatial,
+                                     debug_overlay::kFrameQualityNative, 1280, 720, 1920, 1080);
+    assert(std::strcmp(out, "1920 x 1080") == 0);
+    // The Upscaler row's value for each name and quality.
+    const struct {
+        int upscaler;
+        const char* name;
+    } names[] = {{debug_overlay::kFrameUpscalerDlss, "DLSS"},
+                 {debug_overlay::kFrameUpscalerFsr, "FSR"},
+                 {debug_overlay::kFrameUpscalerXess, "XeSS"},
+                 {debug_overlay::kFrameUpscalerSpatial, "Spatial"}};
+    const char* qualities[] = {"Native", "Quality", "Balanced", "Performance", "Ultra Performance"};
+    for (const auto& name : names) {
+        for (int q = 0; q < 5; ++q) {
+            debug_overlay::FormatUpscalerValue(out, sizeof out, name.upscaler, q);
+            char want[64];
+            std::snprintf(want, sizeof want, "%s \xC2\xB7 %s", name.name, qualities[q]);
+            assert(std::strcmp(out, want) == 0);
+        }
+    }
+    // A 3/4 quality mode gives the quality name on the Upscaler row.
+    debug_overlay::FormatUpscalerValue(out, sizeof out, debug_overlay::kFrameUpscalerFsr,
+                                       debug_overlay::kFrameQualityQuality);
+    assert(std::strcmp(out, "FSR \xC2\xB7 Quality") == 0);
+    // No upscaler: no Upscaler row and no value.
+    assert(!debug_overlay::UpscalerRowShown(debug_overlay::kFrameUpscalerNone));
+    debug_overlay::FormatUpscalerValue(out, sizeof out, debug_overlay::kFrameUpscalerNone,
+                                       debug_overlay::kFrameQualityNative);
+    assert(out[0] == '\0');
+    // RAM text: 32 GiB is written with one tenth.
+    debug_overlay::FormatRamGigabytes(out, sizeof out, 34359738368ull);
+    assert(std::strcmp(out, "32.0 GB") == 0);
+    // RAM text: a failed query gives the unknown value.
+    debug_overlay::FormatRamGigabytes(out, sizeof out, 0);
+    assert(std::strcmp(out, "\xE2\x80\x94") == 0);
+    // A long name is cut with an ellipsis at the column width.
+    debug_overlay::EllipsizeText("ABCDEFGHIJ", 80.0f, TenPxPerByte, nullptr, out, sizeof out);
+    assert(std::strcmp(out, "ABCDE...") == 0);
+    debug_overlay::EllipsizeText("ABC", 80.0f, TenPxPerByte, nullptr, out, sizeof out);
+    assert(std::strcmp(out, "ABC") == 0);
+    // A text shorter than the ellipsis and wider than the maximum gives its longest prefix that fits.
+    debug_overlay::EllipsizeText("AB", 15.0f, TenPxPerByte, nullptr, out, sizeof out);
+    assert(std::strcmp(out, "A") == 0);
+    // A maximum narrower than the ellipsis with a long text gives its longest prefix that fits, no ellipsis.
+    debug_overlay::EllipsizeText("ABCDEFGHIJ", 20.0f, TenPxPerByte, nullptr, out, sizeof out);
+    assert(std::strcmp(out, "AB") == 0);
 }
 
 void HudWrap() {
@@ -207,6 +277,7 @@ int main() {
     SameCorner();
     HudPlacement();
     Rows();
+    UpscalerText();
     HudWrap();
     std::puts("debug_overlays_layout passed");
     return 0;

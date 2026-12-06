@@ -17,6 +17,7 @@
 #include "nx/gpu/vk/upscaler.h"
 #include "nx/gpu/vk/upscaler_needs.h"
 #include "nx/gpu/vk/upscaler_protocol.h"
+#include "nx/gpu/vk/upscaler_state.h"
 #include "nx/runtime/arceus_graphics.h"
 #include "nx/runtime/platform/log.h"
 
@@ -289,6 +290,20 @@ static struct {
     VkPipeline write_pipe;
     VkFormat write_format;
 } g_u = {.asked = -1};
+/* What the last upscaler evaluation did, for the performance overlay (vk_temporal_upscaler_state). Its writer is
+   the evaluate of vk_rec_direct and its reader is show's present, both on the GPU thread under vk_lock, so a whole
+   value is read. */
+static VkUpscalerState g_evaluated;
+_Static_assert(ARCEUS_UPSCALER_OFF == VK_UPSCALER_STATE_NONE && ARCEUS_UPSCALER_DLSS == VK_UPSCALER_STATE_DLSS &&
+                   ARCEUS_UPSCALER_FSR == VK_UPSCALER_STATE_FSR && ARCEUS_UPSCALER_XESS == VK_UPSCALER_STATE_XESS &&
+                   ARCEUS_UPSCALER_SPATIAL == VK_UPSCALER_STATE_SPATIAL,
+               "the upscaler state's kinds");
+_Static_assert(ARCEUS_UPSCALING_QUALITY_NATIVE == VK_UPSCALER_STATE_QUALITY_NATIVE &&
+                   ARCEUS_UPSCALING_QUALITY_QUALITY == VK_UPSCALER_STATE_QUALITY_QUALITY &&
+                   ARCEUS_UPSCALING_QUALITY_BALANCED == VK_UPSCALER_STATE_QUALITY_BALANCED &&
+                   ARCEUS_UPSCALING_QUALITY_PERFORMANCE == VK_UPSCALER_STATE_QUALITY_PERFORMANCE &&
+                   ARCEUS_UPSCALING_QUALITY_ULTRA_PERFORMANCE == VK_UPSCALER_STATE_QUALITY_ULTRA_PERFORMANCE,
+               "the upscaler state's quality");
 /* SNX_ARCEUS_UPSCALER=spatial's state (the functions are further down, before the hook) */
 static struct {
     int asked;
@@ -341,6 +356,14 @@ static void upscaler_outcome(u32 frame, int jittered, int outcome, const char* w
 static int fixed_resolution_on(void) {
     const char* fixed = arceus_graphics("SNX_ARCEUS_FIXED_RESOLUTION");
     return !fixed || !strcmp(fixed, "1");
+}
+/* The quality the running upscaler was set up with: the Upscaling quality row's value when its scale is usable at the
+   render resolution, Native otherwise (arceus_graphics applies the same fallback to the scene scale). */
+static int upscaler_quality_used(void) {
+    if (!arceus_graphics_upscaler_active(g_settings.upscaler)) return VK_UPSCALER_STATE_QUALITY_NATIVE;
+    return vk_upscaler_state_quality_used(g_settings.upscaling_quality,
+                                          arceus_graphics_quality_usable(g_settings.upscaling_quality,
+                                                                         g_settings.render_resolution));
 }
 
 static int temporal_on(void) {
@@ -2888,6 +2911,7 @@ static void upscaler_outcome(u32 frame, int jittered, int outcome, const char* w
             what, (unsigned long long)g_u.unresolved);
     /* a stop latches whenever it comes, also as a frame's second outcome and for a frame without jitter */
     if (!temporal_upscaler_after(&g_u.health, first, outcome) || was_off) return;
+    g_evaluated = (VkUpscalerState){0};
     LOG("arceus-upscaler: off for the rest of the session (%s): no frame is drawn with jitter any more, and every "
         "frame is left as the game draws it\n",
         g_u.health.stopped ? what : "eight frames in a row were drawn with jitter and not evaluated");
@@ -2905,6 +2929,12 @@ void vk_temporal_upscaler_poll(void) {
     if (!read && g_u.unread == 1)
         LOG("arceus-upscaler: the timeline could not be read: a context waits, and %d such reads in a row stop the "
             "upscaler\n", TEMPORAL_UPSCALER_UNREAD);
+}
+
+/* The upscaler that last evaluated a frame, or none after a failure or a stop. */
+void vk_temporal_upscaler_state(struct VkUpscalerState* out) {
+    if (out == NULL) return;
+    *out = g_evaluated;
 }
 
 /* Retirement while the upscaler is off, a path of its own: it needs no configuration, since it never publishes.
@@ -3442,6 +3472,7 @@ static void upscaler_resolve(u32 frame, VkCommandBuffer cb, Surf* scene, Surf* d
                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     if (recorded != VK_REC_DIRECT_OK) {
+        g_evaluated = (VkUpscalerState){0};
         /* no successful output: nothing is written back and the frame stays as drawn. What a library that
            refused may have recorded all the same is covered by the barriers above. */
         /* D3-3: below native a failed evaluation is a frame of class N, eligible and not published, counted */
@@ -3454,6 +3485,9 @@ static void upscaler_resolve(u32 frame, VkCommandBuffer cb, Surf* scene, Surf* d
                                                               : "the frame's command buffer could not be used");
         return;
     }
+    g_evaluated = (VkUpscalerState){
+        vk_upscaler_state_kind(g_u.api->name), upscaler_quality_used(), (int)handed.render_w, (int)handed.render_h,
+        (int)handed.output.w, (int)handed.output.h};
     /* each channel is held to the largest finite value the scene colour holds (B10G11R11: 11, 11 and 10 bits) */
     Constants wc = *pc;
     wc.depth[0] = wc.depth[1] = temporal_ufloat_largest(6);
@@ -3490,6 +3524,7 @@ static void upscaler_resolve(u32 frame, VkCommandBuffer cb, Surf* scene, Surf* d
 static void spatial_went_off(void) {
     if (g_s.said_off) return;
     g_s.said_off = 1;
+    g_evaluated = (VkUpscalerState){0};
     g_vk_watch = NULL;
     /* D3-3: the upscaler's mode runs no resolve of ours, so a frame below native is never jittered once the
        hand-over is off (research 21:05): upscaler_below refuses it at the gate's decision, which comes after the
@@ -3737,13 +3772,13 @@ static void spatial_record(VkCommandBuffer cb, const Surf* scene, const Temporal
     spatial_larger_begin(cb);
     Constants sc = *pc;
     /* U1-b: the source extent f x W onto P = f x M, drawn over the part's pixels. At D3's sizes w, h onto W, H */
-    (void)area;
     sc.size[0] = (float)g_s.source[0];
     sc.size[1] = (float)g_s.source[1];
     sc.size[2] = (float)g_s.out[0];
     sc.size[3] = (float)g_s.out[1];
     fullscreen(cb, g_s.larger.view, (u32)g_s.part[0], (u32)g_s.part[1], g_s.scale_pipe, set, &sc, NULL);
     spatial_fill_publish(cb, scene);
+    g_evaluated = (VkUpscalerState){VK_UPSCALER_STATE_SPATIAL, upscaler_quality_used(), area->w, area->h, g_s.W, g_s.H};
 }
 
 /* The watch (research 11:25): a use of the scene colour's Surf while armed. One from the binding being made is

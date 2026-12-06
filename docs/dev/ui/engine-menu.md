@@ -304,6 +304,25 @@ The rows use the same widget rules as the other settings pages (section 4).
 
 The hardware values (the GPU, the video memory, the processor and the memory) are read only while the Debug page is on screen, or while the performance overlay (the setting `stats`) is at level Standard or Detailed. In other cases, no hardware read is requested.
 
+### Performance overlay rows
+
+The performance overlay (the setting `stats`) has four levels: Off (0), Minimal (1), Standard (2) and Detailed (3). This part describes the Detailed level, which `engine/src/nx/gpu/vk/debug_overlays.cpp` draws. Its rows come in this order:
+- a dim line, "NXAevora Engine" with the commit of the build in brackets, above the FPS row. The line is drawn at 0.6 of the overlay's alpha,
+- the FPS, Load and Memory rows, which the Standard level has, and the Temperature, Power, Prep / busy and Waits / uploads rows,
+- the Render row,
+- the Scaling row and the Anti-aliasing row,
+- the Upscaler row, only while an upscaler runs,
+- the Frame limit row and the V-sync row,
+- after a gap of 6 pixels (`kPerfSectionGapPx`), the OS, CPU, RAM and GPU rows.
+
+The Render row shows the size that the game renders at and the size that the upscaler makes. When an upscaler runs at a quality other than Native and the two sizes differ, the row reads the source size, an arrow and the upscaled size, as `1280x720 -> 1920x1080`. Otherwise it reads the output size alone, as `1920 x 1080`.
+
+The Upscaler row reads the upscaler's name and the quality, joined by a middle dot, as `FSR · Balanced`. The name is DLSS, FSR, XeSS or Spatial. The quality is the one that the upscaler was set up with, so it reads Native when the render resolution cannot take the chosen scale.
+
+The overlay shows the upscaler, the quality and the sizes that run. The upscaler, the quality and the render resolution apply at the next start (section 4, the Graphics page), so until the game restarts after a change, the overlay keeps showing the running values.
+
+The OS row shows the operating system and its version, the CPU row the processor's name, the RAM row the total physical memory in gigabytes with one decimal (`16.0 GB`), and the GPU row the name of the rendering device. A value that the host does not give shows a dash (—). A long name is cut and ends with `...`. The OS and the CPU come from `plat_system_parts` (`engine/src/nx/runtime/platform/plat.h`), which is read once.
+
 ## 5. Theme
 
 The theme uses one seed color, `0xF97316`. The theme has only the dark scheme. The palette comes from an HCT port of material-color-utilities (Apache 2.0, commit `0f07b687`).

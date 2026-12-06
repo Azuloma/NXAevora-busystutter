@@ -20,6 +20,7 @@
 #include "nx/gpu/vk/md3/md3_widgets.h"
 // The runtime's C headers have no extern "C" guard: a C++ unit needs the block.
 extern "C" {
+#include "common/utilities/build_info.h"
 #include "nx/runtime/platform/hud.h"
 #include "nx/runtime/platform/stats.h"
 #include "nx/runtime/platform/vpad.h"
@@ -43,6 +44,9 @@ constexpr float kPerfDetailedWidthPx = 300.0f;
 constexpr float kPerfValueColumnPx = 76.0f;
 constexpr float kPerfRowGapPx = 3.0f;
 constexpr float kPerfGraphGapPx = 4.0f;
+constexpr float kPerfSectionGapPx = 6.0f;
+constexpr float kPerfSystemValuePx = 190.0f;
+constexpr float kEngineLineAlpha = 0.6f;
 
 constexpr float kShowcaseWidthPx = 220.0f;
 constexpr float kShowcaseHeightPx = 120.0f;
@@ -232,10 +236,10 @@ void DrawPerfRow(ImDrawList* draw, const ImVec2& card_pos, const ImVec2& card_si
         TextRightAt(draw, second, right2, value_y, theme.label_large, md3::ToImU32(theme.scheme.on_surface), alpha);
 }
 
-void PerfCardSize(int level, float scale, float* width, float* height) {
+void PerfCardSize(int level, int upscaler_row, float scale, float* width, float* height) {
     const float pad = kOverlayCardPaddingPx * scale;
     const float row_height = md3::CurrentTheme().label_large;
-    const int rows = PerfRowCount(level);
+    const int rows = PerfRowCount(level, upscaler_row);
     const float base_width = level == kLevelMinimal   ? kPerfMinimalWidthPx
                              : level == kLevelStandard ? kPerfStandardWidthPx
                                                        : kPerfDetailedWidthPx;
@@ -244,6 +248,7 @@ void PerfCardSize(int level, float scale, float* width, float* height) {
     float value = 2.0f * pad + static_cast<float>(rows) * row_height;
     if (rows > 1) value += static_cast<float>(rows - 1) * kPerfRowGapPx * scale;
     if (level >= kLevelStandard) value += md3::kFrameGraphHeightPx * scale + kPerfGraphGapPx * scale;
+    if (level == kLevelDetailed) value += kPerfSectionGapPx * scale;
     *height = value;
 }
 
@@ -271,13 +276,6 @@ void Uploads(char* out, size_t size, float uploads) {
         std::snprintf(out, size, "%d", static_cast<int>(uploads + 0.5f));
 }
 
-void ResolutionLine(char* out, size_t size, const ImguiFrame& frame) {
-    if (frame.game_w > 0 && frame.game_h > 0)
-        std::snprintf(out, size, "%d x %d", frame.game_w, frame.game_h);
-    else
-        std::snprintf(out, size, "%s", kUnknownValue);
-}
-
 ImDrawList* DrawPerformanceWindow(const OverlayRect& rect, const ImVec2& viewport_pos, float alpha,
                                   const ImguiFrame& frame) {
     const md3::Theme& theme = md3::CurrentTheme();
@@ -295,8 +293,18 @@ ImDrawList* DrawPerformanceWindow(const OverlayRect& rect, const ImVec2& viewpor
 
         const float pad = kOverlayCardPaddingPx * s;
         const float row_height = theme.label_large;
+        const int upscaler_row = UpscalerRowShown(frame.upscaler);
         float y = origin.y + pad;
         char first[kLineTextMax], second[kLineTextMax];
+
+        if (level == kLevelDetailed) {
+            char engine[kLineTextMax];
+            std::snprintf(engine, sizeof engine, "NXAevora Engine (%s)", snx_build_commit());
+            const ImVec2 engine_size = TextSize(engine, theme.body_medium);
+            TextAt(draw, engine, ImVec2(origin.x + pad, y + (row_height - engine_size.y) * 0.5f), theme.body_medium,
+                   md3::ToImU32(theme.scheme.on_surface_variant), alpha * kEngineLineAlpha);
+            y += row_height + kPerfRowGapPx * s;
+        }
 
         char fps[kValueTextMax], last[kValueTextMax], times[kLineTextMax], values[kLineTextMax];
         DashedTenths(fps, sizeof fps, stats.fps);
@@ -375,7 +383,10 @@ ImDrawList* DrawPerformanceWindow(const OverlayRect& rect, const ImVec2& viewpor
             DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "Waits / uploads", first, second);
             y += row_height + kPerfRowGapPx * s;
 
-            ResolutionLine(second, sizeof second, frame);
+            const int out_w = frame.upscaler_out_w > 0 ? frame.upscaler_out_w : frame.game_w;
+            const int out_h = frame.upscaler_out_h > 0 ? frame.upscaler_out_h : frame.game_h;
+            FormatRenderValue(second, sizeof second, frame.upscaler, frame.upscaling_quality, frame.upscaler_in_w,
+                              frame.upscaler_in_h, out_w, out_h);
             DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "Render", nullptr, second);
             y += row_height + kPerfRowGapPx * s;
 
@@ -391,12 +402,38 @@ ImDrawList* DrawPerformanceWindow(const OverlayRect& rect, const ImVec2& viewpor
             DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "Anti-aliasing", nullptr, anti_aliasing);
             y += row_height + kPerfRowGapPx * s;
 
+            if (upscaler_row) {
+                FormatUpscalerValue(second, sizeof second, frame.upscaler, frame.upscaling_quality);
+                DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "Upscaler", nullptr, second);
+                y += row_height + kPerfRowGapPx * s;
+            }
+
             DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "Frame limit", nullptr,
                         frame.fps_limit != nullptr ? frame.fps_limit : kUnknownValue);
             y += row_height + kPerfRowGapPx * s;
 
             const char* vsync = frame.vsync == 2 ? "On (Mailbox)" : frame.vsync ? "On (FIFO)" : "Off";
             DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "V-sync", nullptr, vsync);
+            y += row_height + kPerfRowGapPx * s;
+            y += kPerfSectionGapPx * s;
+
+            float value_px = theme.label_large;
+            const float value_width = kPerfSystemValuePx * s;
+            char os_text[kLineTextMax], cpu_text[kLineTextMax], gpu_text[kLineTextMax], ram_text[kValueTextMax];
+            EllipsizeText(frame.system_os != nullptr && frame.system_os[0] ? frame.system_os : kUnknownValue,
+                          value_width, HudTextWidth, &value_px, os_text, sizeof os_text);
+            EllipsizeText(frame.system_cpu != nullptr && frame.system_cpu[0] ? frame.system_cpu : kUnknownValue,
+                          value_width, HudTextWidth, &value_px, cpu_text, sizeof cpu_text);
+            EllipsizeText(frame.gpu_name != nullptr && frame.gpu_name[0] ? frame.gpu_name : kUnknownValue,
+                          value_width, HudTextWidth, &value_px, gpu_text, sizeof gpu_text);
+            FormatRamGigabytes(ram_text, sizeof ram_text, frame.system_ram_bytes);
+            DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "OS", nullptr, os_text);
+            y += row_height + kPerfRowGapPx * s;
+            DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "CPU", nullptr, cpu_text);
+            y += row_height + kPerfRowGapPx * s;
+            DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "RAM", nullptr, ram_text);
+            y += row_height + kPerfRowGapPx * s;
+            DrawPerfRow(draw, origin, size, y, row_height, s, alpha, "GPU", nullptr, gpu_text);
         }
     }
     EndOverlayWindow();
@@ -654,7 +691,7 @@ OverlayDrawLists Draw(const ImguiFrame* frame, bool panel_closed) {
     in.hud_shown = hud_shown;
     in.perf_corner = stats_corner();
     in.input_corner = vpad_showcase_corner();
-    if (perf_shown) PerfCardSize(g_perf_last_level, s, &in.perf_w, &in.perf_h);
+    if (perf_shown) PerfCardSize(g_perf_last_level, UpscalerRowShown(frame->upscaler), s, &in.perf_w, &in.perf_h);
     if (input_shown) ShowcaseCardSize(s, &in.input_w, &in.input_h);
     if (hud_shown) {
         char list[HUD_DEBUG_MAX];
