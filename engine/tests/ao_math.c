@@ -152,7 +152,8 @@ static void test_jitter(void) {
 }
 
 /* The jitter scale: viewport NDC to the AO source's NDC. With the viewport 2560 x -1440, a 1280 x 720 area doubles
-   x and flips and doubles y; an area equal to the scene 2560 x 1440 keeps x and flips y; a zero source is refused. */
+   x and flips and doubles y; an area equal to the scene 2560 x 1440 keeps x and flips y; a zero source, a NaN input
+   or a NULL pointer is refused. */
 static void test_jitter_source(void) {
     const float jitter[2] = {0.01f, 0.02f};
     const float viewport[4] = {0.0f, 1440.0f, 2560.0f, -1440.0f};
@@ -165,6 +166,13 @@ static void test_jitter_source(void) {
     assert(fabs((double)out[1] + 0.02) <= 1e-6);
     assert(ao_jitter_source(jitter, viewport, 0, 720, out) == AO_JITTER_INPUT);
     assert(ao_jitter_source(jitter, viewport, 1280, 0, out) == AO_JITTER_INPUT);
+    const float nan_jitter[2] = {NAN, jitter[1]};
+    const float nan_viewport[4] = {viewport[0], viewport[1], viewport[2], NAN};
+    assert(ao_jitter_source(nan_jitter, viewport, 1280, 720, out) == AO_JITTER_INPUT);
+    assert(ao_jitter_source(jitter, nan_viewport, 1280, 720, out) == AO_JITTER_INPUT);
+    assert(ao_jitter_source(NULL, viewport, 1280, 720, out) == AO_JITTER_INPUT);
+    assert(ao_jitter_source(jitter, NULL, 1280, 720, out) == AO_JITTER_INPUT);
+    assert(ao_jitter_source(jitter, viewport, 1280, 720, NULL) == AO_JITTER_INPUT);
 }
 
 /* The Hilbert index of a tile position: 4096 positions of the 64 x 64 tile give 4096 indices below 4096, the tile
@@ -261,6 +269,16 @@ static void test_noise(void) {
 
 /* The term scale that the main pass divides by and the final denoise multiplies (XeGTAO.h:114). */
 static void test_occlusion_term_scale(void) { assert(AO_OCCLUSION_TERM_SCALE == 1.5f); }
+
+/* The denoise beta and final flag: the last pass keeps the full beta and the others divide it by 5; only the last
+   pass is final. */
+static void test_denoise_beta(void) {
+    const float tol = 1e-6f;
+    assert(fabs((double)ao_denoise_beta(1.2f, 0) - 1.2 / 5.0) <= tol);
+    assert(fabs((double)ao_denoise_beta(1.2f, 1) - 1.2) <= tol);
+    for (int pass = 0; pass < AO_DENOISE_PASSES; ++pass)
+        assert(ao_denoise_final(pass) == (pass == AO_DENOISE_PASSES - 1));
+}
 
 static void test_quality(void) {
     static const int slices[4] = {1, 2, 3, 9};
@@ -574,53 +592,6 @@ static void test_pass(void) {
     assert(ao_pass_changed(&a, &b) == 0);
 }
 
-/* The image space reprojection: image NDC -> viewport clip NDC, the reprojection, then back. The scene size is the
-   viewport's for the game's full-screen draw. An identity reprojection keeps every point; a clip y step of +0.1 is
-   -0.1 in image y under the negative viewport height and +0.1 under the positive one. */
-static void apply_image(const float m[16], float x, float y, float* ox, float* oy) {
-    const float w = m[3] * x + m[7] * y + m[15];
-    *ox = (m[0] * x + m[4] * y + m[12]) / w;
-    *oy = (m[1] * x + m[5] * y + m[13]) / w;
-}
-
-static void test_image_reproject(void) {
-    const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    const float still[2] = {0.0f, 0.0f};
-    const float jitter[2] = {0.01f, 0.02f};
-    const float vp_flip[4] = {0, 1440, 2560, -1440};
-    const float vp_plain[4] = {0, 0, 2560, 1440};
-    float m[16], j[2], x, y;
-
-    /* identity: every image NDC point stays */
-    assert(ao_image_reproject(identity, still, vp_flip, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_OK);
-    apply_image(m, 0.3f, -0.7f, &x, &y);
-    assert(fabs((double)x - 0.3) <= 1e-5);
-    assert(fabs((double)y + 0.7) <= 1e-5);
-
-    /* a clip y translation of +0.1 is -0.1 in image y with the negative height, +0.1 with the positive one */
-    const float moved[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0.1f, 0, 1};
-    assert(ao_image_reproject(moved, still, vp_flip, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_OK);
-    apply_image(m, 0.2f, 0.4f, &x, &y);
-    assert(fabs((double)x - 0.2) <= 1e-5);
-    assert(fabs((double)y - 0.3) <= 1e-5);
-    assert(ao_image_reproject(moved, still, vp_plain, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_OK);
-    apply_image(m, 0.2f, 0.4f, &x, &y);
-    assert(fabs((double)x - 0.2) <= 1e-5);
-    assert(fabs((double)y - 0.5) <= 1e-5);
-
-    /* the jitter is a direction: its y changes sign with the viewport height */
-    assert(ao_image_reproject(identity, jitter, vp_flip, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_OK);
-    assert(fabs((double)j[0] - 0.01) <= 1e-6 && fabs((double)j[1] + 0.02) <= 1e-6);
-    assert(ao_image_reproject(identity, jitter, vp_plain, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_OK);
-    assert(fabs((double)j[0] - 0.01) <= 1e-6 && fabs((double)j[1] - 0.02) <= 1e-6);
-
-    /* a width or height of 0 is refused */
-    const float vp_no_width[4] = {0, 0, 0, 1440};
-    const float vp_no_height[4] = {0, 0, 2560, 0};
-    assert(ao_image_reproject(identity, still, vp_no_width, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_INPUT);
-    assert(ao_image_reproject(identity, still, vp_no_height, 2560, 1440, m, j) == AO_IMAGE_REPROJECT_INPUT);
-}
-
 /* The fog factor of the lit draw: the distance and height ramps, their sum clamped and the fog alpha. The ramps are
    (dist - e64.x) / max(e64.y - e64.x, floor) and (height - e64.z) / max(e64.w - e64.z, floor). */
 static void test_fog_k(void) {
@@ -769,7 +740,6 @@ int main(void) {
     test_mip();
     test_groups();
     test_pass();
-    test_image_reproject();
     test_fog_k();
     test_normal_decode();
     test_normal_view();
@@ -777,6 +747,7 @@ int main(void) {
     test_hilbert_index();
     test_noise();
     test_occlusion_term_scale();
+    test_denoise_beta();
     puts("ao_math: ok");
     return 0;
 }

@@ -20,7 +20,11 @@
 #define AO_THIN_OCCLUDER_COMPENSATION 0.0f
 #define AO_DEPTH_MIP_OFFSET 3.30f
 #define AO_DENOISE_BLUR_BETA 1.2f
+/* The factor the earlier denoise passes divide the blur beta by (XeGTAO's 1/5). */
+#define AO_DENOISE_BETA_DIVISOR 5.0f
 #define AO_DENOISE_PASSES 3 /* the denoise passes of every mode, to average the fixed noise */
+/* The apply reads the denoised image, which the last pass writes only when its index is even: the count is odd. */
+_Static_assert(AO_DENOISE_PASSES % 2 == 1, "AO_DENOISE_PASSES must be odd for the apply to read the denoised image");
 #define AO_NOISE_INDEX 0    /* the fixed noise index of every mode */
 #define AO_NORMAL_BLUR_DEPTH 0.02f /* the 3x3 normal blur's depth tolerance: 2% of the center depth */
 #define AO_DEPTH_MIPS 5
@@ -32,6 +36,14 @@
 #define AO_NOISE_R2_X 0.75487766624669276005f
 #define AO_NOISE_R2_Y 0.5698402909980532659114f
 #define AO_OCCLUSION_TERM_SCALE 1.5f
+
+/* 1 on the last denoise pass, which writes the denoised image and restores the term scale. */
+static inline int ao_denoise_final(int pass) { return pass + 1 == AO_DENOISE_PASSES; }
+
+/* The blur beta of a denoise pass: the full beta on the last pass, a fifth of it on the others. */
+static inline float ao_denoise_beta(float blur_beta, int final_pass) {
+    return final_pass ? blur_beta : blur_beta / AO_DENOISE_BETA_DIVISOR;
+}
 
 /* The Hilbert index of a position in the tile: XeGTAO.h's HilbertIndex (XE_HILBERT_LEVEL 6) in uint. The tile
    repeats, so the position is taken modulo the width. */
@@ -157,37 +169,6 @@ static inline float ao_normal_blur_weight(float z_center, float z_neighbor) {
     if (!(z_center > 0.0f)) return 0.0f;
     const float w = 1.0f - fabsf(z_center - z_neighbor) / (AO_NORMAL_BLUR_DEPTH * z_center);
     return w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w);
-}
-
-/* The probe's reprojection in image space: from image NDC u of a scene pixel (scene_w, scene_h) to the scene
-   viewport's clip NDC (V), through the probe's reprojection, then back through V. V is affine in x and y, and z and w
-   stay. The frame before's viewport is taken as this frame's. The jitter goes as a direction. 0 on success, else
-   AO_IMAGE_REPROJECT_INPUT. */
-enum { AO_IMAGE_REPROJECT_OK = 0, AO_IMAGE_REPROJECT_INPUT = 101 };
-static inline int ao_image_reproject(const float reproject[16], const float jitter[2], const float viewport[4],
-                                     int scene_w, int scene_h, float image_reproject[16], float image_jitter[2]) {
-    if (reproject == NULL || jitter == NULL || viewport == NULL || image_reproject == NULL || image_jitter == NULL)
-        return AO_IMAGE_REPROJECT_INPUT;
-    if (scene_w < 1 || scene_h < 1) return AO_IMAGE_REPROJECT_INPUT;
-    if (!isfinite(viewport[0]) || !isfinite(viewport[1]) || !isfinite(viewport[2]) || !isfinite(viewport[3]))
-        return AO_IMAGE_REPROJECT_INPUT;
-    if (!(viewport[2] != 0.0f) || !(viewport[3] != 0.0f)) return AO_IMAGE_REPROJECT_INPUT;
-    const double a = (double)scene_w / (double)viewport[2];
-    const double s = (double)scene_h / (double)viewport[3];
-    const double tx = a - 2.0 * (double)viewport[0] / (double)viewport[2] - 1.0;
-    const double ty = s - 2.0 * (double)viewport[1] / (double)viewport[3] - 1.0;
-    /* row vectors: p x V, then x reproject, then x the inverse of V */
-    const double v[16] = {a, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, 0.0, 1.0};
-    const double vi[16] = {1.0 / a, 0.0, 0.0, 0.0, 0.0, 1.0 / s, 0.0, 0.0,
-                           0.0, 0.0, 1.0, 0.0, -tx / a, -ty / s, 0.0, 1.0};
-    double r[16], temp[16], m[16];
-    for (int i = 0; i < 16; i++) r[i] = (double)reproject[i];
-    temporal_multiply_d(v, r, temp);
-    temporal_multiply_d(temp, vi, m);
-    for (int i = 0; i < 16; i++) image_reproject[i] = (float)m[i];
-    image_jitter[0] = jitter[0] / (float)a;
-    image_jitter[1] = jitter[1] / (float)s;
-    return AO_IMAGE_REPROJECT_OK;
 }
 
 /* The frame's jitter in viewport NDC to the NDC of the AO source: jitter * viewport size / source size. A negative

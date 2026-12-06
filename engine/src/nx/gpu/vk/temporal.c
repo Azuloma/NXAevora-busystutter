@@ -636,7 +636,7 @@ void vk_temporal_multiply(const float a[16], const float b[16], float out[16]) {
 
 /* The clip of this frame to the clip of the frame before, from the camera's inverse and the kept matrix. out is the
    product in both cases; 1 when the frame before's matrix is known, which the first frame and a reset lack. The
-   motion pass and the AO both call it. */
+   motion pass calls it. */
 static int vk_temporal_reprojection(float out[16]) {
     if (out == NULL) return 0;
     vk_temporal_multiply(g_t.inverse, g_t.before, out);
@@ -644,7 +644,7 @@ static int vk_temporal_reprojection(float out[16]) {
 }
 
 /* 1 when the camera cut the screen's middle at a depth of ten moved by more than a quarter of the screen. The TAA
-   resolve and the AO both call it. */
+   resolve calls it. */
 static int vk_temporal_camera_cut(const float reproject[16]) {
     if (reproject == NULL) return 1;
     const float w = 0.01f * reproject[11] + reproject[15];
@@ -4066,8 +4066,8 @@ static void upscaler_start(void) {
 }
 
 /* What the AO reads of this frame, and no rule of its own: the scene colour and depth, the camera's projection
-   without the jitter, the viewport's depth range, the reprojection, this frame's jitter and the camera cut. 1 when
-   the scene, its camera and the projection are known; have_reproject tells whether a frame before exists. */
+   without the jitter, the viewport's depth range, this frame's jitter and the rectangle's gate. 1 when the scene, its
+   camera and the projection are known. */
 int vk_temporal_probe_read(VkAoProbe* out) {
     if (out == NULL) return 0;
     *out = (VkAoProbe){0};
@@ -4083,8 +4083,6 @@ int vk_temporal_probe_read(VkAoProbe* out) {
     out->viewport[1] = g_t.viewport.y;
     out->viewport[2] = g_t.viewport.width;
     out->viewport[3] = g_t.viewport.height;
-    out->have_reproject = vk_temporal_reprojection(out->reproject);
-    if (out->have_reproject) out->camera_cut = vk_temporal_camera_cut(out->reproject);
     {
         double jx, jy;
         frame_jitter(frame, &jx, &jy);

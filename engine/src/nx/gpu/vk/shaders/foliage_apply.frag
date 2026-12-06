@@ -7,7 +7,7 @@
 #version 450
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_light;
-layout(set = 0, binding = 0) uniform sampler2D u_albedo; // tex 4: linear RGB albedo, A the material byte
+layout(set = 0, binding = 0) uniform sampler2D u_albedo; // tex 4: RGB albedo, linear after the view's sRGB decode when the surface is sRGB; A the material byte
 layout(set = 0, binding = 1) uniform sampler2D u_normal; // 0x2C: the octahedral world normal
 layout(set = 0, binding = 2) uniform sampler2D u_depth;  // the scene depth, the raw value in R
 layout(set = 0, binding = 3) uniform sampler2D u_shadow; // the R8 sun mask, read only for the sun mask bit pixels, else the sun visibility is 1
