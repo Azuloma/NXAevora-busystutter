@@ -25,7 +25,8 @@
 #define AO_DENOISE_PASSES 3 /* the denoise passes of every mode, to average the fixed noise */
 /* The apply reads the denoised image, which the last pass writes only when its index is even: the count is odd. */
 _Static_assert(AO_DENOISE_PASSES % 2 == 1, "AO_DENOISE_PASSES must be odd for the apply to read the denoised image");
-#define AO_NOISE_INDEX 0    /* the fixed noise index of every mode */
+#define AO_NOISE_INDEX 0 /* the fixed noise index of every mode: the AO has no history and the TAA variance clip drops
+                            a per-frame noise, so a moving index gives a moving grain */
 #define AO_NORMAL_BLUR_DEPTH 0.02f /* the 3x3 normal blur's depth tolerance: 2% of the center depth */
 #define AO_DEPTH_MIPS 5
 /* The XeGTAO noise of the sample's SpatioTemporalNoise: the Hilbert index of a position in the 64 x 64 tile, 288
@@ -36,6 +37,9 @@ _Static_assert(AO_DENOISE_PASSES % 2 == 1, "AO_DENOISE_PASSES must be odd for th
 #define AO_NOISE_R2_X 0.75487766624669276005f
 #define AO_NOISE_R2_Y 0.5698402909980532659114f
 #define AO_OCCLUSION_TERM_SCALE 1.5f
+#define AO_BLUR_RADIUS 3        /* the taps each side of the centre of the wide AO blur, 7 taps */
+#define AO_BLUR_SIGMA 2.0f      /* the Gaussian sigma of the wide AO blur, in taps */
+#define AO_BLUR_DEPTH_REL 0.02f /* the depth stop of the wide AO blur: 2% of the centre depth times the tap */
 
 /* 1 on the last denoise pass, which writes the denoised image and restores the term scale. */
 static inline int ao_denoise_final(int pass) { return pass + 1 == AO_DENOISE_PASSES; }
@@ -43,6 +47,22 @@ static inline int ao_denoise_final(int pass) { return pass + 1 == AO_DENOISE_PAS
 /* The blur beta of a denoise pass: the full beta on the last pass, a fifth of it on the others. */
 static inline float ao_denoise_beta(float blur_beta, int final_pass) {
     return final_pass ? blur_beta : blur_beta / AO_DENOISE_BETA_DIVISOR;
+}
+
+/* The Gaussian spatial weight of tap i of the wide AO blur: exp(-i*i / (2 * sigma * sigma)). */
+static inline float ao_blur_spatial(int i) {
+    return expf(-(float)(i * i) / (2.0f * AO_BLUR_SIGMA * AO_BLUR_SIGMA));
+}
+
+/* The depth stop of tap i of the wide AO blur: 1 at the centre, else max(0, 1 - |zi - zc| / (rel * zc * |i|)). A
+   depth that gives no positive divisor, or a NaN, closes the tap. */
+static inline float ao_blur_depth(float zc, float zi, int i) {
+    if (i == 0) return 1.0f;
+    const int step = i < 0 ? -i : i;
+    const float denom = AO_BLUR_DEPTH_REL * zc * (float)step;
+    if (!(denom > 0.0f)) return 0.0f;
+    const float w = 1.0f - fabsf(zi - zc) / denom;
+    return w > 0.0f ? w : 0.0f;
 }
 
 /* The Hilbert index of a position in the tile: XeGTAO.h's HilbertIndex (XE_HILBERT_LEVEL 6) in uint. The tile

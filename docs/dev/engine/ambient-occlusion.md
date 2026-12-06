@@ -7,7 +7,7 @@
 
 The setting `ambient_occlusion` turns on the ambient occlusion pass of NXAevora Engine in the Vulkan renderer. The pass uses XeGTAO, an ambient occlusion method from Intel. It darkens corners, creases, and places where two surfaces meet. It reads the scene depth and the normal of each surface, and it multiplies its result into the lit scene colour. The pass runs after the game's lit draw, before the effects, the water, and the menus are drawn.
 
-The XeGTAO code is ported from upstream commit `a5b1686c7ea37788eeb3576b5be47f7c03db532c` under the MIT license. The apply pass and the fog fade are NXAevora's. The normal that comes from the game's G-buffer, with its blur, replaces the normal that XeGTAO takes from the depth. The changes are listed in [runtime-changes.md](../../build/runtime-changes.md).
+The XeGTAO code is ported from upstream commit `a5b1686c7ea37788eeb3576b5be47f7c03db532c` under the MIT license. The apply pass, the wide blur and the fog fade are NXAevora's. The normal that comes from the game's G-buffer, with its blur, replaces the normal that XeGTAO takes from the depth. The changes are listed in [runtime-changes.md](../../build/runtime-changes.md).
 
 ## Settings
 
@@ -31,11 +31,12 @@ The passes run in this order.
 1. The depth prefilter (`shaders/xegtao_prefilter.comp`) turns the scene depth into view depth. It writes five mip levels (`AO_DEPTH_MIPS`).
 2. The main pass (`shaders/xegtao_main.comp`) samples the horizons of each pixel with the slices and steps of the quality setting. It writes the AO term and the edges. It takes the normal as described in [The G-buffer normal and the blur](#the-g-buffer-normal-and-the-blur). The AO image has one 8 bit channel, so the main pass stores the term 1.5 times smaller (`AO_OCCLUSION_TERM_SCALE`), and the denoise pass restores it.
 3. The denoise pass (`shaders/xegtao_denoise.comp`) blurs the AO in `AO_DENOISE_PASSES` (3) passes, which alternate between two AO images. Each pass weights each neighbour by the edges, so the blur does not cross an edge. The passes before the last one blur with a fifth of the blur beta (`AO_DENOISE_BLUR_BETA`). The last pass uses the full beta, and it multiplies the term back by the occlusion term scale. The host writes the beta of each pass into the push constants. The helpers `ao_denoise_final` and `ao_denoise_beta` in `ao_math.h` give the last-pass flag and the beta of the pass.
-4. The apply pass (`shaders/ao_apply.frag`) reads the denoised AO. It reads the view depth of each AO texel from mip 0 of the depth prefilter, and it raises the AO value to a power and multiplies it into the lit scene colour. The power is `AO_FINAL_POWER` (2.2) times `ao_strength`. At the default strength of 0.40, the power is 0.88. The pass uses a blend that multiplies into the target, so it does not read the scene colour. Pixels with no geometry, which have a stored depth of 0, are not darkened. The fog fade of the next section is applied here too.
+4. The wide blur (`shaders/ao_blur.comp`) blurs the denoised AO once more. It runs in two passes. The first is horizontal, and it writes the first AO image. The second is vertical, and it writes the denoised AO image. The blur is a separable Gaussian of 7 taps. `AO_BLUR_RADIUS` (3) taps lie on each side of the centre, and `AO_BLUR_SIGMA` (2.0) is the Gaussian sigma in taps. The spatial weight of a tap at distance `i` is `exp(-i*i / (2 * sigma * sigma))`, as `ao_blur_spatial` in `ao_math.h` computes it. The blur reads the view depth from mip 0 of the depth prefilter, and it weights each tap by its depth, so the blur does not cross a depth edge. The depth weight of the centre is 1. For another tap, the weight falls linearly to 0 at a depth difference of `AO_BLUR_DEPTH_REL` (0.02) times the centre depth and times the distance of the tap in taps (`ao_blur_depth`). A tap whose depth gives no positive divisor, or a NaN, gets the weight 0.
+5. The apply pass (`shaders/ao_apply.frag`) reads the blurred AO. It reads the view depth of each AO texel from mip 0 of the depth prefilter, and it raises the AO value to a power and multiplies it into the lit scene colour. The power is `AO_FINAL_POWER` (2.2) times `ao_strength`. At the default strength of 0.40, the power is 0.88. The pass uses a blend that multiplies into the target, so it does not read the scene colour. Pixels with no geometry, which have a stored depth of 0, are not darkened. The fog fade of the next section is applied here too.
 
 The AO has no history, so a moving object leaves no trail.
 
-The noise index is fixed (`AO_NOISE_INDEX`, 0) in every anti-aliasing mode. A noise that changes each frame needs a temporal resolve that adds up the frames. The host TAA clamps its history to the colour range of the current frame's 3 x 3 neighbourhood, so a changing noise shows as a shimmer. A fixed noise, averaged by the 3 denoise passes, gives a stable picture.
+The noise index stays fixed (`AO_NOISE_INDEX`, 0) in every anti-aliasing mode. The AO has no history, and the TAA variance clip drops a noise that changes each frame. So a moving noise index gives a moving grain. The 3 denoise passes and the wide blur remove the fixed grain together. The denoise passes stay at 3 (`AO_DENOISE_PASSES`).
 
 With a temporal resolve (TAA or a temporal upscaler, seen as a non-zero frame jitter), the scene depth is drawn with the jitter. The main pass moves its view reconstruction by the same jitter. The jitter is scaled from the viewport to the AO source size (`ao_jitter_source` in `ao_math.h`).
 
@@ -79,9 +80,10 @@ The main pass then averages each normal with its 3 x 3 neighbours. A neighbour h
 - A ramp with no span and a floor of 0 stays at 0. The game's result for that case is not known.
 - On some draws, the game's lit shader skips its fog mix when a bit test on bank 3 element 121 holds. The AO fade does not test that bit, so the fade can apply on such a draw. The meaning of the bit is not known, and whether this shows in a run is not checked.
 - The sign of the view normal comes from reading the code. In the field, the AO was on the correct side, but no test checks the sign.
-- The host test `ao_math` in `engine/tests/ao_math.c` covers the constants, the jitter of the frame, the quality table, the fog factor, the normal decode, the view matrix, the normal blur, and the noise. The shaders and the GPU passes have no host test.
+- The host test `ao_math` in `engine/tests/ao_math.c` covers the constants, the jitter of the frame, the quality table, the fog factor, the normal decode, the view matrix, the normal blur, the noise, and the wide blur weights (`test_blur_spatial` and `test_blur_depth`, which cover a negative tap, a zero, negative or sky depth, and NaN). The shaders and the GPU passes have no host test.
 
 ## Current state
 
 - The pass is on only when `ambient_occlusion` is `1`. The default is `0`, which is off.
 - In a run of the game, the facets of the normal were gone, the AO was on the correct side, and the fog was not changed.
+- In user runs on 2026-12-06 in Jubilife Village, with SMAA and with TAA, the grain of the AO was much reduced.

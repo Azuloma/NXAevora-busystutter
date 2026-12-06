@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the NXAevora contributors
+// The wide edge-stopped blur of the ambient occlusion: a separable 7-tap Gaussian, stopped at a depth edge. The host
+// runs it horizontally then vertically after the XeGTAO denoise.
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D u_ao;    // the denoised AO
+layout(set = 0, binding = 1) uniform sampler2D u_depth; // the prefilter's mip 0: the AO texel's view depth
+layout(set = 0, binding = 2, r8) uniform image2D u_out;
+layout(push_constant) uniform AoBlurPush {
+    int Direction; // 0: horizontal, else vertical
+} pc;
+
+const int AO_BLUR_RADIUS = 3;          // ao_math.h's AO_BLUR_RADIUS
+const float AO_BLUR_SIGMA = 2.0;       // ao_math.h's AO_BLUR_SIGMA
+const float AO_BLUR_DEPTH_REL = 0.02;  // ao_math.h's AO_BLUR_DEPTH_REL
+
+// The Gaussian spatial weight of tap i: exp(-i*i / (2 * sigma * sigma)).
+float ao_blur_spatial(int i) { return exp(-float(i * i) / (2.0 * AO_BLUR_SIGMA * AO_BLUR_SIGMA)); }
+
+// The depth stop of tap i: 1 at the centre, else max(0, 1 - |zi - zc| / (rel * zc * |i|)). A depth that gives no
+// positive divisor, or a NaN, closes the tap.
+float ao_blur_depth(float zc, float zi, int i) {
+    if (i == 0) return 1.0;
+    float denom = AO_BLUR_DEPTH_REL * zc * float(abs(i));
+    if (!(denom > 0.0)) return 0.0;
+    float w = 1.0 - abs(zi - zc) / denom;
+    return w > 0.0 ? w : 0.0;
+}
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(u_ao, 0);
+    if (pix.x >= size.x || pix.y >= size.y) return;
+    ivec2 dir = pc.Direction == 0 ? ivec2(1, 0) : ivec2(0, 1);
+    float zc = texelFetch(u_depth, pix, 0).r;
+    float sum = 0.0;
+    float sum_weight = 0.0;
+    for (int i = -AO_BLUR_RADIUS; i <= AO_BLUR_RADIUS; ++i) {
+        ivec2 at = pix + dir * i;
+        if (at.x < 0 || at.y < 0 || at.x >= size.x || at.y >= size.y) continue;
+        float ws = ao_blur_spatial(i);
+        float wd = ao_blur_depth(zc, texelFetch(u_depth, at, 0).r, i);
+        sum += ws * wd * texelFetch(u_ao, at, 0).r;
+        sum_weight += ws * wd;
+    }
+    float value = sum_weight > 0.0 ? sum / sum_weight : texelFetch(u_ao, pix, 0).r;
+    imageStore(u_out, pix, vec4(clamp(value, 0.0, 1.0)));
+}

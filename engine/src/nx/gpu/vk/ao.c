@@ -16,7 +16,8 @@
 #include "nx/runtime/platform/log.h"
 
 #define AO_GROUP 16 /* threads of each compute pass, one texel a thread */
-#define AO_PIPELINE_COUNT 5 /* the pipelines ao_pipelines makes: prefilter, main, denoise, apply and apply mask */
+#define AO_PIPELINE_COUNT 6 /* the pipelines ao_pipelines makes: prefilter, main, denoise, blur, apply and apply mask */
+#define AO_LAYOUT_COUNT 5   /* the set and pipeline layouts: prefilter, main, denoise, blur and apply (both applies) */
 #define AO_DEPTH_FORMAT VK_FORMAT_R32_SFLOAT
 #define AO_AO_FORMAT VK_FORMAT_R8_UNORM
 #define AO_LOG_EVERY 600u
@@ -110,9 +111,9 @@ static struct {
     u64 skip_said[AO_SKIP_COUNT];
     u64 frames;
     AoImage depth_mips, ao, edges, denoised;
-    VkDescriptorSetLayout dsl_prefilter, dsl_main, dsl_denoise, dsl_apply;
-    VkPipelineLayout pl_prefilter, pl_main, pl_denoise, pl_apply;
-    VkPipeline prefilter, main_pass, denoise, apply, apply_mask;
+    VkDescriptorSetLayout dsl_prefilter, dsl_main, dsl_denoise, dsl_blur, dsl_apply;
+    VkPipelineLayout pl_prefilter, pl_main, pl_denoise, pl_blur, pl_apply;
+    VkPipeline prefilter, main_pass, denoise, blur, apply, apply_mask;
     VkFormat apply_format;
     VkSampler point;
     AoFog fog;
@@ -138,6 +139,12 @@ typedef struct {
     float denoise_beta;
 } AoDenoisePush;
 _Static_assert(sizeof(AoDenoisePush) == 104, "the denoise push is 104 bytes");
+
+/* the wide blur's push block: 0 runs the horizontal pass, else the vertical one */
+typedef struct {
+    int32_t direction;
+} AoBlurPush;
+_Static_assert(sizeof(AoBlurPush) == 4, "the blur push is 4 bytes");
 
 typedef struct {
     float depth[4];    /* DepthUnpackConsts x and y, the strength's power, 1 at half size */
@@ -556,12 +563,12 @@ static void ao_pipeline_retire(VkPipeline pipe) {
    in flight. */
 typedef struct {
     VkSampler sampler;
-    VkDescriptorSetLayout dsl[4];
-    VkPipelineLayout pl[4];
+    VkDescriptorSetLayout dsl[AO_LAYOUT_COUNT];
+    VkPipelineLayout pl[AO_LAYOUT_COUNT];
 } AoHold;
 
 static void ao_hold_destroy(AoHold* hold) {
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < AO_LAYOUT_COUNT; ++i) {
         if (hold->pl[i]) vkDestroyPipelineLayout(g_vk.dev, hold->pl[i], NULL);
         if (hold->dsl[i]) vkDestroyDescriptorSetLayout(g_vk.dev, hold->dsl[i], NULL);
     }
@@ -585,16 +592,17 @@ static void ao_objects_drop(void) {
     ao_pipeline_retire(g_ao.prefilter);
     ao_pipeline_retire(g_ao.main_pass);
     ao_pipeline_retire(g_ao.denoise);
+    ao_pipeline_retire(g_ao.blur);
     ao_pipeline_retire(g_ao.apply);
     ao_pipeline_retire(g_ao.apply_mask);
-    g_ao.prefilter = g_ao.main_pass = g_ao.denoise = g_ao.apply = g_ao.apply_mask = VK_NULL_HANDLE;
+    g_ao.prefilter = g_ao.main_pass = g_ao.denoise = g_ao.blur = g_ao.apply = g_ao.apply_mask = VK_NULL_HANDLE;
     g_ao.apply_format = VK_FORMAT_UNDEFINED;
     *hold = (AoHold){.sampler = g_ao.point,
-                     .dsl = {g_ao.dsl_prefilter, g_ao.dsl_main, g_ao.dsl_denoise, g_ao.dsl_apply},
-                     .pl = {g_ao.pl_prefilter, g_ao.pl_main, g_ao.pl_denoise, g_ao.pl_apply}};
+                     .dsl = {g_ao.dsl_prefilter, g_ao.dsl_main, g_ao.dsl_denoise, g_ao.dsl_blur, g_ao.dsl_apply},
+                     .pl = {g_ao.pl_prefilter, g_ao.pl_main, g_ao.pl_denoise, g_ao.pl_blur, g_ao.pl_apply}};
     g_ao.point = VK_NULL_HANDLE;
-    g_ao.dsl_prefilter = g_ao.dsl_main = g_ao.dsl_denoise = g_ao.dsl_apply = VK_NULL_HANDLE;
-    g_ao.pl_prefilter = g_ao.pl_main = g_ao.pl_denoise = g_ao.pl_apply = VK_NULL_HANDLE;
+    g_ao.dsl_prefilter = g_ao.dsl_main = g_ao.dsl_denoise = g_ao.dsl_blur = g_ao.dsl_apply = VK_NULL_HANDLE;
+    g_ao.pl_prefilter = g_ao.pl_main = g_ao.pl_denoise = g_ao.pl_blur = g_ao.pl_apply = VK_NULL_HANDLE;
     vk_defer_call(ao_hold_destroy_deferred, hold);
 }
 
@@ -623,6 +631,9 @@ static int ao_pipelines(VkFormat scene_format) {
         const VkDescriptorType denoise_types[3] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+        const VkDescriptorType blur_types[3] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
         const VkDescriptorType apply_types[4] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -632,7 +643,8 @@ static int ao_pipelines(VkFormat scene_format) {
         made.dsl[1] = ao_dsl_make(main_types, 5);
         made.dsl[2] = ao_dsl_make(denoise_types, 3);
         made.dsl[3] = ao_dsl_make(apply_types, 4);
-        if (!made.dsl[0] || !made.dsl[1] || !made.dsl[2] || !made.dsl[3]) {
+        made.dsl[4] = ao_dsl_make(blur_types, 3);
+        if (!made.dsl[0] || !made.dsl[1] || !made.dsl[2] || !made.dsl[3] || !made.dsl[4]) {
             ao_pipe_set_drop(&made);
             return 0;
         }
@@ -640,7 +652,8 @@ static int ao_pipelines(VkFormat scene_format) {
         made.pl[1] = ao_pl_make(made.dsl[1], VK_SHADER_STAGE_COMPUTE_BIT, sizeof(AoPortPush));
         made.pl[2] = ao_pl_make(made.dsl[2], VK_SHADER_STAGE_COMPUTE_BIT, sizeof(AoDenoisePush));
         made.pl[3] = ao_pl_make(made.dsl[3], VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(AoApplyPush));
-        if (!made.pl[0] || !made.pl[1] || !made.pl[2] || !made.pl[3]) {
+        made.pl[4] = ao_pl_make(made.dsl[4], VK_SHADER_STAGE_COMPUTE_BIT, sizeof(AoBlurPush));
+        if (!made.pl[0] || !made.pl[1] || !made.pl[2] || !made.pl[3] || !made.pl[4]) {
             ao_pipe_set_drop(&made);
             return 0;
         }
@@ -649,21 +662,26 @@ static int ao_pipelines(VkFormat scene_format) {
         made.pipe[2] = ao_compute_make(made.pl[2], xegtao_denoise_spv, xegtao_denoise_spv_size);
         made.pipe[3] = ao_apply_make(made.pl[3], scene_format, 0);
         made.pipe[4] = ao_apply_make(made.pl[3], scene_format, 1);
-        if (!made.pipe[0] || !made.pipe[1] || !made.pipe[2] || !made.pipe[3] || !made.pipe[4]) {
+        made.pipe[5] = ao_compute_make(made.pl[4], ao_blur_spv, ao_blur_spv_size);
+        if (!made.pipe[0] || !made.pipe[1] || !made.pipe[2] || !made.pipe[3] || !made.pipe[4] ||
+            !made.pipe[5]) {
             ao_pipe_set_drop(&made);
             return 0;
         }
         g_ao.dsl_prefilter = made.dsl[0];
         g_ao.dsl_main = made.dsl[1];
         g_ao.dsl_denoise = made.dsl[2];
+        g_ao.dsl_blur = made.dsl[4];
         g_ao.dsl_apply = made.dsl[3];
         g_ao.pl_prefilter = made.pl[0];
         g_ao.pl_main = made.pl[1];
         g_ao.pl_denoise = made.pl[2];
+        g_ao.pl_blur = made.pl[4];
         g_ao.pl_apply = made.pl[3];
         g_ao.prefilter = made.pipe[0];
         g_ao.main_pass = made.pipe[1];
         g_ao.denoise = made.pipe[2];
+        g_ao.blur = made.pipe[5];
         g_ao.apply = made.pipe[3];
         g_ao.apply_mask = made.pipe[4];
         g_ao.apply_format = scene_format;
@@ -850,7 +868,25 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
                             .denoise_beta = ao_denoise_beta(consts->DenoiseBlurBeta, final)};
         ao_dispatch(cb, g_ao.denoise, g_ao.pl_denoise, set, &dp, sizeof dp, aw, ah);
     }
-    /* 4. the apply into the scene colour, at the scene's size: the denoise output is read directly */
+    /* 4. the wide blur after the denoise: horizontal into ao, then vertical into denoised, a 7-tap depth-stopped
+       Gaussian */
+    const VkDescriptorType blur_types[3] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                            VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+    for (int dir = 0; dir < 2; ++dir) {
+        AoImage* in = dir == 0 ? &g_ao.denoised : &g_ao.ao;
+        AoImage* out = dir == 0 ? &g_ao.ao : &g_ao.denoised;
+        ao_use_sampled(cb, in, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        ao_use_sampled(cb, &g_ao.depth_mips, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        ao_use_storage(cb, out);
+        const VkImageView blur_views[3] = {in->mips[0], g_ao.depth_mips.mips[0], out->mips[0]};
+        set = ao_set_make(g_ao.dsl_blur);
+        if (!set) return 0;
+        ao_set_write(set, blur_types, blur_views, 3);
+        const AoBlurPush bp = {.direction = dir};
+        ao_dispatch(cb, g_ao.blur, g_ao.pl_blur, set, &bp, sizeof bp, aw, ah);
+    }
+    /* 5. the apply into the scene colour, at the scene's size: the blur's output is read directly */
     ao_use_sampled(cb, &g_ao.denoised, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
     /* the apply reads the AO texel's view depth in the prefilter's mip 0, already shader-read */
     vk_barrier(cb, g_ao.depth_mips.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -913,7 +949,7 @@ static int ao_record(const VkAoProbe* probe, int aw, int ah, int half, const AoC
     rec_CmdPushConstants(cb, g_ao.pl_apply, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ap, &ap);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
-    /* 5. the scene colour changed, and the game's next draw sets its state again */
+    /* 6. the scene colour changed, and the game's next draw sets its state again */
     vk_surf_wrote(scene);
     vk_rt_drawn(scene);
     vk_render_forget_state();

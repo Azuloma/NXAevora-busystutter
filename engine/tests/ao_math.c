@@ -270,14 +270,57 @@ static void test_noise(void) {
 /* The term scale that the main pass divides by and the final denoise multiplies (XeGTAO.h:114). */
 static void test_occlusion_term_scale(void) { assert(AO_OCCLUSION_TERM_SCALE == 1.5f); }
 
-/* The denoise beta and final flag: the last pass keeps the full beta and the others divide it by 5; only the last
-   pass is final. */
-static void test_denoise_beta(void) {
+/* The denoise passes: the count is 3, only the last one is final, and it keeps the full beta while the others a fifth
+   of it. A fifth of 1.2 is 0.24. */
+static void test_denoise_passes(void) {
     const float tol = 1e-6f;
-    assert(fabs((double)ao_denoise_beta(1.2f, 0) - 1.2 / 5.0) <= tol);
-    assert(fabs((double)ao_denoise_beta(1.2f, 1) - 1.2) <= tol);
-    for (int pass = 0; pass < AO_DENOISE_PASSES; ++pass)
-        assert(ao_denoise_final(pass) == (pass == AO_DENOISE_PASSES - 1));
+    assert(AO_DENOISE_PASSES == 3);
+    const float want_beta[3] = {0.24f, 0.24f, 1.2f};
+    for (int pass = 0; pass < AO_DENOISE_PASSES; ++pass) {
+        const int final = pass == 2;
+        assert(ao_denoise_final(pass) == final);
+        assert(fabs((double)ao_denoise_beta(1.2f, final) - (double)want_beta[pass]) <= tol);
+    }
+}
+
+/* The noise index is fixed in every mode, with and without the host TAA. */
+static void test_noise_index(void) {
+    float m[16];
+    AoConstants c;
+    const float zero_jitter[2] = {0.0f, 0.0f};
+    game_projection(0.1, 5000.0, 50.0 * 3.14159265358979323846 / 180.0, 16.0 / 9.0, m);
+    const int temporal[2] = {0, 1};
+    for (int i = 0; i < 2; ++i) {
+        assert(ao_constants(m, 0.0f, 1.0f, 2560, 1440, 0.5f, 1.0f, temporal[i], zero_jitter, &c) ==
+               TEMPORAL_PROJECTION_OK);
+        assert(c.NoiseIndex == AO_NOISE_INDEX);
+    }
+    assert(AO_NOISE_INDEX == 0);
+}
+
+/* The spatial weights of the wide blur: 1 at the centre, exp(-0.125) at 1 and exp(-1.125) at 3, symmetric in i. */
+static void test_blur_spatial(void) {
+    assert(ao_blur_spatial(0) == 1.0f);
+    assert(fabs((double)ao_blur_spatial(1) - 0.8824969) <= 1e-4);
+    assert(fabs((double)ao_blur_spatial(3) - 0.3246525) <= 1e-4);
+    assert(ao_blur_spatial(-1) == ao_blur_spatial(1));
+    assert(ao_blur_spatial(-3) == ao_blur_spatial(3));
+    assert(AO_BLUR_RADIUS == 3);
+}
+
+/* The depth stop of the wide blur at a centre depth of 10: 1 - |zi - zc| / (0.02 * 10 * |i|), floored at 0. */
+static void test_blur_depth(void) {
+    assert(ao_blur_depth(10.0f, 10.0f, 1) == 1.0f);
+    assert(fabs((double)ao_blur_depth(10.0f, 10.1f, 1) - 0.5) <= 1e-4);
+    assert(fabs((double)ao_blur_depth(10.0f, 10.1f, 3) - 0.8333) <= 1e-4);
+    assert(ao_blur_depth(10.0f, 10.5f, 1) == 0.0f);
+    assert(fabs((double)ao_blur_depth(10.0f, 9.9f, 1) - 0.5) <= 1e-4);
+    assert(ao_blur_depth(10.0f, 10.0f, 0) == 1.0f);
+    assert(fabs((double)ao_blur_depth(10.0f, 10.1f, -1) - 0.5) <= 1e-4); /* a tap left of the centre */
+    assert(ao_blur_depth(0.0f, 10.0f, 1) == 0.0f);    /* no positive depth: the tap closes */
+    assert(ao_blur_depth(-1.0f, 10.0f, 1) == 0.0f);
+    assert(ao_blur_depth(5000.0f, 10.0f, 1) == 0.0f); /* sky next to the foreground */
+    assert(ao_blur_depth(10.0f, NAN, 1) == 0.0f);     /* a NaN depth closes the tap */
 }
 
 static void test_quality(void) {
@@ -746,8 +789,11 @@ int main(void) {
     test_normal_blur_weight();
     test_hilbert_index();
     test_noise();
+    test_noise_index();
     test_occlusion_term_scale();
-    test_denoise_beta();
+    test_denoise_passes();
+    test_blur_spatial();
+    test_blur_depth();
     puts("ao_math: ok");
     return 0;
 }
