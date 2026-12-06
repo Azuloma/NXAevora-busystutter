@@ -23,6 +23,8 @@ The settings are in `engine/src/nx/runtime/settings.txt`. The pass reads them at
 
 The hook sees each draw of the frame, after the AO hook. When a draw uses the game's lit fragment program, the hook captures its inputs: the albedo, the normal and the sun shadow mask surfaces, the depth, the sun direction, colour and intensity, the world matrix, and the camera point. The constant banks must be long enough for these values. Bank 1 needs 4 bytes, bank 3 needs 2400 bytes, and bank 4 needs 320 bytes.
 
+The hook keeps one capture for each frame: the first lit draw of the frame that passes all checks. A lit draw that fails a check does not stop a later lit draw of the frame from being tried. The capture keeps the GPU addresses of colour target 0 and of the depth. The addresses are compared as they are, so a zero address matches only a zero address. A later lit draw with other addresses does not replace the capture. The hook counts it as `other_lit`, and it writes one log line about it at most once in each stats period.
+
 When a later draw in a later pass uses the same colour target 0 and the same depth as the captured lit draw, the hook records the foliage pass before that draw. A frame gets at most one pass. The pass draws one triangle that covers the scene. It ends the game's open render pass, and the game's next draw sets its state again.
 
 When a frame gets no pass, the hook writes one line with the reason, and it writes a new line only when the reason changes. The reasons are these.
@@ -35,9 +37,11 @@ When a frame gets no pass, the hook writes one line with the reason, and it writ
 - A pipeline, a surface view, or a descriptor set could not be made.
 - No later pass used the captured colour target and depth.
 
+The objects of the pass are released when the setting goes off, and at the renderer's state reset. The hook does this at the next draw that it sees. The next enable makes the objects again. The rule for the deferred release, and for a release without memory, is in [The objects and their lifetime](ambient-occlusion.md#the-objects-and-their-lifetime).
+
 ## The pixel selection and the sun visibility
 
-The game's albedo target (tex 4) holds the albedo in its colour channels, and a material value in its alpha byte. The pass takes the low six bits of that byte as the material id. The leaves have the ids 13, 17, and 18. The grass has the ids 15 and 19. The pass changes no pixel with another id. A leaf has the class weight 1.0 (`FOLIAGE_LEAF_WEIGHT`), and grass has the class weight 0.7 (`FOLIAGE_GRASS_WEIGHT`). A pixel with no geometry has a depth of 0, and the pass does not change it.
+The game's albedo target (tex 4) holds the albedo in its colour channels, and a material value in its alpha byte. When the albedo surface is an sRGB surface, the pass reads its colour channels through an sRGB view, so the albedo that the light uses is linear. The pass takes the low six bits of that byte as the material id. The leaves have the ids 13, 17, and 18. The grass has the ids 15 and 19. The pass changes no pixel with another id. A leaf has the class weight 1.0 (`FOLIAGE_LEAF_WEIGHT`), and grass has the class weight 0.7 (`FOLIAGE_GRASS_WEIGHT`). A pixel with no geometry has a depth of 0, and the pass does not change it.
 
 The game writes its sun shadow mask (slot `0xC`) only for the pixels whose material byte has bit 1 (value 2) set. The other texels keep the values of earlier frames. The game's lit shader reads the mask only for those pixels, and it uses a sun visibility of 1.0 for the others. The pass does the same. Before this rule, old frames stayed visible on the leaves. When the mask and the depth differ in size, the pass maps the centre of each pixel to the mask texel that covers it.
 
@@ -57,7 +61,7 @@ The `visibility` term is the sun shadow mask for the pixels with bit 1 set, and 
 
 ## The stats line and the debug views
 
-Every 300 presented frames (`FOLIAGE_STATS_PERIOD_FRAMES`), the hook writes one line that starts with `foliage: stats`. The line gives the presented frames, the lit draws, the captures, the injections, the frames with a capture and no injection, the last skip reason, the sun intensity and colour, and the strength. The counts start again after each line, and they stay at zero while the setting is off. A line about the shadow input names its slot, size, and format. The hook writes it once for each change of that surface, and at most once in each period.
+Every 300 presented frames (`FOLIAGE_STATS_PERIOD_FRAMES`), the hook writes one line that starts with `foliage: stats`. The line gives the presented frames, the lit draws, the captures, the injections, the frames with a capture and no injection, the later lit draws with another colour 0 or depth (`other_lit`), the last skip reason, the sun intensity and colour, and the strength. The counts start again after each line, and they stay at zero while the setting is off. A line about the shadow input names its slot, size, and format. The hook writes it once for each change of that surface, and at most once in each period.
 
 The debug views replace the scene colour with a grey value. The debug pass has no blend, and it writes the colour channels only, so the alpha of the scene stays.
 
@@ -73,7 +77,7 @@ The debug pass draws every pixel of the scene, not only the leaves and the grass
 - The pass applies no fog fade. The AO pass fades its result with the fog of the lit draw, as [the fog fade](ambient-occlusion.md#the-fog-fade) describes. The foliage light is added after the lit draw's fog, and the pass does not fade it with that fog. Whether this shows in a run is not checked.
 - The camera direction uses the camera point from bank 4. The AO pass uses the same word as the reference point of its fog fade. It is not proven that this word is the camera position, as the AO spec states.
 - The grass gets almost no back light, because its normal is a constant up normal.
-- The host test `foliage_math` in `engine/tests/foliage_math.c` covers the masks, the material id, the class weights, the viewport check, the bank sizes, the sun vector, the injection rule, the stats period, the light check, and the debug mode. The shader and the GPU passes have no host test.
+- The host test `foliage_math` in `engine/tests/foliage_math.c` covers the masks, the material id, the class weights, the viewport check, the bank sizes, the sun vector, the injection rule, the capture compare, the stats period, the light check, and the debug mode. The shader and the GPU passes have no host test.
 
 ## Current state
 

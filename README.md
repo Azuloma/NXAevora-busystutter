@@ -52,24 +52,31 @@ Windows x64 is currently the primary development target, with Linux x64 developm
 ### Implemented features
 ・Native NVN processing that bypasses the command stream built by the library (complete, now in the maintenance phase with bug fixes)
 
-・FXAA and SMAA anti-aliasing
-
-・Bilinear and bicubic scaling
+・An accurate dynamic FPS patch (now in the maintenance phase, with changes limited to bug fixes)
 
 ・Native mouse camera controls (currently in testing, with fixes planned under roadmap item 9)
 
-・An accurate dynamic FPS patch (now in the maintenance phase, with changes limited to bug fixes)
+・FXAA, SMAA and TAA anti-aliasing
 
-・Temporal anti-aliasing (TAA) (EXPERIMENTAL)
+・Bilinear and bicubic scaling
+
+・Intel Xe Ground Truth Ambient Occlusion (XeGTAO) support
+
+・Implementation of Subsurface Scattering (SSS)
+
+・Implementation of Volumetric Fog
 
 ・DLSS, FSR3.1, and XeSS AI upscaling technologies (EXPERIMENTAL)
 
 ### Planned features
-・Intel Xe Ground Truth Ambient Occlusion (XeGTAO) support
 
-・HDR10 support
+・Implementation of volumetric lighting (including god rays)
 
+・Implementation of Screen-Space Global Illumination (SSGI)
 
+・Implementation of contact shadows
+
+・Support for ray-tracing features, including ray-traced shadows, RTGI, and RTAO
 
 ・Support for adjusting various LoD distances and draw distances
 
@@ -80,6 +87,8 @@ Windows x64 is currently the primary development target, with Linux x64 developm
 ・Improvements to screen-space reflections (SSR)
 
 ・Enhanced bloom
+
+・HDR10 support
 
 <br>The list of the changes in the runtime is in [docs/build/runtime-changes.md](docs/build/runtime-changes.md). 
 
