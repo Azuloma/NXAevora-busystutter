@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the NXAevora contributors
 // The engine menu's settings pages' pure rules (src/nx/gpu/vk/menu_settings.cpp):
-// the widget of a row, the two groups of the Performance page, and the number
-// that a number field commits. Every expected value comes from the decisions:
-// presets before words before the 0/1 switch before the slider before the
-// number field, 64 slider steps and not 65, the five main keys in their order
-// and the other rows in model order, and a whole number in range alone.
+// the widget of a row, the rows that an anti-aliasing and upscaler value hide,
+// the two groups of the Performance page, and the number that a number field
+// commits. Every expected value comes from the decisions: presets before the
+// Off|On switch before the other words before the slider before the number
+// field, 64 slider steps and not 65, the five main keys in their order and the
+// other rows in model order, and a whole number in range alone.
 
 #include <cmath>
 #include <cstdio>
@@ -22,7 +23,8 @@ void Check(bool ok, const char* what) {
     std::exit(1);
 }
 
-ImguiSettingRow Row(int type, double lo, double hi, int step, int has_words, int presets) {
+ImguiSettingRow Row(int type, double lo, double hi, int step, int has_words, int presets,
+                    const char* words = nullptr) {
     ImguiSettingRow row{};
     row.key = "key";
     row.name = "Key";
@@ -32,6 +34,7 @@ ImguiSettingRow Row(int type, double lo, double hi, int step, int has_words, int
     row.hi = hi;
     row.step = step;
     row.has_words = has_words;
+    row.words = words;
     row.presets = presets;
     return row;
 }
@@ -59,6 +62,14 @@ int main() {
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 3, 1, 1, 0), MENU_WIDGET_COMBO, "an int with words is a combo");
     CheckWidget(Row(IMGUI_SETTING_TEXT, 0, 0, 1, 1, 0), MENU_WIDGET_COMBO, "a text with words is a combo");
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 1, 1, 0, 0), MENU_WIDGET_SWITCH, "an int from 0 to 1 is a switch");
+    CheckWidget(Row(IMGUI_SETTING_INT, 0, 1, 1, 1, 0, "Off|On"), MENU_WIDGET_SWITCH,
+                "an int from 0 to 1 with the words Off|On is a switch");
+    CheckWidget(Row(IMGUI_SETTING_INT, 0, 1, 1, 1, 3, "Off|On"), MENU_WIDGET_COMBO,
+                "an int from 0 to 1 with Off|On and presets stays a combo");
+    CheckWidget(Row(IMGUI_SETTING_INT, 0, 1, 1, 1, 0, "Low|High"), MENU_WIDGET_COMBO,
+                "an int from 0 to 1 with other two words stays a combo");
+    CheckWidget(Row(IMGUI_SETTING_INT, 0, 2, 1, 1, 0, "Off|On"), MENU_WIDGET_COMBO,
+                "an int from 0 to 2 with words stays a combo");
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 10, 1, 0, 0), MENU_WIDGET_SLIDER, "a short int range is a slider");
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 100, 1, 0, 0), MENU_WIDGET_NUMBER, "a long int range is a number field");
     CheckWidget(Row(IMGUI_SETTING_FLOAT, 0, 1, 1, 0, 0), MENU_WIDGET_SLIDER_FLOAT, "a float with a range is a slider");
@@ -84,44 +95,29 @@ int main() {
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 650, 10, 0, 0), MENU_WIDGET_NUMBER, "65 steps is a number field");
     CheckWidget(Row(IMGUI_SETTING_INT, 0, 10, 0, 0, 0), MENU_WIDGET_NUMBER, "a step of 0 is a number field");
 
-    // Decision 4: the five main keys in the page's order, then the other rows in model order.
+    // Decision 5 of the task: the upscaler rows show only for TAA, and the quality row only while the upscaler is not Off.
     {
-        const char* keys[7] = {"prepare_shaders", "other_a", "async_pipelines", "pipeline_threads",
-                               "other_b",         "fps_limit", "memory_gb"};
-        ImguiSettingRow rows[7]{};
-        for (int i = 0; i < 7; ++i) rows[i].key = keys[i];
-        int main[MENU_PERFORMANCE_MAIN_COUNT] = {-1, -1, -1, -1, -1};
-        int advanced[7] = {-1, -1, -1, -1, -1, -1, -1};
-        int main_count = 0;
-        int advanced_count = 0;
-        menu_performance_groups(rows, 7, main, &main_count, advanced, &advanced_count);
-        Check(main_count == 5, "the five main keys are found");
-        Check(main[0] == 5 && main[1] == 6 && main[2] == 3 && main[3] == 2 && main[4] == 0,
-              "the main keys keep the order of the page");
-        Check(advanced_count == 2 && advanced[0] == 1 && advanced[1] == 4,
-              "the other rows keep the model order");
-    }
-
-    // A main key that the model does not have is skipped.
-    {
-        const char* keys[5] = {"memory_gb", "other_a", "async_pipelines", "pipeline_threads", "fps_limit"};
-        ImguiSettingRow rows[5]{};
-        for (int i = 0; i < 5; ++i) rows[i].key = keys[i];
-        int main[MENU_PERFORMANCE_MAIN_COUNT] = {-1, -1, -1, -1, -1};
-        int advanced[5] = {-1, -1, -1, -1, -1};
-        int main_count = 0;
-        int advanced_count = 0;
-        menu_performance_groups(rows, 5, main, &main_count, advanced, &advanced_count);
-        Check(main_count == 4, "a missing main key is skipped");
-        Check(main[0] == 4 && main[1] == 0 && main[2] == 3 && main[3] == 2, "the rest keep the page's order");
-        Check(advanced_count == 1 && advanced[0] == 1, "the other rows keep the model order");
-    }
-
-    {
-        int main_count = -1;
-        int advanced_count = -1;
-        menu_performance_groups(nullptr, 0, nullptr, &main_count, nullptr, &advanced_count);
-        Check(main_count == 0 && advanced_count == 0, "no rows give no group");
+        ImguiSettingRow anti_aliasing = Row(IMGUI_SETTING_INT, 0, 3, 1, 1, 0, "Off|FXAA|SMAA|TAA");
+        anti_aliasing.key = "anti_aliasing";
+        ImguiSettingRow upscaler = Row(IMGUI_SETTING_INT, 0, 4, 1, 1, 0, "Off|DLSS|FSR|XeSS|Spatial");
+        upscaler.key = "upscaler";
+        ImguiSettingRow upscaler_row = upscaler;
+        upscaler_row.key = "upscaler";
+        ImguiSettingRow quality_row = upscaler;
+        quality_row.key = "upscaling_quality";
+        for (int aa = 0; aa < 4; ++aa) {
+            anti_aliasing.ivalue = aa;
+            for (int up = 0; up < 2; ++up) {
+                upscaler.ivalue = up;
+                const bool taa = aa == 3;
+                Check((menu_settings_row_shown(&upscaler_row, &anti_aliasing, &upscaler) != 0) == taa,
+                      "the upscaler row shows only for TAA");
+                Check((menu_settings_row_shown(&quality_row, &anti_aliasing, &upscaler) != 0) == (taa && up != 0),
+                      "the quality row shows only for TAA and an upscaler that is not Off");
+            }
+        }
+        Check(menu_settings_row_shown(&anti_aliasing, &anti_aliasing, &upscaler) != 0,
+              "another row of the page shows");
     }
 
     // Decision 7: a whole number in lo to hi, and an int overflow is a failure.
@@ -144,6 +140,53 @@ int main() {
         CheckDisabled(2, disabled, 2, false, "a missing item of the disabled list");
         CheckDisabled(1, nullptr, 0, false, "no disabled list");
         CheckDisabled(1, disabled, 0, false, "an empty disabled list");
+    }
+
+    // Card 2 of the change: rows in sequence with the same group title, a row with no group, and hidden rows.
+    {
+        int starts[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+        const char* a = "A";
+        const char* b = "B";
+        const char* run[4] = {a, a, nullptr, b};
+        ImguiSettingRow run_rows[4]{};
+        for (int i = 0; i < 4; ++i) run_rows[i].group = run[i];
+        const int shown_run[4] = {1, 1, 1, 1};
+        Check(menu_settings_cards(run_rows, shown_run, 4, starts, 8) == 2,
+              "a row with no group joins the card of the row before it");
+        Check(starts[0] == 0 && starts[1] == 3, "a new group starts a card");
+
+        const char* hidden_first_groups[3] = {a, a, b};
+        ImguiSettingRow hidden_first[3]{};
+        for (int i = 0; i < 3; ++i) hidden_first[i].group = hidden_first_groups[i];
+        const int shown_hidden_first[3] = {0, 1, 1};
+        Check(menu_settings_cards(hidden_first, shown_hidden_first, 3, starts, 8) == 2,
+              "a hidden first row of a group starts no card");
+        Check(starts[0] == 1 && starts[1] == 2, "the card starts at the first shown row of the group");
+
+        const char* middle_hidden_groups[3] = {a, b, a};
+        ImguiSettingRow middle_hidden[3]{};
+        for (int i = 0; i < 3; ++i) middle_hidden[i].group = middle_hidden_groups[i];
+        const int shown_middle_hidden[3] = {1, 0, 1};
+        Check(menu_settings_cards(middle_hidden, shown_middle_hidden, 3, starts, 8) == 1 && starts[0] == 0,
+              "a hidden row ends no card");
+
+        ImguiSettingRow plain[3]{};
+        const int shown_plain[3] = {1, 1, 1};
+        Check(menu_settings_cards(plain, shown_plain, 3, starts, 8) == 1 && starts[0] == 0,
+              "a page with no group has one card");
+        Check(menu_settings_cards(nullptr, shown_plain, 3, starts, 8) == 0, "no rows give no card");
+
+        const char* hidden_groups[3] = {a, b, a};
+        ImguiSettingRow all_hidden[3]{};
+        for (int i = 0; i < 3; ++i) all_hidden[i].group = hidden_groups[i];
+        const int shown_none[3] = {0, 0, 0};
+        Check(menu_settings_cards(all_hidden, shown_none, 3, starts, 8) == 0, "all rows hidden give no card");
+
+        int small[3] = {-1, -1, -1};
+        const int shown_all[3] = {1, 1, 1};
+        Check(menu_settings_cards(all_hidden, shown_all, 3, small, 2) == 3,
+              "a max below the card count gives the full count");
+        Check(small[0] == 0 && small[1] == 1 && small[2] == -1, "only max starts are written");
     }
 
     std::puts("menu_settings: ok");

@@ -15,13 +15,6 @@ Theme g_theme{};
 ImGuiStyle g_base_style{};
 bool g_base_ready = false;
 
-ImU32 RoleColor(uint32_t argb, float alpha) {
-    const float a = std::clamp(alpha, 0.0f, 1.0f) * static_cast<float>(AlphaFromArgb(argb)) / 255.0f;
-    return IM_COL32(static_cast<int>(RedFromArgb(argb)), static_cast<int>(GreenFromArgb(argb)),
-                    static_cast<int>(BlueFromArgb(argb)),
-                    static_cast<int>(std::round(a * 255.0f)));
-}
-
 ImU32 Blend(ImU32 container, ImU32 on_color, float amount) {
     const auto channel = [](ImU32 color, int shift) {
         return static_cast<float>((color >> shift) & 0xFFu);
@@ -42,6 +35,7 @@ void ApplyStyleSizes(ImGuiStyle& style, float scale) {
     style.IndentSpacing = 16.0f;
     style.ScrollbarSize = 10.0f;
     style.GrabMinSize = 20.0f;
+    style.DisabledAlpha = kDisabledAlpha;
 
     style.WindowRounding = kCornerLargePx;
     style.ChildRounding = kCornerMediumPx;
@@ -82,7 +76,8 @@ void ApplyColors(ImGuiStyle& style, const Scheme& c) {
     const ImU32 transparent = IM_COL32(0, 0, 0, 0);
 
     style.Colors[ImGuiCol_Text] = ImGui::ColorConvertU32ToFloat4(on_surface);
-    style.Colors[ImGuiCol_TextDisabled] = ImGui::ColorConvertU32ToFloat4(RoleColor(c.on_surface, 0.38f));
+    // DisabledAlpha supplies the 0.38: an opaque role here does not multiply to a lower value.
+    style.Colors[ImGuiCol_TextDisabled] = ImGui::ColorConvertU32ToFloat4(on_surface);
     style.Colors[ImGuiCol_WindowBg] = ImGui::ColorConvertU32ToFloat4(surface);
     style.Colors[ImGuiCol_ChildBg] = ImGui::ColorConvertU32ToFloat4(surface);
     style.Colors[ImGuiCol_PopupBg] = ImGui::ColorConvertU32ToFloat4(surface_container_high);

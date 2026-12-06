@@ -50,6 +50,7 @@ setting Plain
     key plain
     int 0 1
     default 0
+    group Image
 setting Both
     key both
     int 0 1
@@ -153,10 +154,10 @@ foreach(member "int instruction_combining; /* llvm_pass_instcombine */" "int llv
 endforeach()
 file(READ "${WORK}/out/settings_launch.c" launch)
 file(READ "${WORK}/out/settings_test.c" runtime)
-foreach(row "{\"llvm_inliner_threshold\", NULL, \"How large a function the inliner inlines\", INI_INT, 0, &g_settings.inliner_threshold, INT_MIN + 1, INT_MAX, NULL, \"Inliner threshold\", NULL, 0, 0, 0}"
-            "{\"llvm_slp_vectorization\", NULL, \"LLVMPassBuilderOptionsSetSLPVectorization, LLVM's own value until it is set\", INI_INT, 0, &g_settings.llvm_slp_vectorization, 0, 1, NULL, \"LLVM SLP vectorization\", \"Off|On\", 0, 0, 0}"
+foreach(row "{\"llvm_inliner_threshold\", NULL, \"How large a function the inliner inlines\", INI_INT, 0, &g_settings.inliner_threshold, INT_MIN + 1, INT_MAX, NULL, \"Inliner threshold\", NULL, 0, 0, 0, NULL}"
+            "{\"llvm_slp_vectorization\", NULL, \"LLVMPassBuilderOptionsSetSLPVectorization, LLVM's own value until it is set\", INI_INT, 0, &g_settings.llvm_slp_vectorization, 0, 1, NULL, \"LLVM SLP vectorization\", \"Off|On\", 0, 0, 0, NULL}"
             # the key an @ID gives, where snake_case of the ID would not do (fast_i_sel); its name LLVM's still
-            "{\"llvm_fast_isel\", NULL, \"LLVMSetTargetMachineFastISel, LLVM's own value until it is set\", INI_INT, 0, &g_settings.llvm_fast_i_sel, 0, 1, NULL, \"LLVM fast i sel\", \"Off|On\", 0, 0, 0}")
+            "{\"llvm_fast_isel\", NULL, \"LLVMSetTargetMachineFastISel, LLVM's own value until it is set\", INI_INT, 0, &g_settings.llvm_fast_i_sel, 0, 1, NULL, \"LLVM fast i sel\", \"Off|On\", 0, 0, 0, NULL}")
     string(FIND "${launch}" "${row}" at)
     if(at LESS 0)
         message(FATAL_ERROR "settings_launch.c lacks the row ${row}:\n${launch}")
@@ -169,6 +170,11 @@ foreach(file launch runtime)
         message(FATAL_ERROR "the ${file} file lacks the row of both:\n${${file}}")
     endif()
 endforeach()
+# a group line is the row's card title; a setting with none has NULL
+string(FIND "${runtime}" "{\"plain\", \"0\", NULL, INI_INT, 0, &g_settings.plain, 0, 1, NULL, \"Plain\", NULL, 0, 0, 0, \"Image\"}" at)
+if(at LESS 0)
+    message(FATAL_ERROR "settings_test.c lacks the group title of plain:\n${runtime}")
+endif()
 string(FIND "${launch}" "const IniOpt g_recompile_game_ini[] = {\n    {\"both\"" at)
 if(at LESS 0)
     message(FATAL_ERROR "settings_launch.c has no g_recompile_game_ini with both:\n${launch}")
@@ -193,8 +199,8 @@ foreach(line "LLVMPassBuilderOptionsSet${long_id}(options, (unsigned)s->llvm_${l
         message(FATAL_ERROR "settings_llvm.c lacks the long \"${line}\":\n${llvm}")
     endif()
 endforeach()
-foreach(line "{\"llvm_${long_key}\", NULL, \"LLVMPassBuilderOptionsSet${long_id}, LLVM's own value until it is set\", INI_INT, 0, &g_settings.llvm_${long_key}, 0, INT_MAX, NULL, \"LLVM ${long_words}\", NULL, 0, 0, 0}"
-             "{\"long\", \"\", \"${long_name}\", INI_TEXT, 0, g_settings.${long_member}, 0, 0, NULL, \"${long_name}\", NULL, 0, 0, sizeof g_settings.${long_member}}")
+foreach(line "{\"llvm_${long_key}\", NULL, \"LLVMPassBuilderOptionsSet${long_id}, LLVM's own value until it is set\", INI_INT, 0, &g_settings.llvm_${long_key}, 0, INT_MAX, NULL, \"LLVM ${long_words}\", NULL, 0, 0, 0, NULL}"
+             "{\"long\", \"\", \"${long_name}\", INI_TEXT, 0, g_settings.${long_member}, 0, 0, NULL, \"${long_name}\", NULL, 0, 0, sizeof g_settings.${long_member}, NULL}")
     string(FIND "${launch};${runtime}" "${line}" at)
     if(at LESS 0)
         message(FATAL_ERROR "the tables lack the long row ${line}:\n${launch}\n${runtime}")

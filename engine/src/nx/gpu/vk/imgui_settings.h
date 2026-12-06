@@ -26,6 +26,8 @@ typedef struct {
     double lo, hi;
     int step;          /* of an int with words or arrows, at least 1 */
     int has_words;     /* an int that is a choice (words between lo and hi), not a number */
+    const char* words; /* the row's words as settings.txt writes them, NULL for none */
+    const char* group; /* the card title of the row's group, NULL for none */
     int presets;       /* a choice from a short list (imgui_settings_preset), 0 for none; INT or FLOAT */
     int ivalue;        /* INT */
     float fvalue;      /* FLOAT */

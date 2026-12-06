@@ -92,6 +92,17 @@ Each rail item has an icon and a label. A selected item has a pill indicator beh
 
 The game software keyboard is its own centered dialog. It is not a rail page. Its parts and rules are in [Software keyboard dialog](#software-keyboard-dialog).
 
+### Page change and focus
+
+The navigation rail takes no focus. Its items cannot take the nav focus, so the arrow keys and the D-pad never move into the rail. A page changes in one of three ways:
+- LB and RB on a gamepad, which go to the next and the previous page,
+- Ctrl+Tab on a keyboard, and Ctrl+Shift+Tab for the previous page,
+- a click on a rail item, which opens that page.
+
+LB, RB and Ctrl+Tab wrap around, from the last page to the first and back. After each page change, the rail scrolls to keep the selected item fully visible (section 10).
+
+When a page opens, its first enabled item takes the nav focus. A page change while a field is being edited commits the field first, as the number field rules below say.
+
 ### Game page
 
 The Game page is the first page of the rail. The Game card has six rows: Title, Version, Title ID, Content, Play time and Build. The title is the module's title, or the program's name. The title ID has 16 upper-case hexadecimal digits. Content lists the update and the DLCs, or "Base game". Play time is the guest time since the start, as `H:MM:SS`. Build is the engine build line. A value that is not known shows "Unknown". Below the Game card come the Save states card (see below) and then the Pause switch, which does what the Pause key does, with the paused mark in the window title. The Exit button opens a confirm dialog with the focus on Cancel. Exit ends the game, as the legacy menu's Exit did. Pause and Exit are requests to the frontend's loop. The Input card comes last on the page. It holds the row Input mode, which [Input mode](#input-mode) describes.
@@ -128,13 +139,15 @@ The engine hotkeys, such as F2, and the touch screen work in every mode, and Esc
 
 ### Display, Visuals, Graphics and Performance pages
 
-The Display, Visuals, Graphics and Performance pages show the rows of the settings model. The model is generated from `engine/src/nx/runtime/settings.txt`, and the engine menu and the command line read the same model. The Display page shows the rows of its table in their order. The Graphics page shows all rows of the model page Graphics in model order, with no title below the page title, the same as the Display page. The Performance page shows the rows of its table, in the groups that this part describes below. A page reads at most 64 rows of its table.
+The Display, Visuals, Graphics and Performance pages show the rows of the settings model. The model is generated from `engine/src/nx/runtime/settings.txt`, and the engine menu and the command line read the same model. The Display page shows the rows of its table in their order, in one card. The Visuals, Graphics and Performance pages draw their rows in cards by group, as the next paragraph describes. A page reads at most 64 rows of its table.
+
+A settings row can have a group title, which is the `group` line of its setting in `settings.txt`. A page draws one card for each run of shown rows that have the same group title, and the card shows the title at its top. A row with no group title joins the card of the row before it. The Visuals page has the cards Colour grading, Ambient occlusion, Subsurface scattering and Volumetric fog. The Graphics page has the cards Image, Anti-aliasing and upscaling, and Presentation and video. A hidden row (see the Upscaler rows below) starts and ends no card.
 
 The Graphics page has the row Anti-aliasing, for the setting `anti_aliasing`. Its values are Off (0), FXAA (1), SMAA (2) and TAA (3). FXAA and SMAA are present-time passes. TAA is the engine's temporal anti-aliasing, which is described in [temporal-anti-aliasing.md](../engine/temporal-anti-aliasing.md). TAA is exclusive with FXAA and SMAA, so the row runs one of them at most. The setting has the startup flag, so a change applies at the next start, and the row shows the restart mark. When the row is TAA, the engine sets the TAA switches that [temporal-anti-aliasing.md](../engine/temporal-anti-aliasing.md) lists. An active upscaler (see the Upscaler row below) sets most of them too, also when the row is Off, FXAA or SMAA, as the same document describes. The environment wins for each switch. The Display card of the Debug page and the performance overlay show "TAA" for value 3. If the environment sets `SNX_ARCEUS_TEMPORAL` to a value other than `taa`, the scene gets no anti-aliasing, because TAA runs no present pass.
 
-The Graphics page has the row Upscaler, for the setting `upscaler`. Its values are Off (0), DLSS (1), FSR (2), XeSS (3) and Spatial (4). Off is the default. DLSS is greyed out in this build, so it cannot be picked, and a saved DLSS value counts as Off. A run logs one `arceus-graphics:` line for it. FSR, XeSS and Spatial scale the scene up to the render resolution, and Spatial is the engine's own scaler. [ai-upscaling.md](../engine/ai-upscaling.md) describes the upscalers and the switches that the row sets. The setting has the startup flag, so a change applies at the next start, and the row shows the restart mark.
+The Graphics page has the row Upscaler, for the setting `upscaler`. Its values are Off (0), DLSS (1), FSR (2), XeSS (3) and Spatial (4). Off is the default. DLSS is greyed out in this build, so it cannot be picked, and a saved DLSS value counts as Off. A run logs one `arceus-graphics:` line for it. FSR, XeSS and Spatial scale the scene up to the render resolution, and Spatial is the engine's own scaler. [ai-upscaling.md](../engine/ai-upscaling.md) describes the upscalers and the switches that the row sets. The setting has the startup flag, so a change applies at the next start, and the row shows the restart mark. The row shows only when the Anti-aliasing row is TAA. Hiding a row leaves its value as it is.
 
-The Graphics page has the row Upscaling quality, for the setting `upscaling_quality`. Its values are Native (0), Quality (1), Balanced (2), Performance (3) and Ultra Performance (4). Quality renders the scene at 2/3 of the render size, Balanced at 3/5 and Performance at 1/2, and the upscaler brings the picture back to the render size. Native gives no scale. Ultra Performance is greyed out in this build, so it cannot be picked, and a saved Ultra Performance value counts as Native. A run logs one `arceus-graphics:` line for it. A scale applies only while the Upscaler row is FSR, XeSS or Spatial. Then it also sets `SNX_ARCEUS_FIXED_RESOLUTION` to `1`. The fixed resolution is on by default, so Native does not turn it off. The switch rules are in [ai-upscaling.md](../engine/ai-upscaling.md).
+The Graphics page has the row Upscaling quality, for the setting `upscaling_quality`. Its values are Native (0), Quality (1), Balanced (2), Performance (3) and Ultra Performance (4). Quality renders the scene at 2/3 of the render size, Balanced at 3/5 and Performance at 1/2, and the upscaler brings the picture back to the render size. Native gives no scale. Ultra Performance is greyed out in this build, so it cannot be picked, and a saved Ultra Performance value counts as Native. A run logs one `arceus-graphics:` line for it. A scale applies only while the Upscaler row is FSR, XeSS or Spatial. Then it also sets `SNX_ARCEUS_FIXED_RESOLUTION` to `1`. The fixed resolution is on by default, so Native does not turn it off. The switch rules are in [ai-upscaling.md](../engine/ai-upscaling.md). The row shows only when the Anti-aliasing row is TAA and the Upscaler row is not Off.
 
 The scale also depends on the Render resolution row (`render_resolution`, with the choices 720p, 1080p, 1440p and 2160p). A scale is greyed out when the render size cannot take it. The scaled width and height must be whole numbers of pixels, and the larger texture of the spatial hand-over must have whole sizes too (`temporal_spatial_size` in `engine/src/nx/gpu/vk/temporal_spatial.h`). At 720p and 1440p only Performance can be picked. At 1080p and 2160p all three scales can be picked. This greying does not depend on the Upscaler row. A saved value that is greyed out counts as Native, and the saved setting stays. When the Upscaler row is not Off and `SNX_ARCEUS_SCENE_SCALE` is not set, a run logs one line that names the value and the render resolution, for example `arceus-graphics: Upscaling quality 1 (Quality) is not a scale the upscaler can take at 1440p; it counts as Native`.
 
@@ -143,12 +156,13 @@ Both rows apply at the next start. For each switch, a value that the environment
 Each row takes its widget from the model alone. The first rule that matches picks the widget:
 
 1. A row with presets is a dropdown.
-2. An int or a text row with words is a dropdown. A word list with `#` (a numeric entry) does not count as words, so `map_limit_mb` and `map_limit_files`, with the words `No limit|#`, get a number field.
-3. An int from 0 to 1 without words is a switch.
-4. An int whose range has at most 64 steps (`kSliderMaxSteps`) is a slider.
-5. Any other int is a number field.
-6. A text row without words is a text field. A text field starts, commits and cancels an edit as a number field does, but it takes any text and has no arrow-key steps. A value of 64 bytes or more is refused with a log line when the menu sets it. A text row whose buffer is larger than 1024 bytes (`kTextFieldMax`) has no field and shows only its supporting text, "Edit it in the .ini file".
-7. A float row without presets is not drawn. No row of these two pages is a float row.
+2. An int from 0 to 1 whose words are Off and On is a switch, such as Shadows, Mouse invert Y and Volumetric fog. This rule comes before rule 3, so these words do not make a dropdown.
+3. An int or a text row with words is a dropdown. A word list with `#` (a numeric entry) does not count as words, so `map_limit_mb` and `map_limit_files`, with the words `No limit|#`, get a number field.
+4. An int from 0 to 1 without words is a switch.
+5. An int whose range has at most 64 steps (`kSliderMaxSteps`) is a slider.
+6. Any other int is a number field.
+7. A text row without words is a text field. A text field starts, commits and cancels an edit as a number field does, but it takes any text and has no arrow-key steps. A value of 64 bytes or more is refused with a log line when the menu sets it. A text row whose buffer is larger than 1024 bytes (`kTextFieldMax`) has no field and shows only its supporting text, "Edit it in the .ini file".
+8. A float row without presets is not drawn. No row of these two pages is a float row.
 
 The model gives `heap_max_mb`, a text setting, as an int row, so it gets a number field (`NUMBER_TEXT` in `imgui_settings.c`).
 
@@ -156,7 +170,7 @@ A row whose setting applies at the next start shows the restart mark before its 
 
 The Display page ends with the Reduce motion switch. The menu keeps the value of this switch in memory only, so the value is not saved.
 
-The Performance page shows five main rows first, in this order: `fps_limit`, `memory_gb`, `pipeline_threads`, `async_pipelines` and `prepare_shaders`. A key that the model does not have is skipped. The section title "Advanced" follows the main rows. Under it, the page shows all other rows of the table, in the order of the table.
+The Performance page shows its rows in the cards of their groups, in the order of its table. It has no main rows and no Advanced section.
 
 The `fps_limit` row is a dropdown of these presets: "Game's pace", 30, 60, 120, 144, 240 and "Unlimited". Its Custom entry takes any value from 10 to 1000. When the value is not one of the presets, the row shows Custom and a number field below the dropdown. The field also shows when the user picks Custom, even if the value is a preset. Picking a preset hides the field and sets the value.
 
@@ -173,7 +187,7 @@ A number field edits as follows:
 
 ### Mouse, Keyboard and Controllers pages
 
-The Mouse page shows all rows of the model page Mouse in model order, with no title below the page title, the same as the Display page.
+The Mouse page shows all rows of the model page Mouse in model order, in the cards of their groups (Mouse look, Response and Native camera), as the [Display, Visuals, Graphics and Performance pages](#display-visuals-graphics-and-performance-pages) section describes.
 
 The Keyboard page has no rows of the model. Its only setting, `keyboard_map`, is not drawn as a row, and the page shows the key bindings instead. The page has a section title, a help text and one row for each of the 24 buttons, with the keys that send the button. A key that is the default of its button has the mark (default) after it. Each row has the buttons Bind, None and Default. The Bind button shows Cancel during the capture of its row. The Default button is enabled only for a custom bind. A button "Reset all to the defaults" ends the list. When the command line sets `keyboard_map`, the list is disabled, and a line on the page says so.
 
@@ -336,9 +350,11 @@ These sizes set the components. Each state layer uses `kStateHover` = 0.08, `kSt
 | Dialog | Centered. Large corner. Window padding 24 horizontal by 20 vertical. Modal with a scrim | Open and close fade. A close input starts the fade |
 | Exposed dropdown | Height `kDropdownHeightPx` = 44. Corner `kDropdownCornerPx` = 4. Padding `kDropdownPaddingPx` = 12. Icon `kDropdownIconPx` = 20. Indicator `kDropdownIndicatorPx` = 1, or `kDropdownIndicatorActivePx` = 2 when active. Menu corner `kMenuCornerPx` = 4, item height `kMenuItemHeightPx` = 40, item padding `kMenuItemPaddingPx` = 12, vertical padding `kMenuVerticalPaddingPx` = 8, edge margin `kMenuEdgeMarginPx` = 8 | Closed, open and closing. Hover and focus. The selected item has a secondary container background |
 | Slider | Item height `kSliderItemHeightPx` = 32. Track `kSliderTrackPx` = 4. Handle radius `kSliderHandleRadiusPx` = 8. State radius `kSliderStateRadiusPx` = 16. Value label height `kSliderValueHeightPx` = 24, padding `kSliderValuePaddingPx` = 10, gap `kSliderValueGapPx` = 2, text gap `kSliderTextGapPx` = 8 | Hover, focus and press layers. A value label on drag and on a key change |
-| Number field | Height `kDropdownHeightPx` = 44, the same as the exposed dropdown. Corner `kDropdownCornerPx` = 4. Padding `kDropdownPaddingPx` = 12. Outline `kTextFieldOutlinePx` = 1. Caret `kTextFieldCaretPx` = 1. Background `surface_container_highest`. Text at the body large size | Hover, focus and press layers. The outline is the outline color, or the error color after a rejected commit. A caret while an edit is open. The edit rules are in [Display, Graphics and Performance pages](#display-graphics-and-performance-pages) |
+| Number field | Height `kDropdownHeightPx` = 44, the same as the exposed dropdown. Corner `kDropdownCornerPx` = 4. Padding `kDropdownPaddingPx` = 12. Outline `kTextFieldOutlinePx` = 1. Caret `kTextFieldCaretPx` = 1. Background `surface_container_highest`. Text at the body large size | Hover, focus and press layers. The outline is the outline color, or the error color after a rejected commit. A caret while an edit is open. The edit rules are in [Display, Visuals, Graphics and Performance pages](#display-visuals-graphics-and-performance-pages) |
 
 The focus ring is `kFocusRingPx` = 2 thick and uses the secondary color. It shows only when the ImGui nav cursor is visible. A mouse click hides the nav cursor, so no focus ring follows the mouse.
+
+Disabled text uses the MD3 disabled alpha, 0.38 (`kDisabledAlpha` in `engine/src/nx/gpu/vk/md3/md3_theme.h`). The theme sets ImGui's `style.DisabledAlpha` to it, and a disabled dropdown item draws its text at it.
 
 Cards and rows follow one padding rule. A card has `kCardPaddingPx` (16) on all four sides. A row inside a card drops its own horizontal padding, so each item of the card starts at the card padding. A row outside a card has `kRowPaddingPx` (16) horizontal padding.
 
@@ -390,7 +406,7 @@ The mouse wheel and the navigation scroll are eased. The wheel step adds to the 
 
 The nav scroll keeps the focused row of a page visible. The whole row box counts, not only the right part. A row above the view scrolls to its top, and a row below the view scrolls to its bottom. The first nav row of a page scrolls to 0, and the last nav row scrolls to the maximum. A nav row is a row with a right part that is not disabled. The maximum uses the content of this frame, including the growth of the page card in this frame, and not the value that ImGui wrote in the last frame.
 
-The rail scrolls in the same way. The rail has no visible scrollbar. It scrolls only when its items are taller than its body, and it keeps the focused item fully visible. The first item scrolls the rail to 0, and the last item scrolls it to the maximum.
+The rail scrolls to the selected page in the same way. The rail has no visible scrollbar. It scrolls only when its items are taller than its body, and it keeps the selected item fully visible after each page change. The first item scrolls the rail to 0, and the last item scrolls it to the maximum.
 
 ## 11. ImGui 1.93.0 notes
 
@@ -406,7 +422,7 @@ The mockup depends on these ImGui rules. A note gives the flag or the function n
 - The dropdown popup has a transparent `ImGuiCol_PopupBg` and draws its own background. `ImGuiStyleVar_PopupRounding` and `PopupBorderSize` set its shape.
 - A closing fade uses `ImGuiWindowFlags_NoInputs`.
 - The eased page scroll reads `window->ScrollTarget` and `window->ScrollTargetCenterRatio` after `ImGui::NewFrame` wrote the wheel and the nav scroll. `ImGui::GetIO().MouseWheel` gives the wheel step. `ImGui::SetScrollY(window, value)` writes the eased value. A scrollbar drag sets `window->Scroll` directly and shows as `context->ActiveId == ImGui::GetWindowScrollbarID(window, ImGuiAxis_Y)`.
-- The rail sends the D-pad right to the first page control with `ImGui::SetNavWindow`, `ImGui::SetNavID`, `ImGui::NavMoveRequestCancel` and `ImGui::SetNavCursorVisible(true)`.
+- The rail items take no nav focus: each one is drawn with `ImGuiItemFlags_NoNav` (`ImGui::PushItemFlag`). A page change moves the focus to the page's first enabled item with `ImGui::SetNavID` and `ImGui::NavMoveRequestCancel`. When a field is being edited, the rail sets the nav ID to 0 and clears the active item with `ImGui::ClearActiveID`, so the field commits.
 - The slider reads `ImGuiKey_GamepadDpadLeft` and `ImGuiKey_GamepadDpadRight` (or the arrow keys) with `IsKeyPressed(key, true)`, then calls `ImGui::NavMoveRequestCancel` so the key does not also move the nav.
 - A dialog uses `ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f))` and `ImGui::BeginPopupModal` with `AlwaysAutoResize`, `NoTitleBar`, `NoSavedSettings` and `NoMove`. The scrim color `ImGuiCol_ModalWindowDimBg` is read before `Begin` and pushed with a scaled alpha. `ImGuiStyleVar_Alpha` fades the content. At zero alpha `ImGui::CloseCurrentPopup` closes the modal.
 - `ImGuiConfigFlags_NavEnableKeyboard` and `ImGuiConfigFlags_NavEnableGamepad` turn on the navigation. `ImGuiWindowFlags_NoBringToFrontOnFocus` keeps the panel in order.

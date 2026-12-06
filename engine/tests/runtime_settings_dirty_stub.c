@@ -31,21 +31,21 @@ char g_test_backend_store[64];
 size_t g_test_backend_len;
 char g_test_backend_last;
 const IniOpt g_test_table[] = {
-    {"mem_key", NULL, NULL, INI_TEXT, 0, g_test_mem, 0, 0, NULL, NULL, NULL, 0, 0, sizeof g_test_mem},
-    {"new_key", NULL, NULL, INI_TEXT, 0, g_test_new, 0, 0, NULL, NULL, NULL, 0, 0, sizeof g_test_new},
-    {"def_key", "dflt", NULL, INI_TEXT, 0, g_test_def, 0, 0, NULL, NULL, NULL, 0, 0, sizeof g_test_def},
-    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0},
+    {"mem_key", NULL, NULL, INI_TEXT, 0, g_test_mem, 0, 0, NULL, NULL, NULL, 0, 0, sizeof g_test_mem, NULL},
+    {"new_key", NULL, NULL, INI_TEXT, 0, g_test_new, 0, 0, NULL, NULL, NULL, 0, 0, sizeof g_test_new, NULL},
+    {"def_key", "dflt", NULL, INI_TEXT, 0, g_test_def, 0, 0, NULL, NULL, NULL, 0, 0, sizeof g_test_def, NULL},
+    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL},
 };
 const IniOpt g_test_back_table[] = {
-    {"back_key", NULL, NULL, INI_TEXT, 0, g_test_backend, 0, 0, NULL, NULL, NULL, 0, 0, sizeof g_test_backend},
-    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0},
+    {"back_key", NULL, NULL, INI_TEXT, 0, g_test_backend, 0, 0, NULL, NULL, NULL, 0, 0, sizeof g_test_backend, NULL},
+    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL},
 };
 const IniSection g_ini_sections[] = {
     {"Test", 1, {g_test_table, NULL, NULL}, {NULL, NULL, NULL}},
     {"Backend", 0, {g_test_back_table, NULL, NULL}, {NULL, NULL, NULL}},
 };
 const int g_ini_sections_count = 2;
-const IniOpt g_debug_ini[] = {{NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
+const IniOpt g_debug_ini[] = {{NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL}};
 
 /* the warnings of a phase, which the test clears between them */
 char g_test_log[8192];

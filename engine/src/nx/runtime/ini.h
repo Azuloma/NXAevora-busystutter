@@ -35,7 +35,8 @@ struct IniOpt {
     const char* name;
     const char* words;
     int step, shift;
-    size_t size; /* INI_TEXT: var's size */
+    size_t size;         /* INI_TEXT: var's size */
+    const char* group;   /* the menus' card title of the row's group, NULL for none (the engine menu) */
 };
 /* a section of the .ini (a group of the launcher's Settings): up to three tables, a table with a page having a page of
    its own in the menus, listed after the section's other keys. own: the tables options.c applies itself; the others

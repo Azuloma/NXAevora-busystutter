@@ -45,63 +45,77 @@ static float g_volumetric_fog_saturation = 1.0f, g_volumetric_fog_temperature = 
 static float g_volumetric_fog_brightness = 1.0f, g_volumetric_light_strength = 1.0f;
 static char g_fps_text[16] = "game", g_heap_text[32] = "512", g_jit_text[2] = "2";
 static char g_renderdoc_text[80] = "";
+static int g_shadows = 1, g_scaling_filter, g_anti_aliasing;
 
 #define NO_SET NULL
 static const IniOpt DISPLAY[] = {
-    {"showcase", "0", "hidden", INI_INT, 0, &g_showcase, 0, 1, NULL, "Showcase", "Off|On", 0, 0, 0},
-    {"fullscreen", "1", "shown", INI_INT, 0, &g_fullscreen, 0, 1, NULL, "Fullscreen", "Off|On", 0, 0, 0},
-    {"language", "1", "the game's own", INI_INT, INI_IN_GAME, &g_language, 0, 17, NULL, "Language", NULL, 0, 0, 0},
-    {"gamepad_p1_device", "", "a player's", INI_INT, 0, &g_language, 0, 1, NULL, "Device", NULL, 0, 0, 0},
-    {"stats", "0", "hidden", INI_INT, 0, &g_showcase, 0, 1, NULL, "Stats", "Off|On", 0, 0, 0},
+    {"showcase", "0", "hidden", INI_INT, 0, &g_showcase, 0, 1, NULL, "Showcase", "Off|On", 0, 0, 0, NULL},
+    {"fullscreen", "1", "shown", INI_INT, 0, &g_fullscreen, 0, 1, NULL, "Fullscreen", "Off|On", 0, 0, 0, NULL},
+    {"language", "1", "the game's own", INI_INT, INI_IN_GAME, &g_language, 0, 17, NULL, "Language", NULL, 0, 0, 0, NULL},
+    {"gamepad_p1_device", "", "a player's", INI_INT, 0, &g_language, 0, 1, NULL, "Device", NULL, 0, 0, 0, NULL},
+    {"stats", "0", "hidden", INI_INT, 0, &g_showcase, 0, 1, NULL, "Stats", "Off|On", 0, 0, 0, NULL},
     {"stats_corner", "tl", "hidden", INI_TEXT, 0, g_jit_text, 0, 0, NULL, "Stats corner", "tl=Top left|tr=Top right", 0,
-     0, sizeof g_jit_text},
-    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
+     0, sizeof g_jit_text, NULL},
+    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL}};
 static const IniOpt DEBUG[] = {
-    {"log", "1", "the log", INI_INT, 0, &g_language, 0, 2, NULL, "Log level", NULL, 0, 0, 0},
-    {"imgui", "1", "the windows", INI_INT, 0, &g_fullscreen, 0, 1, NULL, "Imgui", "Off|On", 0, 0, 0},
-    {"legacy_menu", "0", "the old menu", INI_INT, 0, &g_fullscreen, 0, 1, NULL, "Legacy menu", "Off|On", 0, 0, 0},
+    {"log", "1", "the log", INI_INT, 0, &g_language, 0, 2, NULL, "Log level", NULL, 0, 0, 0, NULL},
+    {"imgui", "1", "the windows", INI_INT, 0, &g_fullscreen, 0, 1, NULL, "Imgui", "Off|On", 0, 0, 0, NULL},
+    {"legacy_menu", "0", "the old menu", INI_INT, 0, &g_fullscreen, 0, 1, NULL, "Legacy menu", "Off|On", 0, 0, 0, NULL},
     {"renderdoc", "", "the captures", INI_TEXT, INI_STARTUP, g_renderdoc_text, 0, 0, NULL, "RenderDoc captures",
-     NULL, 0, 0, sizeof g_renderdoc_text},
-    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
+     NULL, 0, 0, sizeof g_renderdoc_text, NULL},
+    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL}};
 static const IniOpt GRAPHICS[] = {
     {"render_resolution", "1", "the size", INI_INT, INI_STARTUP, &g_resolution, 0, 3, NULL, "Render resolution",
-     "720p|1080p|1440p|2160p", 0, 0, 0},
-    {"anisotropy", "0", "filtering", INI_INT, INI_STARTUP, &g_aniso, 0, 16, NULL, "Anisotropic filtering", "Game's|#x", 0, 0, 0},
-    {"vsync", "1", "sync", INI_INT, 0, &g_vsync, 0, 2, NULL, "VSync", "Off|On (FIFO)|On (Mailbox)", 0, 0, 0},
-    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
+     "720p|1080p|1440p|2160p", 0, 0, 0, "Image"},
+    {"shadows", "1", "the shadow maps", INI_INT, 0, &g_shadows, 0, 1, NULL, "Shadows", "Off|On", 0, 0, 0, "Image"},
+    {"anisotropy", "0", "filtering", INI_INT, INI_STARTUP, &g_aniso, 0, 16, NULL, "Anisotropic filtering", "Game's|#x", 0, 0,
+     0, "Image"},
+    {"scaling_filter", "0", "the filter", INI_INT, 0, &g_scaling_filter, 0, 1, NULL, "Scaling filter", "Bilinear|Bicubic", 0,
+     0, 0, "Image"},
+    {"anti_aliasing", "0", "the anti-aliasing", INI_INT, INI_STARTUP, &g_anti_aliasing, 0, 3, NULL, "Anti-aliasing",
+     "Off|FXAA|SMAA|TAA", 0, 0, 0, "Anti-aliasing and upscaling"},
+    {"vsync", "1", "sync", INI_INT, 0, &g_vsync, 0, 2, NULL, "VSync", "Off|On (FIFO)|On (Mailbox)", 0, 0, 0,
+     "Presentation and video"},
+    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL}};
 static const IniOpt VISUALS[] = {
-    {"grade_saturation", "1", "the colours", INI_FLOAT, 0, &g_grade_saturation, 0.0, 2.0, NULL, "Saturation", NULL, 0, 0, 0},
-    {"grade_contrast", "1", "the contrast", INI_FLOAT, 0, &g_grade_contrast, 0.5, 1.5, NULL, "Contrast", NULL, 0, 0, 0},
-    {"grade_brightness", "1", "the brightness", INI_FLOAT, 0, &g_grade_brightness, 0.5, 2.0, NULL, "Brightness", NULL, 0, 0, 0},
-    {"grade_temperature", "0", "the colour balance", INI_FLOAT, 0, &g_grade_temperature, -1.0, 1.0, NULL, "Color temperature", NULL, 0, 0, 0},
-    {"ao_strength", "0.40", "the AO strength", INI_FLOAT, 0, &g_ao_strength, 0.0, 1.0, NULL, "AO strength", NULL, 0, 0, 0},
-    {"foliage_light", "0", "the foliage light", INI_INT, 0, &g_foliage_light, 0, 1, NULL, "Foliage light", "Off|On", 0, 0, 0},
+    {"grade_saturation", "1", "the colours", INI_FLOAT, 0, &g_grade_saturation, 0.0, 2.0, NULL, "Saturation", NULL, 0, 0, 0,
+     "Colour grading"},
+    {"grade_contrast", "1", "the contrast", INI_FLOAT, 0, &g_grade_contrast, 0.5, 1.5, NULL, "Contrast", NULL, 0, 0, 0,
+     "Colour grading"},
+    {"grade_brightness", "1", "the brightness", INI_FLOAT, 0, &g_grade_brightness, 0.5, 2.0, NULL, "Brightness", NULL, 0, 0,
+     0, "Colour grading"},
+    {"grade_temperature", "0", "the colour balance", INI_FLOAT, 0, &g_grade_temperature, -1.0, 1.0, NULL, "Color temperature",
+     NULL, 0, 0, 0, "Colour grading"},
+    {"ao_strength", "0.40", "the AO strength", INI_FLOAT, 0, &g_ao_strength, 0.0, 1.0, NULL, "AO strength", NULL, 0, 0, 0,
+     "Ambient occlusion"},
+    {"foliage_light", "0", "the foliage light", INI_INT, 0, &g_foliage_light, 0, 1, NULL, "Foliage light", "Off|On", 0, 0, 0,
+     "Subsurface scattering"},
     {"foliage_light_strength", "0.80", "the back light strength", INI_FLOAT, 0, &g_foliage_light_strength, 0.0, 2.0, NULL,
-     "Foliage light strength", NULL, 0, 0, 0},
+     "Foliage light strength", NULL, 0, 0, 0, "Subsurface scattering"},
     {"volumetric_fog", "0", "the volumetric fog", INI_INT, 0, &g_volumetric_fog, 0, 1, NULL, "Volumetric fog", "Off|On",
-     0, 0, 0},
+     0, 0, 0, "Volumetric fog"},
     {"volumetric_fog_debug_view", "0", "the fog debug view", INI_INT, 0, &g_volumetric_fog_debug_view, 0, 4, NULL,
-     "Volumetric fog debug view", "Off|Replica|Flat colour|Density|Fog only", 0, 0, 0},
+     "Volumetric fog debug view", "Off|Replica|Flat colour|Density|Fog only", 0, 0, 0, "Volumetric fog"},
     {"volumetric_fog_density", "1.35", "the fog density", INI_FLOAT, 0, &g_volumetric_fog_density, 0.0, 2.0, NULL,
-     "Volumetric fog density", NULL, 0, 0, 0},
+     "Volumetric fog density", NULL, 0, 0, 0, "Volumetric fog"},
     {"volumetric_fog_height_falloff", "0", "the fog height falloff", INI_FLOAT, 0, &g_volumetric_fog_height_falloff,
-     0.0, 1.0, NULL, "Volumetric fog height falloff", NULL, 0, 0, 0},
+     0.0, 1.0, NULL, "Volumetric fog height falloff", NULL, 0, 0, 0, "Volumetric fog"},
     {"volumetric_fog_saturation", "1", "the fog saturation", INI_FLOAT, 0, &g_volumetric_fog_saturation, 0.0, 2.0, NULL,
-     "Volumetric fog saturation", NULL, 0, 0, 0},
+     "Volumetric fog saturation", NULL, 0, 0, 0, "Volumetric fog"},
     {"volumetric_fog_temperature", "0", "the fog colour balance", INI_FLOAT, 0, &g_volumetric_fog_temperature, -1.0,
-     1.0, NULL, "Volumetric fog color temperature", NULL, 0, 0, 0},
+     1.0, NULL, "Volumetric fog color temperature", NULL, 0, 0, 0, "Volumetric fog"},
     {"volumetric_fog_brightness", "1", "the fog brightness", INI_FLOAT, 0, &g_volumetric_fog_brightness, 0.5, 2.0,
-     NULL, "Volumetric fog brightness", NULL, 0, 0, 0},
+     NULL, "Volumetric fog brightness", NULL, 0, 0, 0, "Volumetric fog"},
     {"volumetric_light_strength", "1", "the sun light strength", INI_FLOAT, 0, &g_volumetric_light_strength, 0.0, 2.0,
-     NULL, "Volumetric light strength", NULL, 0, 0, 0},
-    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
+     NULL, "Volumetric light strength", NULL, 0, 0, 0, "Volumetric fog"},
+    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL}};
 static const IniOpt PERFORMANCE[] = {
-    {"fps_limit", "game", "the limit", INI_TEXT, 0, g_fps_text, 0, 0, NO_SET, "FPS limit", NULL, 0, 0, sizeof g_fps_text},
+    {"fps_limit", "game", "the limit", INI_TEXT, 0, g_fps_text, 0, 0, NO_SET, "FPS limit", NULL, 0, 0, sizeof g_fps_text, NULL},
     {"heap_max_mb", "0", "the heap", INI_TEXT, INI_STARTUP, g_heap_text, 0, 0, NO_SET, "Heap limit (MB)", NULL, 0, 0,
-     sizeof g_heap_text},
+     sizeof g_heap_text, NULL},
     {"jit_opt", "2", "the optimization", INI_TEXT, INI_STARTUP, g_jit_text, 0, 0, NO_SET, "JIT optimization",
-     "0=O0|1=O1|2=O2|3=O3|s=Os|z=Oz", 0, 0, sizeof g_jit_text},
-    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};
+     "0=O0|1=O1|2=O2|3=O3|s=Os|z=Oz", 0, 0, sizeof g_jit_text, NULL},
+    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL}};
 
 const IniSection g_ini_sections[] = {{"Mouse", 0, {NULL}, {NULL}},
                                      {"Keyboard", 0, {NULL}, {NULL}},
@@ -231,6 +245,36 @@ int main(void) {
           "the volumetric light strength row");
     check(!row_of("Graphics", "ao_strength", &r) && !row_of("Graphics", "foliage_light", &r),
           "the moved rows left the Graphics page");
+
+    /* the group title of a row, and the groups of the Visuals and Graphics tables in order */
+    check(row_of("Visuals", "grade_saturation", &r) && r.group != NULL && !strcmp(r.group, "Colour grading"),
+          "the group title of a row");
+    check(row_of("Display", "fullscreen", &r) && r.group == NULL, "a row with no group has a NULL title");
+    /* the words of a row are the table's words */
+    check(row_of("Visuals", "grade_saturation", &r) && r.words == VISUALS[0].words, "a row with no words");
+    check(row_of("Display", "fullscreen", &r) && r.words != NULL && DISPLAY[1].words != NULL &&
+              !strcmp(r.words, DISPLAY[1].words),
+          "the words of a row are the table's words");
+    {
+        static const char* const visuals_groups[] = {"Colour grading", "Ambient occlusion", "Subsurface scattering",
+                                                     "Volumetric fog"};
+        static const char* const graphics_groups[] = {"Image", "Anti-aliasing and upscaling",
+                                                      "Presentation and video"};
+        for (int page = 0; page < 2; ++page) {
+            const int at = page == 0 ? page_of("Visuals") : page_of("Graphics");
+            const char* const* want = page == 0 ? visuals_groups : graphics_groups;
+            const int want_count = page == 0 ? 4 : 3;
+            const char* last = NULL;
+            int got = 0;
+            for (int i = 0; imgui_settings_row(at, i, &r); ++i) {
+                if (r.group == NULL || (last != NULL && !strcmp(r.group, last))) continue;
+                check(got < want_count && !strcmp(r.group, want[got]), "a group in the table's order");
+                last = r.group;
+                ++got;
+            }
+            check(got == want_count, "the table's groups in order");
+        }
+    }
 
     /* the render resolution's words, and the note on a choice that needs too much GPU memory */
     g_scale_limit_x100 = 150;

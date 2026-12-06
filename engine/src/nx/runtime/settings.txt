@@ -30,6 +30,7 @@
 #     default-if MACRO V  its default where MACRO is defined (#if defined): up to four, the first that holds
 #     once                written to the .ini only once it is set (the default stays its value until then)
 #     words W|W...        the menus' words (ini.h): an int's for LO, LO + step..., a text's value=word
+#     group TEXT          the menus' card title of the setting's group, none when left out
 #     step N, shift N     the menus' step and shift (ini.h)
 #     label TEXT          the menus' name when it is not NAME (the game's menu shows a page's settings by it)
 #     startup             read when the game starts only
@@ -171,26 +172,31 @@ setting Stats corner
 table g_visuals_ini
 setting Saturation
     key grade_saturation
+    group Colour grading
     float 0.0 2.0
     default 1.2
     help How strong the colours are: 0 no colour, 1 the game's own, 2 the strongest. The default is 1.2. It covers the whole picture, after the game's own colour grade.
 setting Contrast
     key grade_contrast
+    group Colour grading
     float 0.5 1.5
     default 1.25
     help How far apart the light and the dark parts are: 0.5 flat, 1 the game's own, 1.5 the strongest. The default is 1.25. It covers the whole picture, after the game's own colour grade.
 setting Brightness
     key grade_brightness
+    group Colour grading
     float 0.5 2.0
     default 0.9
     help How bright the picture is: 0.5 darker, 1 the game's own, 2 brighter. The default is 0.9. It covers the whole picture, after the game's own colour grade.
 setting Color temperature
     key grade_temperature
+    group Colour grading
     float -1.0 1.0
     default 0.3
     help The colour balance: -1 cooler with more blue, 0 the game's own, 1 warmer with more red. The default is 0.3. It covers the whole picture, after the game's own colour grade.
 setting Ambient occlusion
     key ambient_occlusion
+    group Ambient occlusion
     int 0 1
     default 0
     words Off|XeGTAO
@@ -198,6 +204,7 @@ setting Ambient occlusion
     help water and the menus are drawn. It reads the scene depth and adds one pass.
 setting AO quality
     key ao_quality
+    group Ambient occlusion
     int 0 3
     default 2
     words Low|Medium|High|Ultra
@@ -205,6 +212,7 @@ setting AO quality
     help the noise of the lower levels over a few frames.
 setting AO resolution
     key ao_resolution
+    group Ambient occlusion
     int 0 1
     default 0
     words Full|Half
@@ -212,17 +220,20 @@ setting AO resolution
     help thin objects such as grass.
 setting AO strength
     key ao_strength
+    group Ambient occlusion
     float 0.0 1.0
     default 0.40
     help How dark the occlusion is. 0 = no AO, 1 = the full amount that XeGTAO gives.
 setting AO radius
     key ao_radius
+    group Ambient occlusion
     float 0.1 10.0
     default 5.0
     help The distance, in the game's world units, over which the occlusion reaches. Larger values darken more of
     help the open space.
 setting AO debug view
     key ao_debug_view
+    group Ambient occlusion
     int 0 1
     default 0
     words Off|AO mask
@@ -230,6 +241,7 @@ setting AO debug view
     help the menus are still drawn over it, and the strength still applies.
 setting Foliage light
     key foliage_light
+    group Subsurface scattering
     int 0 1
     default 0
     words Off|On
@@ -237,11 +249,13 @@ setting Foliage light
     help and the menus are drawn. It reads the scene colour inputs and adds one fullscreen pass.
 setting Foliage light strength
     key foliage_light_strength
+    group Subsurface scattering
     float 0.0 2.0
     default 0.80
     help How strong the back light is. 0 = no light, 2 = the strongest.
 setting Foliage debug view
     key foliage_debug_view
+    group Subsurface scattering
     int 0 4
     default 0
     words Off|Mask|Back light|Shadow|Light
@@ -250,6 +264,7 @@ setting Foliage debug view
     help the final light. The effects, the water and the menus are still drawn over it.
 setting Volumetric fog
     key volumetric_fog
+    group Volumetric fog
     int 0 1
     default 0
     words Off|On
@@ -259,6 +274,7 @@ setting Volumetric fog
     help draw after the pass.
 setting Volumetric fog debug view
     key volumetric_fog_debug_view
+    group Volumetric fog
     int 0 4
     default 0
     words Off|Replica|Flat colour|Density|Fog only
@@ -267,35 +283,41 @@ setting Volumetric fog debug view
     help the menus are still drawn over it.
 setting Volumetric fog density
     key volumetric_fog_density
+    group Volumetric fog
     float 0.0 2.0
     default 1.35
     help 1 gives the same amount of fog as the game. 2 gives twice as much fog and 0 gives no fog. The default is
     help 1.35.
 setting Volumetric fog height falloff
     key volumetric_fog_height_falloff
+    group Volumetric fog
     float 0.0 1.0
     default 0.0
     help Thins the fog above the camera, so that it lies low. 0 = no extra thinning. The default is 0.
 setting Volumetric fog saturation
     key volumetric_fog_saturation
+    group Volumetric fog
     float 0.0 2.0
     default 1.0
     help How strong the fog colours are: 0 grey, 1 the game's own, 2 the strongest. The default is 1. It covers the
     help fog only, not the picture.
 setting Volumetric fog color temperature
     key volumetric_fog_temperature
+    group Volumetric fog
     float -1.0 1.0
     default 0.0
     help The fog colour balance: -1 cooler with more blue, 0 the game's own, 1 warmer with more red. The default is
     help 0. It covers the fog only, not the picture.
 setting Volumetric fog brightness
     key volumetric_fog_brightness
+    group Volumetric fog
     float 0.5 2.0
     default 1.0
     help How bright the fog is: 0.5 darker, 1 the game's own, 2 brighter. The default is 1. It covers the fog only,
     help not the picture.
 setting Volumetric light strength
     key volumetric_light_strength
+    group Volumetric fog
     float 0.0 2.0
     default 1.0
     help How strongly the sun lights the fog. It has no effect until the volumetric light is added.
@@ -303,6 +325,7 @@ setting Volumetric light strength
 table g_graphics_ini
 setting Render resolution
     key render_resolution
+    group Image
     int 0 3
     default 1
     startup
@@ -310,21 +333,30 @@ setting Render resolution
     help The size the game's 3D renders at: 720p (1280 x 720), 1080p (1920 x 1080, the console's), 1440p (2560 x 1440), 2160p (3840 x 2160)
 setting Shadows
     key shadows
+    group Image
     int 0 1
     default 1
     words Off|On
     help 0 = skips shadow maps
-setting Vsync
-    key vsync
-    label VSync
-    int 0 2
-    default 1
-    words Off|On (FIFO)|On (Mailbox)
-    help 1 = images wait for the display's refresh in order, so nothing tears (FIFO). 2 = the newest image is shown at
-    help each refresh and the game does not wait, so nothing tears and the delay is shorter (Mailbox); a display
-    help without it uses FIFO. 0 = images show at once and can tear, else Mailbox, else FIFO
+setting Scaling filter
+    key scaling_filter
+    group Image
+    int 0 1
+    default 0
+    words Bilinear|Bicubic
+    help How the frame is stretched to the window. Bilinear is the graphics card's own filter and the lightest.
+    help Bicubic (Catmull-Rom) keeps edges sharper, and it holds more detail when the frame is larger than the window
+setting Anisotropic filtering
+    key anisotropy
+    group Image
+    int 0 16
+    default 0
+    startup
+    words Game's|#x
+    help 0 = textures filtered as the game asks, 2 to 16 = sharper surfaces seen at an angle
 setting Anti-aliasing
     key anti_aliasing
+    group Anti-aliasing and upscaling
     int 0 3
     default 0
     startup
@@ -337,6 +369,7 @@ setting Anti-aliasing
     help guest memory.
 setting Upscaler
     key upscaler
+    group Anti-aliasing and upscaling
     int 0 4
     default 0
     startup
@@ -345,6 +378,7 @@ setting Upscaler
     help available in this build. A change applies at the next start. Spatial is this engine's own scaler.
 setting Upscaling quality
     key upscaling_quality
+    group Anti-aliasing and upscaling
     int 0 4
     default 0
     startup
@@ -352,22 +386,19 @@ setting Upscaling quality
     help How much the active upscaler scales the scene: Native no scale, Quality 2/3, Balanced 3/5, Performance 1/2.
     help Ultra Performance is not available in this build. Native gives no scene scale. A change applies at the next
     help start. A value that the upscaler cannot take at the render resolution is greyed out and counts as Native.
-setting Scaling filter
-    key scaling_filter
-    int 0 1
-    default 0
-    words Bilinear|Bicubic
-    help How the frame is stretched to the window. Bilinear is the graphics card's own filter and the lightest.
-    help Bicubic (Catmull-Rom) keeps edges sharper, and it holds more detail when the frame is larger than the window
-setting Anisotropic filtering
-    key anisotropy
-    int 0 16
-    default 0
-    startup
-    words Game's|#x
-    help 0 = textures filtered as the game asks, 2 to 16 = sharper surfaces seen at an angle
+setting Vsync
+    key vsync
+    group Presentation and video
+    label VSync
+    int 0 2
+    default 1
+    words Off|On (FIFO)|On (Mailbox)
+    help 1 = images wait for the display's refresh in order, so nothing tears (FIFO). 2 = the newest image is shown at
+    help each refresh and the game does not wait, so nothing tears and the delay is shorter (Mailbox); a display
+    help without it uses FIFO. 0 = images show at once and can tear, else Mailbox, else FIFO
 setting Vulkan Video decode
     key vulkan_video
+    group Presentation and video
     label Vulkan Video decode (experimental)
     int 0 1
     default 0
@@ -380,6 +411,7 @@ setting Vulkan Video decode
 table g_performance_ini
 setting FPS limit
     key fps_limit
+    group Frame rate
     text 16
     default game
     set options_fps_set
@@ -387,6 +419,7 @@ setting FPS limit
     help 10 to 1000 = that many frames a second. F4 turns the limit off and on
 setting Memory (GB)
     key memory_gb
+    group Memory
     int 0 8
     default 0
     startup
@@ -394,6 +427,7 @@ setting Memory (GB)
     help the console's amount needs 6
 setting Memory fit
     key memory_fit
+    group Memory
     int 0 1
     default 0
     startup
@@ -402,6 +436,7 @@ setting Memory fit
     help the rest of ScarletNX takes: a device with less than the console's is not run out of memory. Off = all of it
 setting Heap limit (MB)
     key heap_max_mb
+    group Memory
     text 32
     default 0
     startup
@@ -409,6 +444,7 @@ setting Heap limit (MB)
     help The most heap the game can allocate, in MB; 0 = as much as its memory allows
 setting Map limit (MB)
     key map_limit_mb
+    group Memory
     int 0 1048576
     default 0
     startup
@@ -418,6 +454,7 @@ setting Map limit (MB)
     help device has little
 setting Map limit (files)
     key map_limit_files
+    group Memory
     int 0 1000000
     default 0
     startup
@@ -427,6 +464,7 @@ setting Map limit (files)
     help thousand
 setting Thread stack (MB)
     key thread_stack_mb
+    group Memory
     int 1 256
     default 32
     startup
@@ -434,6 +472,7 @@ setting Thread stack (MB)
     help for more threads where a device has little, and a game that calls very deep may then stop
 setting Pipeline threads
     key pipeline_threads
+    group Pipelines
     int 0 32
     default 0
     startup
@@ -443,6 +482,7 @@ setting Pipeline threads
     help for the game
 setting Async pipelines
     key async_pipelines
+    group Pipelines
     int 0 1
     default 0
     words Off|On
@@ -450,6 +490,7 @@ setting Async pipelines
     help pause where a new shader first appears, and the things it draws show up a few frames late
 setting Prepare shaders
     key prepare_shaders
+    group Pipelines
     int 0 2
     default 2
     startup
@@ -461,6 +502,7 @@ setting Prepare shaders
     help Esc quits
 setting JIT threads
     key jit_threads
+    group JIT
     int 0 4
     default 0
     startup
@@ -470,6 +512,7 @@ setting JIT threads
 # The JIT's level is the recompile's Optimization level by default (g_recompile_ini's opt, 2)
 setting JIT optimization
     key jit_opt
+    group JIT
     text 2
     default 2
     startup
@@ -552,6 +595,7 @@ setting Touch screen
 table g_mouse_ini
 setting Mouse look
     key mouse_look
+    group Mouse look
     int 0 1
     default 1
     words Off|On
@@ -559,29 +603,41 @@ setting Mouse look
     help last input in use (mouse or controller) decides. Hold Alt to free the cursor
 setting Mouse sensitivity
     key mouse_sensitivity
+    group Mouse look
     int 1 100
     default 10
     help The right stick's deflection for a mouse speed: 10 = full at 1000 pixels a second
 setting Mouse vertical sensitivity
     key mouse_sensitivity_y
+    group Mouse look
     int 10 300
     default 100
     step 10
     help The vertical sensitivity in percent of the horizontal one
 setting Mouse invert Y
     key mouse_invert_y
+    group Mouse look
     int 0 1
     default 0
     words Off|On
     help 1 = the camera looks up when the mouse moves down
+setting Mouse invert X
+    key mouse_invert_x
+    group Mouse look
+    int 0 1
+    default 0
+    words Off|On
+    help 1 = the camera turns left when the mouse moves right (the native mouse look only)
 setting Mouse dead zone offset
     key mouse_deadzone
+    group Response
     int 0 90
     default 20
     help The part of the stick's travel the game ignores, in percent. The mouse look starts past it, so that a slow
     help motion still moves the camera
 setting Mouse curve
     key mouse_curve
+    group Response
     int 50 300
     default 100
     step 10
@@ -589,6 +645,7 @@ setting Mouse curve
 
 setting Mouse overdrive
     key mouse_overdrive
+    group Response
     int 100 1000
     default 100
     step 50
@@ -603,18 +660,14 @@ setting Mouse native address
     help recomp/patches/native-mouse-look.pchtxt
 setting Mouse native yaw
     key mouse_native_yaw
+    group Native camera
     int 100 20000
     default 1400
     step 100
     help The yaw for each count of the mouse's motion, in millionths of a radian (1400 is 0.08 degrees)
-setting Mouse invert X
-    key mouse_invert_x
-    int 0 1
-    default 0
-    words Off|On
-    help 1 = the camera turns left when the mouse moves right (the native mouse look only)
 setting Mouse native pitch
     key mouse_native_pitch
+    group Native camera
     int 100 20000
     default 500
     step 100

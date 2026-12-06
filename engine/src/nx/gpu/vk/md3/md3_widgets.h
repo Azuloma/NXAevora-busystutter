@@ -15,6 +15,7 @@
 #include "nx/gpu/vk/md3/md3_layout.h"
 
 struct ImGuiWindow;
+struct ImRect;
 
 namespace md3 {
 
@@ -270,6 +271,8 @@ struct NavAnchor {
 
 void BeginNavAnchorCapture();
 NavAnchor EndNavAnchorCapture();
+// Captures the nav anchor of an item that md3_widgets.cpp does not draw itself (the float slider).
+void CaptureNavAnchor(ImGuiID id, const ImRect& box);
 
 // The row of a settings page that holds the nav item the keyboard or the gamepad
 // moved to in the frame just drawn. top and bottom are in the page's content

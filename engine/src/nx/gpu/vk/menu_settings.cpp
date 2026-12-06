@@ -8,24 +8,29 @@
 
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 namespace {
 
 constexpr int kSliderMaxSteps = 64;
 
-// The main section of the Performance page, in the order of the page.
-const char* const kPerformanceMainKeys[MENU_PERFORMANCE_MAIN_COUNT] = {
-    "fps_limit", "memory_gb", "pipeline_threads", "async_pipelines", "prepare_shaders",
-};
-
-bool KeyIs(const char* key, const char* wanted) {
-    return key != nullptr && std::strcmp(key, wanted) == 0;
-}
-
-bool IsMainKey(const char* key) {
-    for (int i = 0; i < MENU_PERFORMANCE_MAIN_COUNT; ++i)
-        if (KeyIs(key, kPerformanceMainKeys[i])) return true;
+// The value of the word wanted in a row's words, from its lo and step: true when the row has it.
+bool WordValue(const ImguiSettingRow* row, const char* wanted, int* value) {
+    if (row == nullptr || row->words == nullptr || wanted == nullptr || value == nullptr) return false;
+    const int step = row->step > 0 ? row->step : 1;
+    const std::size_t wanted_length = std::strlen(wanted);
+    int index = 0;
+    for (const char* at = row->words; *at; ++index) {
+        const char* end = std::strchr(at, '|');
+        const std::size_t length = end != nullptr ? static_cast<std::size_t>(end - at) : std::strlen(at);
+        if (length == wanted_length && std::strncmp(at, wanted, length) == 0) {
+            *value = static_cast<int>(row->lo) + index * step;
+            return true;
+        }
+        if (end == nullptr) break;
+        at = end + 1;
+    }
     return false;
 }
 
@@ -34,6 +39,10 @@ bool IsMainKey(const char* key) {
 extern "C" int menu_settings_widget(const ImguiSettingRow* row) {
     if (row == nullptr) return MENU_WIDGET_UNSUPPORTED;
     if (row->presets > 0) return MENU_WIDGET_COMBO;
+    // An int from 0 to 1 whose two words are Off and On is the switch, before the words' combo rule.
+    if (row->type == IMGUI_SETTING_INT && row->lo == 0.0 && row->hi == 1.0 && row->has_words &&
+        row->words != nullptr && std::strcmp(row->words, "Off|On") == 0)
+        return MENU_WIDGET_SWITCH;
     if (row->has_words && (row->type == IMGUI_SETTING_INT || row->type == IMGUI_SETTING_TEXT))
         return MENU_WIDGET_COMBO;
     if (row->type == IMGUI_SETTING_INT && row->lo == 0.0 && row->hi == 1.0) return MENU_WIDGET_SWITCH;
@@ -54,28 +63,38 @@ extern "C" int menu_settings_widget(const ImguiSettingRow* row) {
     return MENU_WIDGET_UNSUPPORTED;
 }
 
-extern "C" void menu_performance_groups(const ImguiSettingRow* rows, int count,
-                                        int main[MENU_PERFORMANCE_MAIN_COUNT], int* main_count, int* advanced,
-                                        int* advanced_count) {
-    int main_n = 0;
-    int advanced_n = 0;
-    if (rows != nullptr && count > 0) {
-        for (int k = 0; k < MENU_PERFORMANCE_MAIN_COUNT; ++k) {
-            for (int i = 0; i < count; ++i) {
-                if (!KeyIs(rows[i].key, kPerformanceMainKeys[k])) continue;
-                if (main != nullptr) main[main_n] = i;
-                ++main_n;
-                break;
-            }
-        }
-        for (int i = 0; i < count; ++i) {
-            if (IsMainKey(rows[i].key)) continue;
-            if (advanced != nullptr) advanced[advanced_n] = i;
-            ++advanced_n;
-        }
+extern "C" int menu_settings_row_shown(const ImguiSettingRow* row, const ImguiSettingRow* anti_aliasing,
+                                       const ImguiSettingRow* upscaler) {
+    if (row == nullptr || row->key == nullptr) return 1;
+    const bool upscaler_row = std::strcmp(row->key, "upscaler") == 0;
+    const bool quality_row = std::strcmp(row->key, "upscaling_quality") == 0;
+    if (!upscaler_row && !quality_row) return 1;
+    int taa = 0;
+    if (anti_aliasing == nullptr || !WordValue(anti_aliasing, "TAA", &taa) || anti_aliasing->ivalue != taa)
+        return 0;
+    if (upscaler_row) return 1;
+    int off = 0;
+    if (upscaler == nullptr || !WordValue(upscaler, "Off", &off) || upscaler->ivalue == off) return 0;
+    return 1;
+}
+
+extern "C" int menu_settings_cards(const ImguiSettingRow* rows, const int* shown, int count, int* out, int max) {
+    if (rows == nullptr || count <= 0) return 0;
+    int cards = 0;
+    const char* card_group = nullptr;
+    bool have_card = false;
+    for (int i = 0; i < count; ++i) {
+        if (shown != nullptr && !shown[i]) continue;
+        const char* group = rows[i].group;
+        const bool new_card =
+            !have_card || (group != nullptr && (card_group == nullptr || std::strcmp(group, card_group) != 0));
+        if (!new_card) continue;
+        if (out != nullptr && cards < max) out[cards] = i;
+        ++cards;
+        card_group = group;
+        have_card = true;
     }
-    if (main_count != nullptr) *main_count = main_n;
-    if (advanced_count != nullptr) *advanced_count = advanced_n;
+    return cards;
 }
 
 extern "C" int menu_combo_item_disabled(int index, const int* disabled, int disabled_count) {

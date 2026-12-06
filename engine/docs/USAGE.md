@@ -811,8 +811,7 @@ in focus beside them. Enter plays the game from that state, and Del deletes it a
 can't load is shown in the failure colour, and Enter on it says why. `--state_load=0:FILE` plays a game from the
 state FILE the same way. On Windows a load is refused here too, as the paragraph above says.
 
-In the game's menu the arrows, Enter and Escape move, select and go back; a gamepad's D-pad or left stick, A and
-B do the same, the on-screen controls' too, and a direction held goes on after a moment.
+In the game's menu the arrows move between the items of a page, Enter selects, and Escape goes back; a gamepad's D-pad or left stick, A and B do the same, the on-screen controls' too, and a direction held goes on after a moment. The pages change with LB and RB on a gamepad, with Ctrl+Tab on a keyboard (Ctrl+Shift+Tab goes back one page), or with a click on a rail item. The rail on the left takes no focus of its own, so the arrows never stop on it.
 
 A game that asks for text (a name, a password, a search) shows a dialog over the game, in the menu's look and the same
 on every platform: the game's own words for it, the line with the text the game started it with, and how many UTF-16
@@ -855,7 +854,7 @@ Scripts/disasm/shaders: [DEVELOPMENT](DEVELOPMENT.md).
 
 ## Anti-aliasing and upscaling (Arceus)
 
-Temporal anti-aliasing (TAA) and the upscalers are experimental, and they work in Pokemon Legends: Arceus only. The Graphics page of the engine menu has rows for them: Anti-aliasing (its TAA value), Upscaler and Upscaling quality. You can use the rows instead of the environment variables below. The rows apply at the next start. An environment variable that is set wins over its row for each switch, so set the variables before you start the game if you use them. [engine-menu.md](../../docs/dev/ui/engine-menu.md#display-graphics-and-performance-pages) describes the rows.
+Temporal anti-aliasing (TAA) and the upscalers are experimental, and they work in Pokemon Legends: Arceus only. The Graphics page of the engine menu has rows for them: Anti-aliasing (its TAA value), Upscaler and Upscaling quality. The Upscaler row shows only when Anti-aliasing is TAA, and the Upscaling quality row shows only then and when the Upscaler is not Off. You can use the rows instead of the environment variables below. The rows apply at the next start. An environment variable that is set wins over its row for each switch, so set the variables before you start the game if you use them. [engine-menu.md](../../docs/dev/ui/engine-menu.md#display-visuals-graphics-and-performance-pages) describes the rows.
 
 | Variable | Values | Default | Effect |
 | --- | --- | --- | --- |

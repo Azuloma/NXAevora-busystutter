@@ -211,6 +211,8 @@ static void make_row(const IniOpt* o, ImguiSettingRow* r) {
                            .hi = o->hi,
                            .step = o->step > 0 ? o->step : 1,
                            .has_words = o->words && !strchr(o->words, '#'),
+                           .words = o->words,
+                           .group = o->group,
                            .presets = preset_count(o->key),
                            .text_size = o->type == INI_TEXT ? o->size : 0};
     if (!strcmp(o->key, FPS_LIMIT_KEY)) fps_limit_row(r);
