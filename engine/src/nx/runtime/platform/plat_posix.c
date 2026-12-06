@@ -250,35 +250,45 @@ static void sysctl_text(const char* name, char* out, size_t cap) {
     out[n < cap ? n - 1 : cap - 1] = 0;
 }
 #endif
-void plat_system_info(char* out, size_t cap) {
-    char os[128] = {0}, cpu[128] = {0}, *c = cpu;
+void plat_system_parts(PlatSystemParts* out) {
     struct utsname u;
     unsigned long long ram = 0;
-    long threads = sysconf(_SC_NPROCESSORS_ONLN);
     size_t n;
+    char* c;
+    if (out == NULL) return;
+    memset(out, 0, sizeof *out);
     if (uname(&u)) memset(&u, 0, sizeof u);
 #if defined(__linux__)
     {
         char name[96];
         file_value("/etc/os-release", "PRETTY_NAME", name, sizeof name);
         if (!name[0]) file_value("/usr/lib/os-release", "PRETTY_NAME", name, sizeof name);
-        snprintf(os, sizeof os, "%s (Linux %s)", name[0] ? name : "Linux", u.release);
-        file_value("/proc/cpuinfo", "model name", cpu, sizeof cpu); /* x86's; Arm's /proc/cpuinfo names no model */
+        snprintf(out->os, sizeof out->os, "%s (Linux %s)", name[0] ? name : "Linux", u.release);
+        /* x86's; Arm's /proc/cpuinfo names no model */
+        file_value("/proc/cpuinfo", "model name", out->cpu, sizeof out->cpu);
     }
 #else
-    snprintf(os, sizeof os, "%s %s", u.sysname, u.release);
+    snprintf(out->os, sizeof out->os, "%s %s", u.sysname, u.release);
 #if defined(__FreeBSD__)
-    sysctl_text("hw.model", cpu, sizeof cpu);
+    sysctl_text("hw.model", out->cpu, sizeof out->cpu);
 #endif
 #endif
     {
         long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
         if (pages > 0 && page > 0) ram = (unsigned long long)pages * (unsigned long long)page;
     }
+    out->ram_bytes = ram;
+    c = out->cpu;
     while (*c == ' ') c++; /* some CPUs pad their brand string */
-    for (n = strlen(c); n && c[n - 1] == ' '; n--) c[n - 1] = 0;
-    snprintf(out, cap, "%s%s%s, %ld threads, %llu GB RAM", os, *c ? ", " : "", c, threads > 0 ? threads : 0,
-             (ram + (512ull << 20)) >> 30);
+    if (c != out->cpu) memmove(out->cpu, c, strlen(c) + 1);
+    for (n = strlen(out->cpu); n && out->cpu[n - 1] == ' '; n--) out->cpu[n - 1] = 0;
+}
+void plat_system_info(char* out, size_t cap) {
+    PlatSystemParts p;
+    long threads = sysconf(_SC_NPROCESSORS_ONLN);
+    plat_system_parts(&p);
+    snprintf(out, cap, "%s%s%s, %ld threads, %llu GB RAM", p.os, p.cpu[0] ? ", " : "", p.cpu,
+             threads > 0 ? threads : 0, (p.ram_bytes + (512ull << 20)) >> 30);
 }
 void plat_yield(void) {
     const PmWaitHook* h = __atomic_load_n(&g_pm_hook, __ATOMIC_ACQUIRE); /* PERF-32 */

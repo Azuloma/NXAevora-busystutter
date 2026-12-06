@@ -36,7 +36,7 @@ enum { S_RUNTIME, S_LAUNCHER, S_RECOMPILE, S_LLVM };
 enum { L_NONE, L_PASS, L_BUILDER, L_MACHINE };
 
 typedef struct {
-    char *name, *member, *key, *label, *help, *words, *set, *lo, *hi, *def;
+    char *name, *member, *key, *label, *help, *words, *group, *set, *lo, *hi, *def;
     char *def_if[DEF_IFS], *def_if_value[DEF_IFS]; /* default-if's, the first that holds taken */
     int def_ifs;
     int type, size, once, startup, in_game, recompile, step, shift, list, repeat, block, table, line;
@@ -489,6 +489,8 @@ static void read_spec(const char* path) {
             s->once = 1;
         } else if (!strcmp(word, "words")) {
             s->words = dup(rest);
+        } else if (!strcmp(word, "group")) {
+            s->group = dup(rest);
         } else if (!strcmp(word, "step")) {
             s->step = atoi(rest);
         } else if (!strcmp(word, "shift")) {
@@ -919,6 +921,8 @@ static void out_row(const Setting* s, int index, const char* key, const char* la
             out("sizeof g_settings.%s", s->member);
     } else
         outs("0");
+    outs(", ");
+    out_string(s->group);
     outs("},\n");
 }
 
@@ -955,7 +959,7 @@ static void write_table(int t) {
             n++;
         }
     }
-    outs("    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};\n");
+    outs("    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL}};\n");
     (void)n;
 }
 
@@ -967,7 +971,7 @@ static void write_recompile_game(void) {
     for (i = 0; i < nsettings; i++)
         if (settings[i].recompile)
             out_row(&settings[i], 0, settings[i].key, settings[i].label ? settings[i].label : settings[i].name);
-    outs("    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0}};\n");
+    outs("    {NULL, NULL, NULL, 0, 0, NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0, NULL}};\n");
 }
 
 static void write_sections(const char* name, int launcher) {

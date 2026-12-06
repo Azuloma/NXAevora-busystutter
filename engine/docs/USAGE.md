@@ -676,7 +676,7 @@ type, range and help, tab-separated. Every setting, the recompiler's too, is des
 | `language` | `1` | The game's language, English (US). The `.ini` lists the others, `0` to `17`. One the runtime doesn't know is English (US) |
 | `showcase` | `0` | `1` draws player 1's buttons and sticks, as the game gets them, and the frames a second in a corner of the window, for a video. F6 turns it on and off |
 | `showcase_corner` | `br` | The corner `showcase` draws in: `tl` top left, `tr` top right, `bl` bottom left, `br` bottom right |
-| `stats` | `0` | `1` draws the frames a second, the last frame's time, the processor and memory the game takes (`?` where the system does not tell) and a graph of its last 120 frames' times (guides at 60 and 30 FPS, a frame slower than 30 FPS in red) in a corner over the game. F12 or the game's menu turns it on and off |
+| `stats` | `0` | The performance overlay's level, in a corner over the game: `0` off, `1` the frames a second and the last frame's time, `2` also the processor and memory the game takes and a graph of its last 120 frames' times (guides at 60 and 30 FPS, a frame slower than 30 FPS in red), and `3` also the temperature, the power, the frame costs, the scaling and anti-aliasing, the upscaler while one runs, the frame limit, the V-sync mode, and the operating system, processor, memory and graphics card, with the build's commit on a line above the frames a second (`?` where the system does not tell). F12 or the game's menu turns it on and off |
 | `stats_corner` | `tl` | The corner `stats` draws in, as `showcase_corner`'s; in showcase's own corner it goes beside showcase's box, toward the middle |
 | `render_resolution` | `1` | The size the game's 3D renders at: `0` 720p (1280 x 720), `1` 1080p (1920 x 1080, the console's), `2` 1440p (2560 x 1440), `3` 2160p (3840 x 2160) |
 | `shadows` | `1` | `0` skips shadow maps |
@@ -811,8 +811,7 @@ in focus beside them. Enter plays the game from that state, and Del deletes it a
 can't load is shown in the failure colour, and Enter on it says why. `--state_load=0:FILE` plays a game from the
 state FILE the same way. On Windows a load is refused here too, as the paragraph above says.
 
-In the game's menu the arrows, Enter and Escape move, select and go back; a gamepad's D-pad or left stick, A and
-B do the same, the on-screen controls' too, and a direction held goes on after a moment.
+In the game's menu the arrows move between the items of a page, Enter selects, and Escape goes back; a gamepad's D-pad or left stick, A and B do the same, the on-screen controls' too, and a direction held goes on after a moment. The pages change with LB and RB on a gamepad, with Ctrl+Tab on a keyboard (Ctrl+Shift+Tab goes back one page), or with a click on a rail item. The rail on the left takes no focus of its own, so the arrows never stop on it.
 
 A game that asks for text (a name, a password, a search) shows a dialog over the game, in the menu's look and the same
 on every platform: the game's own words for it, the line with the text the game started it with, and how many UTF-16
@@ -855,7 +854,7 @@ Scripts/disasm/shaders: [DEVELOPMENT](DEVELOPMENT.md).
 
 ## Anti-aliasing and upscaling (Arceus)
 
-Temporal anti-aliasing (TAA) and the upscalers are experimental, and they work in Pokemon Legends: Arceus only. The Graphics page of the engine menu has rows for them: Anti-aliasing (its TAA value), Upscaler and Upscaling quality. You can use the rows instead of the environment variables below. The rows apply at the next start. An environment variable that is set wins over its row for each switch, so set the variables before you start the game if you use them. [engine-menu.md](../../docs/dev/ui/engine-menu.md#display-graphics-and-performance-pages) describes the rows.
+Temporal anti-aliasing (TAA) and the upscalers are experimental, and they work in Pokemon Legends: Arceus only. The Graphics page of the engine menu has rows for them: Anti-aliasing (its TAA value), Upscaler and Upscaling quality. The Upscaler row shows only when Anti-aliasing is TAA, and the Upscaling quality row shows only then and when the Upscaler is not Off. You can use the rows instead of the environment variables below. The rows apply at the next start. An environment variable that is set wins over its row for each switch, so set the variables before you start the game if you use them. [engine-menu.md](../../docs/dev/ui/engine-menu.md#display-visuals-graphics-and-performance-pages) describes the rows.
 
 | Variable | Values | Default | Effect |
 | --- | --- | --- | --- |

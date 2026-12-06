@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the NXAevora contributors
 // The rules of the engine menu's settings pages: which MD3 widget draws a row of
-// the settings model (imgui_settings.h), the two groups of the Performance page,
-// and the number that a number field commits. No ImGui, so a test links this
-// file alone.
+// the settings model (imgui_settings.h) and the number that a number field
+// commits. No ImGui, so a test links this file alone.
 
 #pragma once
 
@@ -27,13 +26,16 @@ enum {
 /* The widget of a row, from its type, flags, range, step, words and presets. A NULL row has no widget. */
 int menu_settings_widget(const ImguiSettingRow* row);
 
-/* The five main keys of the Performance page, in the order of the page. */
-enum { MENU_PERFORMANCE_MAIN_COUNT = 5 };
+/* 1 when row is drawn, 0 when it is hidden. The upscaler row shows only while anti_aliasing has the word TAA, and the
+   upscaling quality row only then while upscaler is not the word Off. A row that is neither shows; a NULL row shows. */
+int menu_settings_row_shown(const ImguiSettingRow* row, const ImguiSettingRow* anti_aliasing,
+                            const ImguiSettingRow* upscaler);
 
-/* main gets the indices of the five main keys in their order, a missing key skipped, and advanced the indices of the
-   other rows in their model order. Both give their count. rows may be NULL only with count <= 0. */
-void menu_performance_groups(const ImguiSettingRow* rows, int count, int main[MENU_PERFORMANCE_MAIN_COUNT],
-                             int* main_count, int* advanced, int* advanced_count);
+/* The card starts of a settings page: out gets the index of the first shown row of each card, up to max, and
+   the count is returned. Rows in sequence with the same group title form one card; a row with no group joins
+   the card of the row before it; a row whose shown flag is 0 starts and ends no card. A NULL row list has no
+   card. */
+int menu_settings_cards(const ImguiSettingRow* rows, const int* shown, int count, int* out, int max);
 
 /* 1 and the number in out when text is a whole number in lo to hi, else 0. An int overflow is a failure. */
 int menu_parse_number(const char* text, int lo, int hi, int* out);

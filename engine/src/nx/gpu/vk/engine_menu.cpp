@@ -265,13 +265,12 @@ struct MenuState {
     InputDevice hint_old_device;
     bool hint_fading;
     md3::NavAnchor page_anchor;
-    int page_anchor_page;
-    bool request_page_top;
+    int focus_page;
     ImGuiWindow* page_window;
     int page_window_frame;
     float page_scroll_target;
     bool page_scroll_animating;
-    int rail_focus;
+    int rail_page;
 };
 
 std::atomic<int> g_state{MENU_CLOSED};
@@ -373,12 +372,7 @@ void FocusNavAnchor(const md3::NavAnchor& anchor) {
     const ImRect rel = ImGui::WindowRectAbsToRel(window, ImRect(anchor.min, anchor.max));
     ImGui::SetNavID(anchor.id, ImGuiNavLayer_Main, window->NavRootFocusScopeId, rel);
     ImGui::NavMoveRequestCancel();
-    ImGui::SetNavCursorVisible(true);
-}
-
-bool NavRightPressed() {
-    return ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false) ||
-           ImGui::IsKeyPressed(ImGuiKey_RightArrow, false);
+    ImGui::SetNavCursorVisible(g_ui.last_device != InputDevice::Mouse);
 }
 
 // The largest scroll of the window's content as it is this frame. ImGui writes
@@ -470,48 +464,40 @@ void DrawRail(float body_height) {
     const md3::Theme& theme = md3::CurrentTheme();
     ImGui::BeginChild("##rail", ImVec2(kRailWidthPx * theme.scale, body_height), ImGuiChildFlags_NavFlattened,
                       ImGuiWindowFlags_NoScrollbar);
-    const bool right_pressed = NavRightPressed();
-    int focused_page = -1;
-    ImRect focused_box;
+    ImRect boxes[kPageCount];
     for (int page = 0; page < kPageCount; ++page) {
         char id[32];
         std::snprintf(id, sizeof(id), "##rail_%d", page);
-        if (md3::NavItem(id, kRailIcons[page], kRailLabels[page], g_ui.page == page) &&
-            page != g_ui.page) {
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+        const bool pressed = md3::NavItem(id, kRailIcons[page], kRailLabels[page], g_ui.page == page);
+        ImGui::PopItemFlag();
+        boxes[page] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        if (pressed && page != g_ui.page) {
             if (md3::TextEditing())
                 g_ui.pending_page = page;
             else
                 g_ui.page = page;
         }
-        // The old page is drawn once more, so the field loses the focus and commits.
-        if (page == g_ui.pending_page) {
+        // A page change with an edited field drops the field's focus so it commits: the nav focus leaves
+        // the field and the active id clears, so a number or text field writes its line before the page
+        // changes. This runs for LB/RB and Ctrl+Tab as well as a rail click.
+        if (page == g_ui.pending_page && md3::TextEditing()) {
             ImGuiWindow* rail = ImGui::GetCurrentWindow();
-            const ImRect box(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             ImGui::SetNavWindow(rail);
-            ImGui::SetNavID(ImGui::GetItemID(), ImGuiNavLayer_Main, rail->NavRootFocusScopeId,
-                            ImGui::WindowRectAbsToRel(rail, box));
-            ImGui::SetNavCursorVisible(g_ui.last_device != InputDevice::Mouse);
-        }
-        if (ImGui::IsItemFocused()) {
-            focused_page = page;
-            focused_box = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-        }
-        if (right_pressed && focused_page == page && g_ui.page_anchor_page == g_ui.page &&
-            g_ui.page_anchor.id != 0) {
-            FocusNavAnchor(g_ui.page_anchor);
-            g_ui.request_page_top = true;
+            ImGui::SetNavID(0, ImGuiNavLayer_Main, rail->NavRootFocusScopeId, ImRect());
+            ImGui::NavMoveRequestCancel();
+            ImGui::ClearActiveID();
         }
     }
-    // Decision 8: the rail scrolls with no visible scrollbar when the items are
-    // taller than the body, and a new focused item is kept fully visible.
-    if (focused_page >= 0 && focused_page != g_ui.rail_focus) {
-        g_ui.rail_focus = focused_page;
+    // Keep the selected item fully visible after the page changes (LB/RB, Ctrl+Tab).
+    if (g_ui.page >= 0 && g_ui.page < kPageCount && g_ui.page != g_ui.rail_page) {
+        g_ui.rail_page = g_ui.page;
         ImGuiWindow* rail = ImGui::GetCurrentWindow();
-        const float top = focused_box.Min.y - rail->DC.CursorStartPos.y;
-        const float bottom = focused_box.Max.y - rail->DC.CursorStartPos.y;
+        const float top = boxes[g_ui.page].Min.y - rail->DC.CursorStartPos.y;
+        const float bottom = boxes[g_ui.page].Max.y - rail->DC.CursorStartPos.y;
         const float target = md3::PageScrollTarget(
             {top, bottom, rail->InnerRect.GetHeight(), ImGui::GetScrollY(), PageScrollMax(rail, 0.0f),
-             focused_page == 0, focused_page == kPageCount - 1});
+             g_ui.page == 0, g_ui.page == kPageCount - 1});
         ImGui::SetScrollY(rail, target);
     }
     ImGui::EndChild();
@@ -553,7 +539,9 @@ void DrawFloatSliderRow(const ImguiSettingRow& row, float width) {
     const float lo = static_cast<float>(row.lo);
     const float hi = static_cast<float>(row.hi);
     ImGui::SetNextItemWidth(width);
-    if (!ImGui::SliderFloat("##value", &value, lo, hi, "%.2f")) return;
+    const bool changed = ImGui::SliderFloat("##value", &value, lo, hi, "%.2f");
+    md3::CaptureNavAnchor(ImGui::GetID("##value"), ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
+    if (!changed) return;
     if (value < lo) value = lo;
     if (value > hi) value = hi;
     if (value == row.fvalue) return;
@@ -776,28 +764,57 @@ void DrawSettingRow(const ImguiSettingRow& row) {
     ImGui::EndDisabled();
 }
 
-// The rows of a settings model page, in model order, with no section title.
+// The shown flag of each row: the upscaler rows are hidden unless their anti-aliasing and upscaler values apply.
+void ReadSettingsShown(const ImguiSettingRow* rows, int count, int* shown) {
+    const ImguiSettingRow* anti_aliasing = nullptr;
+    const ImguiSettingRow* upscaler = nullptr;
+    for (int i = 0; i < count; ++i) {
+        if (rows[i].key == nullptr) continue;
+        if (std::strcmp(rows[i].key, "anti_aliasing") == 0) anti_aliasing = &rows[i];
+        if (std::strcmp(rows[i].key, "upscaler") == 0) upscaler = &rows[i];
+    }
+    for (int i = 0; i < count; ++i) shown[i] = menu_settings_row_shown(&rows[i], anti_aliasing, upscaler);
+}
+
+// One card for each run of shown rows with the same group title; the card shows the title at its top. A row that
+// menu_settings_row_shown hides starts and ends no card, so it is not drawn.
+void DrawSettingsCards(const ImguiSettingRow* rows, const int* shown, int count) {
+    int starts[kMenuRowMax];
+    const int cards = menu_settings_cards(rows, shown, count, starts, kMenuRowMax);
+    for (int c = 0; c < cards; ++c) {
+        const int begin = starts[c];
+        const int end = c + 1 < cards ? starts[c + 1] : count;
+        char id[32];
+        std::snprintf(id, sizeof id, "##page_card_%d", c);
+        md3::CardBegin(id);
+        if (rows[begin].group != nullptr) md3::SectionTitle(rows[begin].group);
+        for (int i = begin; i < end; ++i)
+            if (shown[i]) DrawSettingRow(rows[i]);
+        md3::CardEnd();
+    }
+}
+
+// The rows of a settings model page, in model order, with no card: the input pages draw them in a card of their own.
 void DrawSettingsPage(const char* page_name) {
     const int page = SettingsPageByName(page_name);
     if (page < 0) return;
     ImguiSettingRow rows[kMenuRowMax];
+    int shown[kMenuRowMax];
     const int count = ReadSettingsRows(page, rows, kMenuRowMax);
-    for (int i = 0; i < count; ++i) DrawSettingRow(rows[i]);
+    ReadSettingsShown(rows, count, shown);
+    for (int i = 0; i < count; ++i)
+        if (shown[i]) DrawSettingRow(rows[i]);
 }
 
-void DrawPerformanceSettings() {
-    const int page = SettingsPageByName(kPerformancePageName);
+// A settings model page as one card for each group of rows.
+void DrawSettingsPageCards(const char* page_name) {
+    const int page = SettingsPageByName(page_name);
     if (page < 0) return;
     ImguiSettingRow rows[kMenuRowMax];
+    int shown[kMenuRowMax];
     const int count = ReadSettingsRows(page, rows, kMenuRowMax);
-    int main_index[MENU_PERFORMANCE_MAIN_COUNT];
-    int advanced[kMenuRowMax];
-    int main_count = 0;
-    int advanced_count = 0;
-    menu_performance_groups(rows, count, main_index, &main_count, advanced, &advanced_count);
-    for (int i = 0; i < main_count; ++i) DrawSettingRow(rows[main_index[i]]);
-    md3::SectionTitle("Advanced");
-    for (int i = 0; i < advanced_count; ++i) DrawSettingRow(rows[advanced[i]]);
+    ReadSettingsShown(rows, count, shown);
+    DrawSettingsCards(rows, shown, count);
 }
 
 bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
@@ -818,29 +835,31 @@ bool DrawPage(int page, bool menu_open, const ImguiFrame* frame) {
         EngineMenuDrawControllersPage(kControllersPageName, menu_open);
         return false;
     }
-    md3::CardBegin("##page_card");
     md3::SectionTitle(kRailLabels[page]);
-    if (page == kPageDisplay) {
-        DrawSettingsPage(kDisplayPageName);
-        md3::RowBegin("##reduce_motion", "Reduce motion", "Turns off the animations", false,
-                      md3::kSwitchWidthPx * md3::CurrentTheme().scale,
-                      md3::kSwitchHeightPx * md3::CurrentTheme().scale);
-        md3::Switch("##reduce_motion", &g_ui.reduce_motion);
-        md3::RowEnd();
-    } else if (page == kPageVisuals) {
-        DrawSettingsPage(kVisualsPageName);
+    if (page == kPageVisuals) {
+        DrawSettingsPageCards(kVisualsPageName);
     } else if (page == kPageGraphics) {
-        DrawSettingsPage(kGraphicsPageName);
+        DrawSettingsPageCards(kGraphicsPageName);
     } else if (page == kPagePerformance) {
-        DrawPerformanceSettings();
+        DrawSettingsPageCards(kPerformancePageName);
     } else if (page == kPageMouse) {
-        DrawSettingsPage(kMousePageName);
-    } else if (page == kPageKeyboard) {
-        EngineMenuDrawKeyboardPage(menu_open);
+        DrawSettingsPageCards(kMousePageName);
     } else {
-        md3::BodyText(PAGE_PLACEHOLDER);
+        md3::CardBegin("##page_card");
+        if (page == kPageDisplay) {
+            DrawSettingsPage(kDisplayPageName);
+            md3::RowBegin("##reduce_motion", "Reduce motion", "Turns off the animations", false,
+                          md3::kSwitchWidthPx * md3::CurrentTheme().scale,
+                          md3::kSwitchHeightPx * md3::CurrentTheme().scale);
+            md3::Switch("##reduce_motion", &g_ui.reduce_motion);
+            md3::RowEnd();
+        } else if (page == kPageKeyboard) {
+            EngineMenuDrawKeyboardPage(menu_open);
+        } else {
+            md3::BodyText(PAGE_PLACEHOLDER);
+        }
+        md3::CardEnd();
     }
-    md3::CardEnd();
     return false;
 }
 
@@ -886,8 +905,7 @@ bool DrawPanel(bool menu_open, const ImguiFrame* frame) {
 
     const bool page_known = g_ui.page_window != nullptr && g_ui.page_window_frame >= ImGui::GetFrameCount() - 1;
     const bool wheel = ImGui::GetIO().MouseWheel != 0.0f;
-    if (page_changed || g_ui.request_page_top) {
-        g_ui.request_page_top = false;
+    if (page_changed) {
         g_ui.page_scroll_target = 0.0f;
         g_ui.page_scroll_animating = false;
         md3::ResetTween(kPageScrollTweenId, 0.0f);
@@ -933,7 +951,10 @@ bool DrawPanel(bool menu_open, const ImguiFrame* frame) {
     md3::BeginNavAnchorCapture();
     const bool debug_page = DrawPage(g_ui.page, menu_open, frame);
     g_ui.page_anchor = md3::EndNavAnchorCapture();
-    g_ui.page_anchor_page = g_ui.page;
+    if (g_ui.focus_page != g_ui.page && !md3::AnyPopupOpen()) {
+        FocusNavAnchor(g_ui.page_anchor);
+        g_ui.focus_page = g_ui.page;
+    }
 
     // Decision 5: a nav move scrolls the page by the whole focused row box.
     // Decision 6: the clamp uses this frame's content maximum.
@@ -998,13 +1019,12 @@ void ResetUiState() {
     g_ui.hint_old_device = InputDevice::Keyboard;
     g_ui.last_device = InputDevice::Keyboard;
     g_ui.page_anchor = md3::NavAnchor{};
-    g_ui.page_anchor_page = -1;
-    g_ui.request_page_top = false;
+    g_ui.focus_page = -1;
     g_ui.page_window = nullptr;
     g_ui.page_window_frame = 0;
     g_ui.page_scroll_target = 0.0f;
     g_ui.page_scroll_animating = false;
-    g_ui.rail_focus = -1;
+    g_ui.rail_page = -1;
     g_custom_key = nullptr;
 }
 
@@ -1068,6 +1088,8 @@ bool engine_menu_draw(ImguiFrame* f) {
     if (!g_ui.was_visible) { /* the first frame after closed: the panel starts down and transparent */
         g_ui.was_visible = true;
         g_ui.focus_panel = true;
+        g_ui.focus_page = -1;
+        g_ui.rail_page = -1;
         md3::ResetTween(kPanelAlphaTweenId, 0.0f);
         md3::ResetTween(kPanelOffsetTweenId, kPanelSlidePx);
     }

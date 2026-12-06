@@ -250,11 +250,15 @@ ItemState RunItem(const ImRect& box, ImGuiID id) {
     ImGui::ItemSize(box.GetSize());
     ImGui::ItemAdd(box, id);
     if (g_capture_nav_anchor) {
-        g_nav_anchor.id = id;
-        g_nav_anchor.min = box.Min;
-        g_nav_anchor.max = box.Max;
-        g_nav_anchor.window = ImGui::GetCurrentWindow();
-        g_capture_nav_anchor = false;
+        ImGuiContext* context = ImGui::GetCurrentContext();
+        const bool disabled = context != nullptr && (context->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+        if (!disabled) {
+            g_nav_anchor.id = id;
+            g_nav_anchor.min = box.Min;
+            g_nav_anchor.max = box.Max;
+            g_nav_anchor.window = ImGui::GetCurrentWindow();
+            g_capture_nav_anchor = false;
+        }
     }
     ItemState state{};
     state.pressed = ImGui::ButtonBehavior(box, id, &state.hovered, &state.held);
@@ -709,12 +713,13 @@ RowLayout RowBegin(const char* id, const char* label, const char* supporting, bo
     }
 
     const ImU32 on_surface = ToImU32(theme.scheme.on_surface);
+    const ImU32 supporting_color = disabled ? on_surface : ToImU32(theme.scheme.on_surface_variant);
     float text_x = box.Min.x + pad;
     if (restart) {
         const float icon_size = kSmallIconSizePx * s;
         const ImRect icon_box(ImVec2(text_x, box.Min.y + (height - icon_size) * 0.5f),
                               ImVec2(text_x + icon_size, box.Min.y + (height + icon_size) * 0.5f));
-        DrawIcon(icon::kRestart, icon_box, icon_size, ToImU32(theme.scheme.on_surface_variant));
+        DrawIcon(icon::kRestart, icon_box, icon_size, supporting_color);
     }
     text_x += icon_slot;
 
@@ -723,7 +728,7 @@ RowLayout RowBegin(const char* id, const char* label, const char* supporting, bo
         DrawTextWrappedAt(label, ImVec2(text_x, top), theme.body_large, on_surface, text_width);
         if (two_line) {
             DrawTextWrappedAt(supporting, ImVec2(text_x, top + label_size.y + kTwoLineGapPx * s),
-                              theme.body_medium, ToImU32(theme.scheme.on_surface_variant), text_width);
+                              theme.body_medium, supporting_color, text_width);
         }
     }
 
@@ -940,12 +945,13 @@ bool Combo(const char* id, int* index, const char* const* items, int count, cons
                                              FadeColor(StateLayerOver(on_surface, layer), menu_alpha));
                 }
                 const ImVec2 item_text_size = TextSize(items[i], theme.body_large);
+                const float text_alpha = menu_alpha * (item_disabled ? kDisabledAlpha : 1.0f);
                 DrawTextAt(items[i],
                            ImVec2(item_box.Min.x + kMenuItemPaddingPx * s,
                                   item_box.Min.y + (item_height - item_text_size.y) * 0.5f),
                            theme.body_large,
-                           item_disabled ? on_surface_variant : (selected ? selected_text : on_surface),
-                           menu_alpha);
+                           item_disabled ? on_surface : (selected ? selected_text : on_surface),
+                           text_alpha);
                 if (item_state.pressed && !item_disabled) {
                     if (!selected) {
                         *index = i;
@@ -1004,6 +1010,7 @@ bool SliderInt(const char* id, int* value, int min, int max, int step, const cha
 
     bool changed = false;
     ImGuiContext* context = ImGui::GetCurrentContext();
+    const bool disabled = context != nullptr && (context->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
     const bool mouse_dragging =
         state.held && context != nullptr && context->ActiveIdSource == ImGuiInputSource_Mouse;
     if (mouse_dragging && usable > 0.0f) {
@@ -1064,7 +1071,7 @@ bool SliderInt(const char* id, int* value, int min, int max, int step, const cha
     const ImVec2 value_size = TextSize(value_text, theme.label_large);
     DrawTextAt(value_text,
                ImVec2(box.Max.x - value_size.x, box.Min.y + (height - value_size.y) * 0.5f),
-               theme.label_large, ToImU32(theme.scheme.on_surface_variant));
+               theme.label_large, ToImU32(disabled ? theme.scheme.on_surface : theme.scheme.on_surface_variant));
 
     const bool value_shown =
         mouse_dragging || (state.focus_visible && (left_down || right_down));
@@ -1620,6 +1627,19 @@ void BeginNavAnchorCapture() {
 NavAnchor EndNavAnchorCapture() {
     g_capture_nav_anchor = false;
     return g_nav_anchor;
+}
+
+// Captures the nav anchor for an item that this file does not run through RunItem, such as ImGui's
+// float slider. It skips a disabled item like RunItem does.
+void CaptureNavAnchor(ImGuiID id, const ImRect& box) {
+    if (!g_capture_nav_anchor) return;
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    if (context != nullptr && (context->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0) return;
+    g_nav_anchor.id = id;
+    g_nav_anchor.min = box.Min;
+    g_nav_anchor.max = box.Max;
+    g_nav_anchor.window = ImGui::GetCurrentWindow();
+    g_capture_nav_anchor = false;
 }
 
 FocusedRow LastFocusedRow() {

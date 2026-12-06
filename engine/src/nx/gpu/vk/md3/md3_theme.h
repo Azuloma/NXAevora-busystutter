@@ -28,6 +28,9 @@ inline constexpr float kCornerSmallPx = 8.0f;
 inline constexpr float kCornerMediumPx = 12.0f;
 inline constexpr float kCornerLargePx = 16.0f;
 
+// The MD3 disabled alpha of every disabled or greyed text.
+inline constexpr float kDisabledAlpha = 0.38f;
+
 struct Theme {
     Scheme scheme;
     float scale;

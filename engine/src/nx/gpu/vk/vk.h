@@ -1169,6 +1169,9 @@ void vk_temporal_object_failed(const char* what);
 void vk_temporal_gputime_poll(void);
 /* SNX_ARCEUS_UPSCALER, from a frame's recycle: notes whether the context on its way has completed, and no more */
 void vk_temporal_upscaler_poll(void);
+/* The upscaler that last evaluated a frame, for the performance overlay (upscaler_state.h). */
+struct VkUpscalerState;
+void vk_temporal_upscaler_state(struct VkUpscalerState* out);
 void vk_temporal_gputime_present(void); /* right after g_vk_present is raised: the window's clock */
 /* Object vectors (SNX_ARCEUS_TEMPORAL_VECTORS=object). vk_temporal_object: 1 when the draw's object (constant bank
    6) moved since the frame before, with the fragment program and its constant block for the draw that writes its

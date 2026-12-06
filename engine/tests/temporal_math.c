@@ -9,6 +9,7 @@
 #include "nx/gpu/vk/upscaler_needs.h"
 #include "nx/gpu/vk/upscaler_protocol.h"
 #include "nx/gpu/vk/upscaler_modes.h"
+#include "nx/gpu/vk/upscaler_state.h"
 #include "nx/gpu/vk/validation_lines.h"
 #include <assert.h>
 #include <stddef.h>
@@ -5138,6 +5139,22 @@ static void test_upscaler_modes(void) {
     t[0] = (SnxMode){1, 300, 170, 310, 175, 480, 270};
     assert(snx_mode_choose(t, 2, -1, 300, 170, 480, 270) == 0);
 }
+/* The upscaler state's pure part (upscaler_state.h): the kind from an adapter's name, and the quality the upscaler was
+   set up with (the row's value when usable, else Native). */
+static void test_upscaler_state(void) {
+    assert(vk_upscaler_state_kind(NULL) == VK_UPSCALER_STATE_NONE);
+    assert(vk_upscaler_state_kind("") == VK_UPSCALER_STATE_NONE);
+    assert(vk_upscaler_state_kind("dlss") == VK_UPSCALER_STATE_DLSS);
+    assert(vk_upscaler_state_kind("fsr") == VK_UPSCALER_STATE_FSR);
+    assert(vk_upscaler_state_kind("xess") == VK_UPSCALER_STATE_XESS);
+    assert(vk_upscaler_state_kind("spatial") == VK_UPSCALER_STATE_SPATIAL);
+    assert(vk_upscaler_state_kind("other") == VK_UPSCALER_STATE_NONE);
+    for (int q = VK_UPSCALER_STATE_QUALITY_NATIVE; q <= VK_UPSCALER_STATE_QUALITY_ULTRA_PERFORMANCE; q++)
+        assert(vk_upscaler_state_quality_used(q, 1) == q);
+    assert(vk_upscaler_state_quality_used(VK_UPSCALER_STATE_QUALITY_QUALITY, 0) == VK_UPSCALER_STATE_QUALITY_NATIVE);
+    assert(vk_upscaler_state_quality_used(VK_UPSCALER_STATE_QUALITY_ULTRA_PERFORMANCE, 0) ==
+           VK_UPSCALER_STATE_QUALITY_NATIVE);
+}
 
 /* research 22:20: NGX's own 09600, by the id, the region and every image NGX's */
 static void test_selftest_ngx_own(void) {
@@ -6298,6 +6315,7 @@ int main(void) {
     test_selftest_ngx_own();
     test_upscaler_protocol();
     test_upscaler_modes();
+    test_upscaler_state();
     test_selftest_sign_forcing();
     test_selftest_sign_protocol();
     test_selftest_edges();

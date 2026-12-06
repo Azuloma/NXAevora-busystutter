@@ -27,6 +27,8 @@
 #include "nx/gpu/vk/vfog.h"
 #include "nx/gpu/vk/scale.h"
 #include "nx/gpu/vk/shot.h"
+#include "nx/gpu/vk/imgui_glue.h"
+#include "nx/gpu/vk/upscaler_state.h"
 #include "nx/gpu/vk/debug_stats.h"
 #include "nx/gpu/vk/pass_guest.h"
 #include "nx/gpu/nvn/diag/nvn_measure.h"
@@ -482,6 +484,18 @@ static void gpu_memory_plots(void) {
 }
 #endif
 
+/* The upscaler and quality values of ImguiFrame are those of the getter's state (upscaler_state.h). */
+_Static_assert(IMGUI_UPSCALER_NONE == VK_UPSCALER_STATE_NONE && IMGUI_UPSCALER_DLSS == VK_UPSCALER_STATE_DLSS &&
+                   IMGUI_UPSCALER_FSR == VK_UPSCALER_STATE_FSR && IMGUI_UPSCALER_XESS == VK_UPSCALER_STATE_XESS &&
+                   IMGUI_UPSCALER_SPATIAL == VK_UPSCALER_STATE_SPATIAL,
+               "the upscaler values of ImguiFrame");
+_Static_assert(IMGUI_UPSCALING_NATIVE == VK_UPSCALER_STATE_QUALITY_NATIVE &&
+                   IMGUI_UPSCALING_QUALITY == VK_UPSCALER_STATE_QUALITY_QUALITY &&
+                   IMGUI_UPSCALING_BALANCED == VK_UPSCALER_STATE_QUALITY_BALANCED &&
+                   IMGUI_UPSCALING_PERFORMANCE == VK_UPSCALER_STATE_QUALITY_PERFORMANCE &&
+                   IMGUI_UPSCALING_ULTRA_PERFORMANCE == VK_UPSCALER_STATE_QUALITY_ULTRA_PERFORMANCE,
+               "the upscaling quality values of ImguiFrame");
+
 /* The window's image: src's g_last_ rectangle (a frame of fw x fh, flipped by transform) letterboxed on black, or
    black alone, with the on-screen controls and the game's menu over it; then the frame's commands are submitted and
    the image presented. A game's frame (game) also moves the per-present bookkeeping, and without src shows nothing.
@@ -609,6 +623,13 @@ static void show(Surf* src, u32 fw, u32 fh, u32 transform, int game) {
             {
                 int safe[4] = {(int)cx, (int)cy, (int)cw, (int)ch};
                 vk_ui_draw(cb, sc, safe);
+            }
+            {
+                /* what the upscaler did for this frame (ImguiFrame), from the state of its last evaluation */
+                VkUpscalerState upscaler = {0};
+                if (src) vk_temporal_upscaler_state(&upscaler);
+                imgui_frame_upscaler(upscaler.kind, upscaler.quality, upscaler.in_w, upscaler.in_h, upscaler.out_w,
+                                     upscaler.out_h);
             }
             vk_imgui_draw(cb, sc, src && game ? g_last_w : fw, src && game ? g_last_h : fh); /* the scaled size */
             vk_barrier(cb, sc, VK_IMAGE_ASPECT_COLOR_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,

@@ -32,7 +32,22 @@ _Static_assert(sizeof(((ImguiKeyboard*)0)->sub) == sizeof(((OverlayKeyboardView*
 _Static_assert(sizeof(((ImguiKeyboard*)0)->guide) == sizeof(((OverlayKeyboardView*)0)->guide), "the keyboard's guide");
 _Static_assert(sizeof(((ImguiKeyboard*)0)->ok) == sizeof(((OverlayKeyboardView*)0)->ok), "the keyboard's OK");
 static int g_failed, g_hook_set; /* g_failed: the backend did not start or failed, not tried again until the swapchain is made again */
+/* what the renderer's upscaler did for the next frame (imgui_frame_upscaler) */
+static int g_frame_upscaler, g_frame_upscaler_quality;
+static int g_frame_upscaler_in_w, g_frame_upscaler_in_h, g_frame_upscaler_out_w, g_frame_upscaler_out_h;
+/* the machine, read once at the first frame: plat_system_parts is a system call */
+static PlatSystemParts g_system;
+static int g_system_loaded;
 static int windows_running(void) { return imgui_input_running(); }
+
+void imgui_frame_upscaler(int upscaler, int quality, int in_w, int in_h, int out_w, int out_h) {
+    g_frame_upscaler = upscaler;
+    g_frame_upscaler_quality = quality;
+    g_frame_upscaler_in_w = in_w;
+    g_frame_upscaler_in_h = in_h;
+    g_frame_upscaler_out_w = out_w;
+    g_frame_upscaler_out_h = out_h;
+}
 
 static int font_path(char* out, const char* name) {
     FILE* f;
@@ -530,6 +545,20 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
     frame.scaling_filter = __atomic_load_n(&g_settings.scaling_filter, __ATOMIC_RELAXED);
     frame.fps_limit = limit;
     frame.gpu_uuid = gpu_uuid();
+    if (!g_system_loaded) {
+        plat_system_parts(&g_system);
+        g_system_loaded = 1;
+    }
+    frame.gpu_name = g_vk.props.deviceName;
+    frame.system_os = g_system.os;
+    frame.system_cpu = g_system.cpu;
+    frame.system_ram_bytes = g_system.ram_bytes;
+    frame.upscaler = g_frame_upscaler;
+    frame.upscaling_quality = g_frame_upscaler_quality;
+    frame.upscaler_in_w = g_frame_upscaler_in_w;
+    frame.upscaler_in_h = g_frame_upscaler_in_h;
+    frame.upscaler_out_w = g_frame_upscaler_out_w;
+    frame.upscaler_out_h = g_frame_upscaler_out_h;
     drawn = imgui_glue_frame(&frame);
     if (imgui_glue_vk_failed()) { /* the backend stays until the swapchain goes: frames may still use it */
         g_failed = 1;

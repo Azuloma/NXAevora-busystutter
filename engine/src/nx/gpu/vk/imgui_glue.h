@@ -37,6 +37,22 @@ int imgui_glue_vk_failed(void); /* the backend got a Vulkan error since init: th
    sizes are those of the box's texts */
 enum { IMGUI_KB_HEADER = 193, IMGUI_KB_SUB = 385, IMGUI_KB_GUIDE = 769, IMGUI_KB_OK = 25, IMGUI_KB_TEXT = 3073 };
 enum { IMGUI_KB_NONE, IMGUI_KB_ENTER, IMGUI_KB_CANCEL };
+/* the upscaler that a frame carries: the values of debug_overlays_layout.h's FrameUpscaler */
+enum {
+    IMGUI_UPSCALER_NONE = 0,
+    IMGUI_UPSCALER_DLSS,
+    IMGUI_UPSCALER_FSR,
+    IMGUI_UPSCALER_XESS,
+    IMGUI_UPSCALER_SPATIAL
+};
+/* its quality: the values of debug_overlays_layout.h's FrameUpscalingQuality */
+enum {
+    IMGUI_UPSCALING_NATIVE = 0,
+    IMGUI_UPSCALING_QUALITY,
+    IMGUI_UPSCALING_BALANCED,
+    IMGUI_UPSCALING_PERFORMANCE,
+    IMGUI_UPSCALING_ULTRA_PERFORMANCE
+};
 typedef struct ImguiKeyboard {
     int shown;
     unsigned ticket, units, min, max;
@@ -56,9 +72,19 @@ typedef struct {
     int scaling_filter; /* the setting: 0 bilinear, 1 bicubic */
     const char* fps_limit;  /* the setting's text: game, 0 or a number */
     const unsigned char* gpu_uuid; /* the rendering device: 16 bytes */
+    const char* gpu_name;          /* the rendering device's name */
+    const char* system_os;         /* the OS and version, read once */
+    const char* system_cpu;        /* the CPU's name, read once */
+    unsigned long long system_ram_bytes; /* the total physical memory, read once */
+    int upscaler;                  /* what ran in this frame: IMGUI_UPSCALER_* */
+    int upscaling_quality;         /* IMGUI_UPSCALING_* */
+    int upscaler_in_w, upscaler_in_h;   /* the size the upscaler took, 0 when it did not scale */
+    int upscaler_out_w, upscaler_out_h; /* the size the upscaler made, 0 when unknown */
     ImguiKeyboard kb;
 } ImguiFrame;
 int imgui_glue_frame(ImguiFrame* f); /* the keyboard's answer goes in f->kb */
+/* what the renderer's upscaler did for the next frame: vk_imgui_draw copies it to ImguiFrame */
+void imgui_frame_upscaler(int upscaler, int quality, int in_w, int in_h, int out_w, int out_h);
 void imgui_glue_unwanted(void); /* the windows are off: they want no input */
 /* The frame's draw data into cb, inside a rendering scope on the picture, in two parts: the overlay windows first,
    then every other window. Only the first recorded part updates the textures. A new texture is uploaded first, on the

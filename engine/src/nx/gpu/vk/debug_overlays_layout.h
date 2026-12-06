@@ -55,13 +55,51 @@ struct OverlayPlacement {
     OverlayRect hud;
 };
 
+// The upscaler and the quality that a frame carries. The values match
+// ImguiFrame's (imgui_glue.h) so the drawing passes them through unchanged.
+enum FrameUpscaler {
+    kFrameUpscalerNone = 0,
+    kFrameUpscalerDlss,
+    kFrameUpscalerFsr,
+    kFrameUpscalerXess,
+    kFrameUpscalerSpatial
+};
+
+enum FrameUpscalingQuality {
+    kFrameQualityNative = 0,
+    kFrameQualityQuality,
+    kFrameQualityBalanced,
+    kFrameQualityPerformance,
+    kFrameQualityUltraPerformance
+};
+
+// The words of the Upscaler row: the upscaler's name, or NULL for none.
+const char* UpscalerName(int upscaler);
+// The words of the Upscaling quality: Native to Ultra Performance, or NULL.
+const char* UpscalingQualityName(int quality);
+// 1 when the Detail level shows the Upscaler row: an upscaler ran in the frame.
+int UpscalerRowShown(int upscaler);
+// The Render row's value: "<in_w>x<in_h> -> <out_w>x<out_h>" when the quality is
+// not Native and the extents differ, else the output's "<out_w> x <out_h>". out
+// gets an em dash when unknown.
+void FormatRenderValue(char* out, size_t size, int upscaler, int quality, int in_w, int in_h, int out_w, int out_h);
+// The Upscaler row's value: "<name> . <quality>" (a middle dot), empty for none.
+void FormatUpscalerValue(char* out, size_t size, int upscaler, int quality);
+// A total memory in bytes as "<n.n> GB", rounded to one tenth.
+void FormatRamGigabytes(char* out, size_t size, unsigned long long bytes);
+// Cuts text to max_width with a trailing "..." when it is wider. measure gives
+// a text's width (the HUD wrap's kind). Whole UTF-8 characters only.
+void EllipsizeText(const char* text, float max_width, float (*measure)(const char* text, void* ctx), void* ctx,
+                   char* out, size_t size);
+
 // The place of each shown overlay. The HUD is at the top middle, a top corner
 // overlay moves down by its height and the gap, and two overlays in one corner
 // stack with the gap between them (the bottom corners upward).
 OverlayPlacement PlaceOverlays(const OverlayPlacementInput& in);
 
-// The rows of a performance level: Off 0, Minimal 1, Standard 3, Detailed 12.
-int PerfRowCount(int level);
+// The rows of a performance level: Off 0, Minimal 1, Standard 3, Detailed 17
+// (18 while the Upscaler row shows).
+int PerfRowCount(int level, int upscaler_row);
 
 // Wraps a HUD list into lines within max_width. The first line starts with
 // HUD_DEBUG_LEAD and a line breaks only between the items (at ", ") when the

@@ -45,8 +45,17 @@ void plat_thread_exit(void); /* ends the calling thread (one plat_thread started
 int plat_cpus(int* ids, int max);
 /* the calling thread runs only on the n host CPUs in ids */
 void plat_thread_cpus(const int* ids, int n);
+/* The parts that plat_system_info's line holds. A text is empty, and ram_bytes zero, where the host doesn't say.
+   Nothing names the machine or its user. */
+typedef struct {
+    char os[128];
+    char cpu[128];
+    unsigned long long ram_bytes;
+} PlatSystemParts;
+/* The OS and version, the CPU and the total physical memory, read once by the caller */
+void plat_system_parts(PlatSystemParts* out);
 /* the host for the log's header, so a report needn't describe it: "<OS and version>, <CPU>, <n> threads, <n> GB RAM",
-   the CPU left out where the host doesn't name it. Nothing that names the machine or its user */
+   the CPU left out where the host doesn't name it */
 void plat_system_info(char* out, size_t cap);
 void plat_yield(void);
 void plat_sleep_ns(i64 ns); /* 0 or less yields */

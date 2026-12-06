@@ -129,36 +129,46 @@ void plat_thread_cpus(const int* ids, int n) {
     (void)n;
 }
 typedef LONG(WINAPI* RtlGetVersionFn)(RTL_OSVERSIONINFOW*);
-void plat_system_info(char* out, size_t cap) {
+void plat_system_parts(PlatSystemParts* out) {
     static const char key[] = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-    char os[128], release[32] = {0}, cpu[128] = {0}, *c = cpu;
+    char release[32] = {0};
     DWORD size;
     size_t n;
+    char* c;
     MEMORYSTATUSEX m = {.dwLength = sizeof m};
     /* GetVersionEx answers what the manifest declares; ntdll's RtlGetVersion the real version */
     RTL_OSVERSIONINFOW v = {.dwOSVersionInfoSize = sizeof v};
     RtlGetVersionFn get =
         (RtlGetVersionFn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    if (out == NULL) return;
+    memset(out, 0, sizeof *out);
     if (!get || get(&v)) memset(&v, 0, sizeof v);
     size = sizeof release; /* "23H2", from Windows 10 20H2 on */
     if (RegGetValueA(HKEY_LOCAL_MACHINE, key, "DisplayVersion", RRF_RT_REG_SZ, NULL, release, &size)) release[0] = 0;
     /* Windows 11 kept the version 10.0, and its registry's ProductName still says Windows 10 */
     if (v.dwMajorVersion == 10)
-        snprintf(os, sizeof os, "Windows %s%s%s (10.0.%lu)", v.dwBuildNumber >= 22000 ? "11" : "10",
+        snprintf(out->os, sizeof out->os, "Windows %s%s%s (10.0.%lu)", v.dwBuildNumber >= 22000 ? "11" : "10",
                  release[0] ? " " : "", release, (unsigned long)v.dwBuildNumber);
     else
-        snprintf(os, sizeof os, "Windows %lu.%lu.%lu", (unsigned long)v.dwMajorVersion, (unsigned long)v.dwMinorVersion,
-                 (unsigned long)v.dwBuildNumber);
-    size = sizeof cpu;
+        snprintf(out->os, sizeof out->os, "Windows %lu.%lu.%lu", (unsigned long)v.dwMajorVersion,
+                 (unsigned long)v.dwMinorVersion, (unsigned long)v.dwBuildNumber);
+    size = sizeof out->cpu;
     if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",
-                     RRF_RT_REG_SZ, NULL, cpu, &size))
-        cpu[0] = 0;
+                     RRF_RT_REG_SZ, NULL, out->cpu, &size))
+        out->cpu[0] = 0;
+    c = out->cpu;
     while (*c == ' ') c++; /* some CPUs pad their brand string */
-    for (n = strlen(c); n && c[n - 1] == ' '; n--) c[n - 1] = 0;
+    if (c != out->cpu) memmove(out->cpu, c, strlen(c) + 1);
+    for (n = strlen(out->cpu); n && out->cpu[n - 1] == ' '; n--) out->cpu[n - 1] = 0;
     if (!GlobalMemoryStatusEx(&m)) m.ullTotalPhys = 0;
-    snprintf(out, cap, "%s%s%s, %lu threads, %llu GB RAM", os, *c ? ", " : "", c,
+    out->ram_bytes = m.ullTotalPhys;
+}
+void plat_system_info(char* out, size_t cap) {
+    PlatSystemParts p;
+    plat_system_parts(&p);
+    snprintf(out, cap, "%s%s%s, %lu threads, %llu GB RAM", p.os, p.cpu[0] ? ", " : "", p.cpu,
              (unsigned long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
-             (unsigned long long)((m.ullTotalPhys + (512ull << 20)) >> 30));
+             (unsigned long long)((p.ram_bytes + (512ull << 20)) >> 30));
 }
 void plat_yield(void) {
     const PmWaitHook* h = __atomic_load_n(&g_pm_hook, __ATOMIC_ACQUIRE); /* PERF-32 */
