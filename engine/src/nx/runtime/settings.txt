@@ -208,8 +208,8 @@ setting AO quality
     int 0 3
     default 2
     words Low|Medium|High|Ultra
-    help How many rays each pixel takes. Low is the fastest and Ultra the most exact. The temporal pass removes
-    help the noise of the lower levels over a few frames.
+    help How many rays each pixel takes. Low is the fastest and Ultra the most exact. A blur that stops at depth
+    help edges removes most of the noise of the lower levels.
 setting AO resolution
     key ao_resolution
     group Ambient occlusion
