@@ -109,7 +109,23 @@ branch and no byte that does not land is written. The write step fell to 2.48 ms
 ceiling, and three 50 s runs gave 30.0-30.2 FPS against 27.5-28.4. The function's profiled share fell from 13.0% to
 5.5% of the GPU thread. The change is recorded in `docs/build/runtime-changes.md` (`arceus-landing-masked`).
 
+## The staged entry across submissions
+
+The next cost was the buffer change check (`buf_get` in `engine/src/nx/gpu/vk/buffer.c`). A cache entry that has no
+buffer of its own is staged into the frame's ring, and the ring lives until the frame recycles. The entry was still
+checked against `vk_submit_number()` and was re-staged at every submission (about 40 in a frame), though its staged
+bytes were still valid. A probe run (`SNX_ARCEUS_PERF_PROBES=1`, 60 s, village) put 1936 staged lookups (5.8 MB) and
+22.9 MB of XXH3 in the two change-check sites a frame.
+
+The entry now checks `vk_frame_id()`, and the written check (`written_since_gva`) runs for a staged entry too, as it
+did for an own buffer. An unchanged staged range is used again within the frame, and a write since it was staged
+still sends it to the slow path. The same probe after the change: 1557 staged lookups (3.7 MB), and 19.1 MB hashed a
+frame. Three 50 s runs at the same script gave 30.6-30.8 FPS against 30.0-30.2 before. The change is recorded in
+`docs/build/runtime-changes.md` (`arceus-staged-frame-validity`).
+
 ## Next
 
 The runtime top is now the landing (5.5%), `XXH3_hashLong_internal_loop` (4.6%), `render_draw` (3.9%) and
-`vk_buf_frame_land_one` (3.1%). The host's ntdll waits are 20%. The landing is no longer the only large runtime cost.
+`vk_buf_frame_land_one` (3.1%). The host's ntdll waits are 20% (the `vkr_before_write` and `vkr_draw` takes of
+`vk_lock` while the release thread lands, 4.8 ms a frame without the profiler). The landing is no longer the only
+large runtime cost.

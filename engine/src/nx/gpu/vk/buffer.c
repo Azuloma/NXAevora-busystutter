@@ -28,7 +28,7 @@ typedef struct {
     u32 epoch, strict_epoch, chk_epoch, schk, stable, used;
     u64 gw;    /* GPU-side write generation at the last check */
     u64 cs_adds, gfx_adds; /* vk_compute_adds and vk_buf_adds when pending results were last checked for */
-    u64 frame; /* the staging frame buf/off point into, when not own */
+    u64 frame; /* the frame id buf/off were staged in, when not own (the frame's ring lives until it recycles) */
     int own;   /* buf is this entry's own buffer */
     u32 wseen; /* write-tracking clock when it last matched memory */
     u32 host_gen; /* g_vb_map_gen when host_cpu was found: 0 never */
@@ -2687,7 +2687,7 @@ static int buf_get_owned(u32 i, Vb* e, u64 gva, u64 len, int strict, VkBuffer* b
     if (copy_stats_on()) g_copy_stage += len;
     e->buf = sb;
     e->off = so;
-    e->frame = vk_submit_number();
+    e->frame = vk_frame_id();
     e->epoch = e->chk_epoch = g_vk_epoch;
     if (strict) e->strict_epoch = g_vk_epoch;
     e->gw = gpu_mem_generation();
@@ -2792,17 +2792,19 @@ static int buf_get(u64 gva, u64 len, VkBuffer* buf, u64* off, int strict, u64 al
             e->gfx_adds = vk_buf_adds();
         }
     }
-    /* valid: the data is where draws can read it this frame */
-    int valid = e && e->buf && (e->own || e->frame == vk_submit_number());
+    /* valid: the data is where draws can read it this frame. A staged copy points into the frame's ring, which lives
+       until the frame recycles: it stays valid across the frame's submissions, so only a write since it was staged
+       sends it back to the slow path */
+    int valid = e && e->buf && (e->own || e->frame == vk_frame_id());
     if (valid && !gpu_mem_dirty_since(e->gw, gva, len)) {
         if (e->epoch == g_vk_epoch && (!strict || e->strict_epoch == g_vk_epoch)) {
             use(i, buf, off);
             return 1;
         }
-        /* with write tracking, an own buffer is checked only when its memory was written */
+        /* with write tracking, a buffer (own or staged) is checked only when its memory was written */
         const u64 wt0 = g_perf_times && e->own ? plat_ns() : 0;
         const u8* host = e->own ? entry_host(e, gva, len) : NULL;
-        int w = !e->own ? -1 : host ? vk_written_since(host, len, e->wseen) : written_since_gva(gva, len, e->wseen);
+        int w = host ? vk_written_since(host, len, e->wseen) : written_since_gva(gva, len, e->wseen);
         if (wt0) {
             pre_written = plat_ns() - wt0;
             pre_ran |= 2;
@@ -2997,7 +2999,7 @@ static int buf_get(u64 gva, u64 len, VkBuffer* buf, u64* off, int strict, u64 al
                 g_copy_stage += len;
                 stage_note(why, changed, gva, len);
             }
-            e->frame = vk_submit_number();
+            e->frame = vk_frame_id();
         }
     }
     const u64 u0 = ot0 ? plat_ns() : 0;

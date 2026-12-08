@@ -102,6 +102,7 @@ static int vk_compute_gpu_src(u64 a, u64 n, VkBuffer* b, u64* o) { return (void)
 static void vk_compute_mem_need(u64 a, u64 n) { (void)a, (void)n; }
 static int g_cs_any;
 static u64 vk_submit_number(void) { return g_submit; }
+static u64 vk_frame_id(void) { return g_submit; } /* one submit a frame here: a staged copy is re-checked each draw */
 static int gpu_mem_dirty_since(u64 gw, u64 a, u64 n) {
     for (u64 pg = (a - GVA) >> 12; pg <= (a - GVA + n - 1) >> 12; pg++)
         if (g_pageg[pg] > gw) return 1;
