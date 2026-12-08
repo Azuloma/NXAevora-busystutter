@@ -379,6 +379,9 @@ extern void (*g_gpu_mem_changed)(u64 cpu_addr, u64 len); /* the renderer's side 
 /* the renderer lands pending shader results before the stream goes on past them: before a write of memory those
    results overlap (size > 0), and before anything the game can observe (gpu_signal_point, size 0) */
 extern void (*g_gpu_before_write)(u64 gva, u64 size);
+/* the renderer's landing gate (set when it starts): on the GPU thread, a guest read or write of [gva, gva + size)
+   waits while the release thread is storing a landing over those bytes, since it runs that store without vk_lock */
+extern void (*g_gpu_land_wait)(u64 gva, u64 size);
 /* SNX_ARCEUS_WSI_LOCK, on by default (=0 off), serializes host access to the swapchain, read once before workers
    start */
 extern int g_vk_wsi_lock;

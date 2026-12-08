@@ -15,6 +15,7 @@ void vk_result_end(void);
 int vk_result_landing(void);
 void vk_lock(void);
 void vk_unlock(void);
+int vk_lock_depth(void);
 void vk_release_events(void);
 void vk_compute_land_through(u64);
 void vk_land_through(u64);
@@ -88,6 +89,7 @@ void logf_(int level, const char* fmt, ...) {
     (void)fmt;
 }
 void vk_lock(void) { lock_depth++; }
+int vk_lock_depth(void) { return (int)lock_depth; } /* the release.c landing gate's can-drop check */
 /* as device.c's: the outermost unlock signals the event slots the releases under it reached */
 void vk_unlock(void) {
     assert(lock_depth);

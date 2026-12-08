@@ -108,6 +108,12 @@ static void vk_rt_before_write(u64 a, u64 n) {
 }
 static void gpu_mem_written_shader(u64 a, u64 n) { note(2, a, n); }
 static void gpu_mem_landed(u64 a, u64 n) { (void)a, (void)n; }
+/* the landing gate (release.c) is off here: the copied landing keeps vk_lock around its store, as this test always
+   has, so the store, the rebases and the guest bytes are compared without a second thread to wait on */
+static int vk_can_drop_landing(void) { return 0; }
+static void vk_land_gate_wait(u64 a, u64 n) { (void)a, (void)n; }
+static void vk_land_gate_begin(u64 a, u64 n) { (void)a, (void)n; }
+static void vk_land_gate_end(void) {}
 /* the longest compare the copied code makes, to see a landing that compares a whole result again (reviewer N1) */
 static size_t memcmp_max;
 static int counted_memcmp(const void* a, const void* b, size_t n) {
@@ -736,7 +742,7 @@ def main():
     body += function(writeback, "static int in_guest(")
     body += between(writeback, "typedef struct {\n    u64 addr;", "static void landing_put(")
     for sig in ("static void landing_put(", "static void landing_note(", "static int write_changed(",
-                "void vk_write_changed(", "int vk_write_changed_found("):
+                "void vk_write_changed(", "int vk_write_changed_found(", "void vk_write_changed_landing("):
         body += function(writeback, sig)
     body += between(buffer, "typedef struct {\n    const GfxOut* e;", "/* the changed bytes of e's")
     for sig in ("static void out_span_page(", "static void out_spans(", "static int pages_meet(",
@@ -753,7 +759,8 @@ def main():
                 "static int out_meets(const GfxOut* o,", "static int out_meets_range("):
         body += function(buffer, sig)
     body += between(buffer, "static GfxOut** g_scand;", "/* kind: the caller")
-    for sig in ("static void out_rebase_later(", "static void cap_step("):
+    body += between(buffer, "typedef struct {\n    const GfxOut* o;", "static void land_rebase(")
+    for sig in ("static void out_rebase_later(", "static void land_rebase(", "static void cap_step("):
         body += function(buffer, sig)
     # PERF-35's per-frame probe stays apart: the landing's behavior does not use it
     body += "static VmaAllocation g_inv_mem;\nstatic u64 g_inv_frame;\n"

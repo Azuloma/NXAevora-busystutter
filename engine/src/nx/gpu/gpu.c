@@ -52,6 +52,7 @@ GpuState g_gpu;
 volatile u64 g_gpu_submits;
 void (*g_gpu_mem_changed)(u64 cpu_addr, u64 len);
 void (*g_gpu_before_write)(u64 gva, u64 size);
+void (*g_gpu_land_wait)(u64 gva, u64 size);
 int g_gpu_releases;
 int g_vk_sync_validation;
 void (*g_gpu_mapping_begin)(u64 gva, u64 size, int full);
@@ -90,8 +91,14 @@ static int copy_runs(u64 gva, u8* in, const u8* out, u64 size) {
     }
     return all;
 }
-void gmem_read_raw(u64 gva, void* dst, u64 size) { copy_runs(gva, (u8*)dst, NULL, size); }
-void gmem_write_raw(u64 gva, const void* src, u64 size) { copy_runs(gva, NULL, (const u8*)src, size); }
+void gmem_read_raw(u64 gva, void* dst, u64 size) {
+    if (gpu_on_gpu_thread() && g_gpu_land_wait && size) g_gpu_land_wait(gva, size);
+    copy_runs(gva, (u8*)dst, NULL, size);
+}
+void gmem_write_raw(u64 gva, const void* src, u64 size) {
+    if (gpu_on_gpu_thread() && g_gpu_land_wait && size) g_gpu_land_wait(gva, size);
+    copy_runs(gva, NULL, (const u8*)src, size);
+}
 /* whether anything the renderer holds may cover [gva, gva + size): one lookup where each hook below makes its own */
 static int mem_pending(u64 gva, u64 size) { return !g_renderer->mem_pending || g_renderer->mem_pending(gva, size); }
 void gmem_need(u64 gva, u64 size) {
@@ -110,6 +117,7 @@ void gmem_before_write(u64 gva, u64 size) {
     if (size && g_gpu_before_write) g_gpu_before_write(gva, size);
 }
 int gmem_read(u64 gva, void* dst, u64 size) {
+    if (gpu_on_gpu_thread() && g_gpu_land_wait && size) g_gpu_land_wait(gva, size);
     if ((__atomic_load_n(&g_gpu_releases, __ATOMIC_ACQUIRE) || g_cs_any || g_gfx_any || g_gfx_img_any) &&
         !mem_pending(gva, size))
         return copy_runs(gva, (u8*)dst, NULL, size) ? 0 : -1;
@@ -131,6 +139,7 @@ int gmem_read(u64 gva, void* dst, u64 size) {
 int gmem_write(u64 gva, const void* src, u64 size) {
     int all;
     if (!size) return 0;
+    if (gpu_on_gpu_thread() && g_gpu_land_wait) g_gpu_land_wait(gva, size);
     gmem_before_write(gva, size);
     all = copy_runs(gva, NULL, (const u8*)src, size);
     gpu_mem_written(gva, size);
@@ -141,6 +150,7 @@ int gmem_write(u64 gva, const void* src, u64 size) {
 u8* gmem_ptr_untracked(u64 gva, u64 size) {
     u64 cpu = 0;
     if (!size) size = 1;
+    if (gpu_on_gpu_thread() && g_gpu_land_wait) g_gpu_land_wait(gva, size);
     if (gmmu_run(gva, size, &cpu) != size) return NULL;
     if (__atomic_load_n(&g_own_any, __ATOMIC_ACQUIRE)) own_acquire(cpu, size);
     return GP(cpu);

@@ -188,12 +188,35 @@ Reading: the write step is 2.83 ms a frame for 3.3 MB, against a plain warm copy
 masked store does the work the rule asks, no byte that does not land is written, so the step is at that ceiling and
 the extra pass is not the lever. The run scan is small and the merge does not pay.
 
+## The landing gate
+
+The release thread holds `vk_lock` while it lands a frame, and the GPU thread waits on it: the probe put the GPU
+thread's contended takes at about 7 ms a frame, mostly while the release was in a graphics landing. The store is 2.8 ms
+of that hold and writes guest memory directly, so the GPU thread could record while it runs if it did not take the
+lock. The lock does more than guard the result tables: the GPU thread reads guest memory to stage buffers (`buf_get`,
+`copy_writable`, `gmem_read`), and the landing writes it, so they must not overlap.
+
+The release thread now stores an AVX2 block landing without `vk_lock`. It publishes the bytes it is writing as the
+current landing range, and a GPU-thread guest read or write that meets the range waits until the store is done, and so
+does another landing that would write over it. The range is a single [address, address + size) because one result is
+stored at a time, and a nested landing keeps the lock (only the release thread, holding it once, drops it). The gate
+clears before the lock is taken again, so a GPU thread waiting on the gate while it holds the lock cannot deadlock with
+the release thread. One ordering rule was needed and the host test caught it: a later result that lands while this one
+is stored must already read the rebased original bytes, so the rebase of the frame's later results runs between the
+write's prepare, whose render target flush may land a nested result, and the store. Moving the rebase before the whole
+write made the test's level 0 and level 2 disagree on the results they rebased.
+
+The result: the same 1021 results and 3.35 MB still land a frame. In Jubilife Village, 50 s runs at the same script gave
+36.2-36.9 FPS (frames 1946-1968) against 33.6-34.2 (frames 1832-1833), and the 60 s probe 28.0-28.6 against 25.7-26.1.
+The release thread's lock wait fell from 2.0 to 0.9 ms a frame and the guest's sync wait from 23.1 to 21.6 ms. The GPU
+thread's contended take is about the same (5.6 ms), now mostly for the parts of the landing that still hold the lock
+(the prepare and the post-store table work), not the store.
+
 ## Next
 
-The runtime top is the landing (`stores_in_avx2` 5.7%), `XXH3_hashLong_internal_loop` (4.5%), `render_draw` (4.2%) and
-the GPU thread's `vk_lock` take in `vkr_draw` (about 7 ms a frame now, one longer wait for the release's hold). The
-masked 32-byte partial store is at the ceiling of the rule that only landed bytes may be written: the wrong full-store
-variant was 1.72 ms, a blend that writes the other bytes back with their current value was 1.82 ms, and the rule itself
-stops both. The run scan is at its own ceiling too. The landing without the handoff removed most of the lock convoy.
-What remains needs the recording and the landing to stop sharing one lock, which is a larger change. The next session
-gets the user's decision on that design before writing it.
+The block store, the run scan and the landing gate are done. The runtime top is now `stores_in_avx2` (5.7%), the
+release thread's `vk_lock` for the prepare and post-store parts of the landing (about 6 ms a frame on the GPU thread),
+`XXH3_hashLong_internal_loop` (4.5%) and `render_draw` (4.2%). The store and the run scan are at their ceilings. What
+is left is smaller: the GPU thread still waits for the prepare and the table work of a landing, the descriptor set
+cache and the recording, and the guest's own sync wait. There is no single lever of the size of the landing left in
+this scene.

@@ -164,6 +164,38 @@ void vk_release_events(void) { syncpt_events(); }
 /* lands the results of every submit up to gate and compute batch up to cgate (they have finished) and performs the
    releases they gate, in order */
 static _Thread_local int t_release_thread; /* SNX_ARCEUS_PERF_TIMES times this thread's holds only */
+/* The release thread stores a landed result's guest bytes without vk_lock, so the GPU thread can go on recording
+   instead of waiting for the whole hold. The range it is storing is published here. A GPU-thread guest read or write
+   that meets it waits until the store is done, and so does another landing that would write over it. Only the release
+   thread stores outside the lock, and only when it holds it once: a landing nested in a flush keeps the lock. */
+static PMutex g_lm = PMUTEX_INIT;
+static PCond g_lc;
+static int g_lactive;
+static u64 g_lbase, g_lend;
+void vk_land_gate_init(void) { pc_init(&g_lc); }
+int vk_is_release_thread(void) { return t_release_thread; }
+int vk_can_drop_landing(void) { return t_release_thread && !gpu_on_gpu_thread() && vk_lock_depth() == 1; }
+void vk_land_gate_begin(u64 base, u64 size) {
+    pm_lock(&g_lm);
+    g_lbase = base;
+    g_lend = base + size;
+    __atomic_store_n(&g_lactive, 1, __ATOMIC_RELEASE);
+    pm_unlock(&g_lm);
+}
+void vk_land_gate_end(void) {
+    pm_lock(&g_lm);
+    __atomic_store_n(&g_lactive, 0, __ATOMIC_RELEASE);
+    pc_broadcast(&g_lc);
+    pm_unlock(&g_lm);
+}
+void vk_land_gate_wait(u64 gva, u64 size) {
+    if (!size || !__atomic_load_n(&g_lactive, __ATOMIC_ACQUIRE)) return;
+    if (gva >= __atomic_load_n(&g_lend, __ATOMIC_RELAXED) || gva + size <= __atomic_load_n(&g_lbase, __ATOMIC_RELAXED))
+        return; /* meets none of the bytes being stored */
+    pm_lock(&g_lm);
+    while (g_lactive && !(gva >= g_lend || gva + size <= g_lbase)) pc_wait(&g_lc, &g_lm, -1);
+    pm_unlock(&g_lm);
+}
 /* PERF-36G: the hold's phase for a GPU-thread wait that begins in it, with the probes only. Returns the one before */
 static int hold_phase(int phase) {
     const int was = __atomic_load_n(&g_vk_hold_phase, __ATOMIC_RELAXED);

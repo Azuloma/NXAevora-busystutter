@@ -921,6 +921,18 @@ typedef struct {
    landing_masked_chg finds them. 1 when it was told them all (nothing changed, or the whole-size masked pass ran) */
 int vk_write_changed_found(u64 addr, const u8* res, const u8* org, u32 size, void (*chg)(void* ctx, u32 from, u32 n),
                            void* ctx);
+/* release.c: the landing gate. The release thread stores an AVX2 block landing without vk_lock, publishing the bytes
+   it is writing so the GPU thread's guest reads and writes of them wait, and another landing of them waits too */
+void vk_land_gate_init(void);
+void vk_land_gate_begin(u64 base, u64 size);
+void vk_land_gate_end(void);
+void vk_land_gate_wait(u64 gva, u64 size);
+int vk_is_release_thread(void);
+int vk_can_drop_landing(void); /* the release thread, on the GPU thread it can't, holding vk_lock exactly once */
+/* writeback.c: vk_write_changed, but pre_store runs after the prepare and before the store (the landing's rebase of the
+   later results), and the AVX2 block store may run without vk_lock under the landing gate (buffer.c's graphics
+   landing) */
+void vk_write_changed_landing(u64 addr, const u8* res, const u8* org, u32 size, void (*pre_store)(void*), void* ctx);
 /* 1 if [host, host+len) was written since the write-tracking clock read `since`, 0 if not, -1 when write tracking
    can't tell (no host pointer, or not available): then check the contents */
 int vk_written_since(const u8* host, u64 len, u32 since);

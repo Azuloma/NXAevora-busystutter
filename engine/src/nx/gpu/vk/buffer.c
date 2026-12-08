@@ -687,6 +687,21 @@ static void out_rebase_later(const GfxOut* e, GfxOut* rest, u64* runs_ns, u64* w
         }
 }
 
+/* The rebase the landing runs between the write's prepare and its store: a later result must not land before this
+   one's org is rebased into it, and the store may run without vk_lock. out_rebase_later updates the later results'
+   org, and the store happens after it, so a result that lands meanwhile reads the rebased org */
+typedef struct {
+    const GfxOut* o;
+    u64 runs_t, walk_ns, end;
+    u64* walk;
+} RebaseJob;
+static void land_rebase(void* ctx) {
+    RebaseJob* r = ctx;
+    r->runs_t = 0;
+    out_rebase_later(r->o, NULL, &r->runs_t, r->walk);
+    r->walk_ns = plat_ns() - r->runs_t;
+    r->end = plat_ns();
+}
 /* SNX_ARCEUS_PERF_TIMES (PERF-27): the time since *t into ns[step], and *t moved on */
 static void cap_step(u64* t, u64* ns, int step) {
     const u64 now = plat_ns();
@@ -825,16 +840,29 @@ int vk_buf_frame_land_one(u64 frame) {
         g_chg_lost = 0;
         if (vk_write_changed_found(o->addr, o->ptr, o->org, o->size, chg_put, NULL) && g_chg_gen == gen)
             g_chg_for = o;
-    } else
-        vk_write_changed(o->addr, o->ptr, o->org, o->size);
-    if (t) cap_step(&t, ns, PCL_WRITE);
-    out_pages(o, -1);
-    if (t) cap_step(&t, ns, PCL_PAGES);
-    out_rebase_later(o, NULL, &runs_t, t ? walk : NULL); /* the frame's later results are still in g_out */
-    if (t) {
-        ns[PCL_RUNS] += runs_t - t;
-        t = runs_t;
-        cap_step(&t, ns, PCL_WALK);
+        if (t) cap_step(&t, ns, PCL_WRITE);
+        out_pages(o, -1);
+        if (t) cap_step(&t, ns, PCL_PAGES);
+        out_rebase_later(o, NULL, &runs_t, t ? walk : NULL); /* the frame's later results are still in g_out */
+        if (t) {
+            ns[PCL_RUNS] += runs_t - t;
+            t = runs_t;
+            cap_step(&t, ns, PCL_WALK);
+        }
+    } else {
+        /* The later results are rebased between the write's prepare and its store (land_rebase): after the prepare's
+           nested flushes, before the store may drop vk_lock, so a result that lands meanwhile reads the rebased org */
+        RebaseJob rj = {o, 0, 0, 0, t ? walk : NULL};
+        const u64 rb0 = t ? plat_ns() : 0;
+        vk_write_changed_landing(o->addr, o->ptr, o->org, o->size, land_rebase, &rj);
+        if (t) {
+            ns[PCL_RUNS] += rj.runs_t - rb0;
+            ns[PCL_WALK] += rj.walk_ns;
+            t = rj.end;
+            cap_step(&t, ns, PCL_WRITE);
+        }
+        out_pages(o, -1);
+        if (t) cap_step(&t, ns, PCL_PAGES);
     }
     if (copy_stats_on()) {
         g_wb_outputs++;

@@ -145,6 +145,8 @@ static int vkr_start(void) {
     g_gpu_mapping_begin = vkr_mapping_begin;
     g_gpu_mapping_end = vkr_mapping_end;
     g_gpu_mem_changed = vk_mem_changed;
+    vk_land_gate_init();
+    g_gpu_land_wait = vk_land_gate_wait; /* the GPU thread waits on a landing the release thread writes without vk_lock */
     VkSemaphoreCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     if (!g_opt_headless)
         for (int i = 0; i < VK_FRAMES; i++)
