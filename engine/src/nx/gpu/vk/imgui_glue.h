@@ -13,6 +13,8 @@
 extern "C" {
 #endif
 
+#include "nx/runtime/platform/prepare_screen.h"
+
 typedef struct {
     VkInstance instance;
     VkPhysicalDevice phys;
@@ -77,6 +79,7 @@ typedef struct {
     int upscaler_in_w, upscaler_in_h;   /* the size the upscaler took, 0 when it did not scale */
     int upscaler_out_w, upscaler_out_h; /* the size the upscaler made, 0 when unknown */
     ImguiKeyboard kb;
+    SnxPrepareCopy prepare; /* the shader prepare screen's state, under ui_lock (imgui.c) */
 } ImguiFrame;
 int imgui_glue_frame(ImguiFrame* f); /* the keyboard's answer goes in f->kb */
 /* what the renderer's upscaler did for the next frame: vk_imgui_draw copies it to ImguiFrame */

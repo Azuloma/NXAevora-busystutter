@@ -7,6 +7,7 @@
 #include "nx/gpu/vk/debug_stats.h"
 #include "nx/gpu/vk/engine_menu.h"
 #include "nx/gpu/vk/engine_menu_input.h"
+#include "nx/gpu/vk/prepare_view.h"
 // The runtime's C headers have no extern "C" guard: a C++ unit needs the block.
 extern "C" {
 #include "nx/runtime/platform/stats.h"
@@ -65,6 +66,7 @@ void imgui_ui_reset(void) {
 
 ImguiUiDraw imgui_ui_draw(ImguiFrame* f) {
     ImguiUiDraw out{};
+    prepare_view_draw(f);
     EngineMenuInputFrameBegin();
     const bool panel_visible = engine_menu_visible();
     /* the setting imgui switches only the debug windows: the engine menu and the keyboard dialog always draw */

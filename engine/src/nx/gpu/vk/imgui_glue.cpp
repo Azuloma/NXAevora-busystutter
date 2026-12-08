@@ -10,6 +10,7 @@
 #include "nx/gpu/vk/imgui_input.h"
 #include "nx/gpu/vk/imgui_style.h"
 #include "nx/gpu/vk/imgui_ui.h"
+#include "nx/gpu/vk/md3/md3_motion.h"
 
 namespace {
 constexpr uint32_t TEXTURE_SLOTS = 16; /* sampler descriptors: the font atlas and a few more images */
@@ -68,6 +69,7 @@ extern "C" int imgui_glue_init(const ImguiGlueInit* in) {
     if (g_ready) return 1;
     IMGUI_CHECKVERSION();
     g_ctx = ImGui::CreateContext();
+    md3::ResetAllTweens(); /* no tween may keep a time from an older context */
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
@@ -76,6 +78,7 @@ extern "C" int imgui_glue_init(const ImguiGlueInit* in) {
     if (!add_fonts(in)) { /* a font that cannot be read leaves the built-in one */
         ImGui::DestroyContext(g_ctx);
         g_ctx = ImGui::CreateContext();
+        md3::ResetAllTweens(); /* the new context's GetTime starts at 0 */
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::GetIO().LogFilename = nullptr;
         imgui_style_apply();

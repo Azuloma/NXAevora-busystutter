@@ -282,12 +282,7 @@ void vk_ui_draw(VkCommandBuffer cb, VkImage sc, const int safe[4]) {
     atlas_upload(cb);
     /* the first quad covers the picture: it makes its alpha 1 (g_pipe_alpha), whatever the game's frame left in it */
     ui_fill(&list, 0, 0, (float)sw, (float)sh, 0xFFFFFFFFu);
-    /* the screen before the game starts, under the menu, hides the on-screen controls: they aren't drawn under it,
-       where they would take quads for nothing (nor do they take fingers then, sdl3.c's press_event) */
-    if (prepare_screen_shown())
-        prepare_screen_draw(&list, sw, sh, safe, overlay_display_percent());
-    else
-        vpad_draw(&list, safe);
+    vpad_draw(&list, safe);
     overlay_draw(&list, sw, sh, plat_ns());
     ui_unlock();
     n = list.n;

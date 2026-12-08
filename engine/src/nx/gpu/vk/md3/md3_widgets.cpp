@@ -1524,6 +1524,29 @@ void Chip(const char* text) {
     DrawTextCentered(text, box, theme.body_medium, ToImU32(theme.scheme.on_surface_variant));
 }
 
+void ProgressBar(float fraction, float seconds, float width) {
+    const Theme& theme = CurrentTheme();
+    const float height = kProgressBarHeightPx * theme.scale;
+    const float radius = height * 0.5f;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    if (width <= 0.0f || height <= 0.0f || draw == nullptr) return;
+    ImGui::ItemSize(ImVec2(width, height));
+    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height),
+                        FadeColor(ToImU32(theme.scheme.outline_variant)), radius);
+    float start = 0.0f;
+    float end = ProgressFraction(fraction);
+    if (fraction < 0.0f) {
+        const ProgressSpan span = IndeterminateSpan(seconds);
+        start = span.start;
+        end = span.end;
+    }
+    if (end <= start) return;
+    draw->AddRectFilled(ImVec2(origin.x + width * start, origin.y),
+                        ImVec2(origin.x + width * end, origin.y + height),
+                        FadeColor(ToImU32(theme.scheme.primary)), radius);
+}
+
 void DialogOpen(const char* id) {
     if (id == nullptr) return;
     ImGui::OpenPopup(id);
