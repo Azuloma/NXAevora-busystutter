@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright 2026 the ScarletNX contributors */
-#include "gui/splash.h"
+#include "common/utilities/picture.h"
 #include <lunasvg.h>
 #include <plutovg.h>
 #include <climits>
@@ -13,31 +13,20 @@ struct SnxSplashDrawing {
     std::unique_ptr<lunasvg::Document> document;
 };
 
-SnxSplashDrawing* snx_splash_open(const SnxSplashSvg* svg) {
+/* svg's drawing, read once to be drawn at any size; NULL when its text is not one */
+static SnxSplashDrawing* splash_open(const SnxSplashSvg* svg) {
     if (!svg) return nullptr;
     std::unique_ptr<lunasvg::Document> document = lunasvg::Document::loadFromData(svg->text, svg->size);
     if (!document || document->width() <= 0 || document->height() <= 0) return nullptr;
     return new (std::nothrow) SnxSplashDrawing{std::move(document)};
 }
 
-int snx_splash_draw(const SnxSplashDrawing* drawing, int side, void* pixels, int stride) {
-    if (!drawing || side <= 0 || !pixels || stride < side * 4) return 1;
-    const lunasvg::Document& document = *drawing->document;
-    lunasvg::Bitmap bitmap(static_cast<uint8_t*>(pixels), side, side, stride);
-    bitmap.clear(0);
-    /* as renderToBitmap scales it, into our own pixels */
-    document.render(bitmap, lunasvg::Matrix(side / document.width(), 0, 0, side / document.height(), 0, 0));
-    return 0;
-}
-
-void snx_splash_close(SnxSplashDrawing* drawing) { delete drawing; }
-
 /* the drawing named name filling a side x side surface over white, as a picture with none is shown; NULL for none */
 static plutovg_surface_t* over_white(const char* name, int side) {
     const SnxSplashSvg* svg = nullptr;
     for (int i = 0; name && i < snx_splash_svg_count; i++)
         if (!std::strcmp(snx_splash_svgs[i].name, name)) svg = &snx_splash_svgs[i];
-    std::unique_ptr<SnxSplashDrawing> drawing(snx_splash_open(svg));
+    std::unique_ptr<SnxSplashDrawing> drawing(splash_open(svg));
     if (!drawing || side <= 0) return nullptr;
     plutovg_surface_t* surface = plutovg_surface_create(side, side);
     if (!surface) return nullptr;

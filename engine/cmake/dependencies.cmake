@@ -219,7 +219,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
 endif()
 option(SNX_SYSTEM_SDL3 "Use the system's SDL3 from find_package, not CPM's pinned source build"
        ${snx_sdl3_system_default})
-if((SNX_BUILD_NX AND NOT SNX_TOOLS_ONLY) OR SNX_BUILD_GUI)
+if(SNX_BUILD_NX AND NOT SNX_TOOLS_ONLY)
     if(SNX_SYSTEM_SDL3)
         find_package(SDL3 3.4.16 CONFIG QUIET)
         if(NOT SDL3_FOUND)
@@ -264,10 +264,10 @@ target_include_directories(snx_miniz SYSTEM PUBLIC "${miniz_SOURCE_DIR}")
 target_compile_definitions(snx_miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 snx_quiet(snx_miniz)
 
-# The boot splash's drawings are SVGs, drawn at the splash's size by lunasvg (MIT) on plutovg (MIT; its rasterizer and
-# stroker come from FreeType, under the FreeType License, source/FTL.TXT). cmake/splash.cmake builds both. The runtime
-# draws one too, the user's picture (hle/services/acc.c)
-if(SNX_BUILD_GUI OR (SNX_BUILD_NX AND NOT SNX_TOOLS_ONLY))
+# The user picture's drawing is an SVG, drawn by lunasvg (MIT) on plutovg (MIT; its rasterizer and stroker come from
+# FreeType, under the FreeType License, source/FTL.TXT). cmake/splash.cmake builds both, for the runtime's user picture
+# (hle/services/acc.c)
+if(SNX_BUILD_NX AND NOT SNX_TOOLS_ONLY)
     CPMAddPackage(NAME plutovg VERSION 1.3.3
                   URL https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz
                   URL_HASH SHA256=2b0d17a6e016f47b86f9c00e2cb82600041b1ea1f7d2a00c2d46ae542cbfed3c
