@@ -1,0 +1,91 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright 2026 the NXAevora contributors -->
+
+# CPU busy time on an AVX2-only CPU
+
+Subject: why the recompiled game stays at about 26 FPS with 2.1 cores busy in Jubilife Village, and where the time
+goes. Machine: i5-12400F (6 cores, 12 threads, 2.5 GHz base), Windows 11, Vulkan. Build `fca0c705`. Scene and script:
+the `game-run` skill's village baseline (`--seconds=50`, A at 7, 11, 15, 19 s), `nvn_measure=1`, no profiler.
+
+This CPU has AVX2 and BMI1 but **no AVX-512BW**. The runtime chooses its storage-result landing pass once at start
+(`landing_masked_supported`, `landing_avx2_supported`, `main.c`). The start line says which:
+
+    perf-landing: on (level 3), storage results land with 32-byte run masks (AVX2)
+
+So the AVX-512BW masked store, the fastest pass, never runs here. Every storage result lands through the AVX2 run
+finder `runs_in_avx2` (`engine/src/nx/gpu/vk/landing.c`) and per-run `memcpy`/`gmem_write` (`landing_put`,
+`engine/src/nx/gpu/vk/writeback.c`).
+
+## The eight play-set switches, one off at a time
+
+Each level was turned off on its own, the play set otherwise on. Frames a second are the median of the last five 5 s
+windows (25 to 50 s, village stable). Baseline is the same method with the play set fully on.
+
+| Switch | Level when off | FPS | Against baseline |
+| --- | --- | --- | --- |
+| (baseline, all on) | - | 26.5 to 27.0 | - |
+| `SNX_ARCEUS_PERF_INPLACE` | 0 | 23.7 to 24.1 | -10% |
+| `SNX_ARCEUS_PERF_SAMPLE` | 0 | 24.4 to 24.8 | -8% |
+| `SNX_ARCEUS_PERF_REPLAY` | 0 | 24.6 to 25.1 | -6% |
+| `SNX_ARCEUS_PERF_COMPARE` | 0 | 25.3 to 26.1 | -3% |
+| `SNX_ARCEUS_PERF_LANDING` | 0 | 25.9 to 26.2 | -3% |
+| `SNX_ARCEUS_PERF_QUERY` | 0 | 26.0 to 26.3 | -2% |
+| `SNX_ARCEUS_PERF_SCAN` | 0 | 26.2 to 26.9 | about 0 |
+| `SNX_ARCEUS_PERF_STORAGE` | 0 | 26.2 to 26.6 | about 0 |
+
+Reading: every level helps, none is a pessimization, so flipping a switch is not the fix. The largest single lever is
+`INPLACE` (a read binds a pending result in place instead of landing it), then `SAMPLE` (a full check takes no sampled
+hash under write tracking) and `REPLAY`. That is the same shape as the profile: the cost is the storage-result landing
+and the replay, not the command-list scans.
+
+## The profile, symbolized
+
+`profile.txt` of the 90 s `SNX_ARCEUS_PROFILE=1` run, top runtime functions on the GPU thread (`llvm-symbolizer` on
+`0x140000000 + offset`):
+
+| Share | Function | File |
+| --- | --- | --- |
+| 6.22% | `runs_in_avx2` | `gpu/vk/landing.c` |
+| 5.24% | `XXH3_hashLong_internal_loop` | `vk_hash`, buffer and surface change checks |
+| 4.25% | `landing_put` | `gpu/vk/writeback.c` (`memcpy`/`gmem_write` of a run) |
+| 4.25% | `render_draw` | `gpu/vk/render.c` |
+| 3.27% | `vk_buf_frame_land_one` | `gpu/vk/buffer.c` |
+| 2.59% | `desc_set_cached` | `gpu/vk/render.c` |
+| 1.63% | `bind_word` | `gpu/nvn/nvn_params.c` |
+| 1.17% | `pend_hit` | `gpu/vk/pending_pages.c` |
+| 1.27% | `replay_host_draw_sent` | `gpu/nvn/nvn_native.c` |
+| 1.12% | `mem_mapped_run` | `memory/mem.c` |
+
+The GPU thread is 82% busy, of which runtime 58% and host 27% (`memcpy` in ucrtbase, `vk_lock` in ntdll). `nvn_measure`
+says the release/GPU path lands about 1000 storage results (3.3 MB) a frame, and `perf-times` counts about 17k changed
+runs a frame, so the landing is many small copies, not a few large ones. The guest main thread spends 31 ms of its
+38 ms frame in `nvnSyncWait` (9.2 ms a call, about two calls a frame), waiting for that landing; the GPU's own passes
+are 1.4 to 7.7 ms.
+
+`runs_in_avx2` moves about 1.4 GB/s effective, far below a vectorized compare. It is not bandwidth bound: it is the
+per-run overhead (bit-scan transition, `run_byte`, a `memcpy` a run) plus three cold loads a 32-byte block (`res`, the
+staging copy; `org`, the snapshot; `cur`, guest memory).
+
+## Reading
+
+The frame is CPU bound on the release/GPU thread and on the landing that reads a buffer the GPU wrote, not on the GPU.
+On a CPU with AVX-512BW the same landing is one 64-byte masked store a step; here it is the AVX2 run finder plus a
+copy a run. The gap between the two passes is the mechanism. The reference measurement in
+`docs/build/runtime-changes.md` (`arceus-vklock-hold`) ran the masked pass on an AVX-512 machine; this CPU cannot, so it
+uses the run pass for every result. The landing is also the largest runtime cost here, so it is where a fix pays most.
+
+## Next
+
+An AVX2 pass that approaches the masked store. Two candidate changes, both confined to `landing.c`/`writeback.c`:
+
+1. A landing that stores only the landed bytes, at byte granularity. AVX2 has no byte-masked store, but SSE2's
+   `maskmovdqu` (`_mm_maskmoveu_si128`) does; its non-temporal hint must be measured, since the landed bytes are read
+   again. A full-block blend and store is **not** safe: guest threads write guest memory without `vk_lock`, and the
+   current passes store only the bytes the shader changed for that reason.
+2. When write tracking proves the CPU wrote nothing to the result's pages since `org` was taken and no composed or
+   aliased result shares them, land every byte where `res != org` without reading `cur` (two loads a block, not three).
+   This needs the same page tests `land_count_frame` uses (`a && b && c`); its checks must not cost more than the load
+   they save.
+
+Keep `landing_runs`' run order and `landing_masked`'s store-only-landed-bytes rule, which `engine/tests/vulkan_landing.c`
+checks, and compare against the baseline above with the same 50 s method.
