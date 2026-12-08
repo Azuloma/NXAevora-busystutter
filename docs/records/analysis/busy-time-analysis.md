@@ -167,11 +167,33 @@ for 9.3 ms of contended lock waits a frame against 18.9 ms before. The GPU threa
 many short waits, and the release lands without being interrupted. Three 50 s runs at the same script gave
 **33.2-34.0 FPS** against 31.9-32.6 before, and the 60 s probe 25.7-26.1 against 23.7-24.0.
 
+## The landing's run scan, tried twice
+
+The release hold is 5.2 to 5.5 ms a frame and the GPU thread waits on it. `perf-captures` splits the hold: the write
+step is 2.83 to 2.87 ms, then `out_changed_runs` (buffer.c) is about 1.0 ms, the page walk 0.15 ms and the rebase walk
+0.17 ms. `out_changed_runs` reads the result again, its words compared with `landing_differs`, after the AVX2 store
+pass already read the same bytes and computed exactly those changed bytes. Merging the two was tried twice and both
+were measured and rejected.
+
+- The AVX2 store pass handed out the changed runs it already had (`landing_stores_chg`). The scan fell from 1.01 to
+  0.02 ms, but the write step rose from 2.87 to 4.48 ms, so the two together rose from 3.88 to 4.50 ms, and the probe
+  fell from 25.7-26.1 to 24.5-24.7 FPS. The per-block run building in the target pass was not free. A first version
+  with byte-granular runs split each changed word into up to four runs (526k changed runs a frame against 21k) and
+  fell to 18.5-22 FPS.
+- `out_changed_runs` found its words 32 bytes a step with the same AVX2 compare (`landing_changed_words`, landing.c).
+  The scan fell from 1.01 to 0.74 ms and the write step did not move, but two 50 s runs gave the same `frames=` total
+  as the committed exe (1830 and 1833 against 1832 and 1833). The 0.27 ms is below the frame's noise.
+
+Reading: the write step is 2.83 ms a frame for 3.3 MB, against a plain warm copy of the same bytes at 0.10 ms. The
+masked store does the work the rule asks, no byte that does not land is written, so the step is at that ceiling and
+the extra pass is not the lever. The run scan is small and the merge does not pay.
+
 ## Next
 
 The runtime top is the landing (`stores_in_avx2` 5.7%), `XXH3_hashLong_internal_loop` (4.5%), `render_draw` (4.2%) and
 the GPU thread's `vk_lock` take in `vkr_draw` (about 7 ms a frame now, one longer wait for the release's hold). The
 masked 32-byte partial store is at the ceiling of the rule that only landed bytes may be written: the wrong full-store
 variant was 1.72 ms, a blend that writes the other bytes back with their current value was 1.82 ms, and the rule itself
-stops both. The landing without the handoff removed most of the lock convoy; what remains needs the recording and the
-landing to stop sharing one lock, which is a larger change.
+stops both. The run scan is at its own ceiling too. The landing without the handoff removed most of the lock convoy.
+What remains needs the recording and the landing to stop sharing one lock, which is a larger change. The next session
+gets the user's decision on that design before writing it.
