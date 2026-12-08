@@ -8,7 +8,7 @@
 #include "common/utilities/font.h"
 #include "common/utilities/users.h"
 #include "gui/icons.h"
-#include "gui/splash.h"
+#include "common/utilities/picture.h"
 #include "gui_theme_colors.h"
 #include <stdlib.h>
 

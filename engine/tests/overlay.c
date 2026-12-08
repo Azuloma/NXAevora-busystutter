@@ -15,7 +15,7 @@
 #include "gui/icons.h"
 #include "gui_theme_colors.h"
 #include "common/utilities/users.h"
-#include "gui/splash.h"
+#include "common/utilities/picture.h"
 #include "common/utilities/endian.h"
 /* the menu's page colour, its letters on the head's band, as R G B A bytes */
 #define LIGHT_RGBA                                                                                                     \

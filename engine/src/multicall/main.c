@@ -8,9 +8,6 @@
 #ifdef SNX_MULTICALL_SWITCH
 #include "nx/runtime/entry.h"
 #endif
-#if defined(SNX_MULTICALL_GUI) && defined(_WIN32)
-#include "gui/gui.h"
-#endif
 #include "common/utilities/common.h"
 #include <stdbool.h>
 #include <stdio.h>
@@ -44,19 +41,10 @@ static const Driver* named(const char* path) {
     return NULL;
 }
 
-#if defined(SNX_MULTICALL_GUI) && defined(_WIN32)
-/* the menu's snx_menu_has_driver: Windows has no links to the program, so the menu runs a driver as the program itself,
-   with the driver's name first */
-static int has_driver(const char* name) { return named(name) != NULL; }
-#endif
-
 __attribute__((visibility("default"))) int main(int argc, char** argv);
 
 int main(int argc, char** argv) {
     const char* self = argc > 0 && argv[0] ? argv[0] : "";
-#if defined(SNX_MULTICALL_GUI) && defined(_WIN32)
-    snx_menu_has_driver = has_driver;
-#endif
     const Driver* driver = argc > 1 ? named(argv[1]) : NULL;
     if (driver) return driver->main(argc - 1, argv + 1); /* its name as its argv[0] */
     if ((driver = named(self))) return driver->main(argc, argv);

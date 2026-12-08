@@ -1277,27 +1277,6 @@ static char* menu_dir(const char* folder, int kind, char* (*of)(const char* app,
 char* snx_menu_dir(const char* folder, int kind) { return menu_dir(folder, kind, snx_app_kind_dir); }
 char* snx_menu_kind_default(const char* folder, int kind) { return menu_dir(folder, kind, snx_app_kind_default); }
 int snx_left_behind(const char* old, const char* now) { return strcmp(old, now) && snx_path_exists(old); }
-/* 1 when a and b are the same letters in any case */
-static int same_name(const char* a, const char* b) {
-    size_t i = 0;
-    for (; a[i] && b[i]; ++i)
-        if (snx_to_lower(a[i]) != snx_to_lower(b[i])) return 0;
-    return !a[i] && !b[i];
-}
-/* 1 when name starts with prefix, in any case, and has more after it */
-static int starts_name(const char* name, const char* prefix) {
-    size_t i = 0;
-    for (; prefix[i]; ++i)
-        if (!name[i] || snx_to_lower(name[i]) != snx_to_lower(prefix[i])) return 0;
-    return name[i] != 0;
-}
-int snx_launcher_name(const char* name) {
-    static const char* const names[] = {SNX_PROGRAM_FILE, SNX_SWITCH_DRIVER, "ScarletNX-x86_64"};
-    if (!name) return 0;
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i)
-        if (same_name(name, names[i])) return 1;
-    return starts_name(name, SNX_APPIMAGE_PREFIX);
-}
 const SnxGameFile snx_game_files[SNX_GAME_FILES] = {{".log", SNX_USER_STATE},
                                                     {"threads.txt", SNX_USER_STATE},
                                                     {".ini", SNX_USER_CONFIG},

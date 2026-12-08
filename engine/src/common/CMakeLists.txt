@@ -19,6 +19,12 @@ target_link_libraries(scarletnx-common PUBLIC Threads::Threads ${CMAKE_DL_LIBS} 
 # the menus' icons, beside the VGA font (utilities/font.c): the launcher's font and the game menu's atlas draw them
 include("${PROJECT_SOURCE_DIR}/cmake/gui_icons.cmake")
 target_sources(scarletnx-common PRIVATE "${snx_gui_icons_c}")
+install(FILES "${PROJECT_SOURCE_DIR}/src/gui/FONT-NOTICE.txt" DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/scarletnx)
+# cmake/gui_icons.cmake compiles icons.hex, and refuses a glyph missing, blank or out of its place by its icon
+if(BUILD_TESTING)
+    add_test(NAME gui_icons COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${PROJECT_SOURCE_DIR}"
+             "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/gui-icons-test" -P "${PROJECT_SOURCE_DIR}/tests/gui_icons.cmake")
+endif()
 # the A64 decoder (cpu/aarch64/a64_decoder.c) tools/a64dec generates from cpu/aarch64/decode/
 include("${PROJECT_SOURCE_DIR}/cmake/a64dec.cmake")
 snx_a64dec(scarletnx-common)
@@ -86,4 +92,30 @@ if(TARGET Vulkan::Headers AND TARGET SDL3::SDL3)
     target_compile_definitions(snx_vk_common PRIVATE VK_NO_PROTOTYPES)
     target_include_directories(snx_vk_common PUBLIC "${volk_SOURCE_DIR}")
     target_link_libraries(snx_vk_common PUBLIC Vulkan::Headers SDL3::SDL3)
+endif()
+
+# acc's user picture is a splash drawing (cmake/splash.cmake): Wimsy in Fuddles' colours compiled in as SVG text, and
+# lunasvg on plutovg to draw it (utilities/picture.h). Both libraries, and SDL3, come with the NX build, not the tools
+if(SNX_BUILD_NX AND NOT SNX_TOOLS_ONLY)
+    include("${PROJECT_SOURCE_DIR}/cmake/splash.cmake")
+    # The program's icon on the windows it opens, from the 128 PNG of dist/icons compiled in. SDL3 is either the system
+    # package or the pinned static source build (cmake/dependencies.cmake)
+    include("${PROJECT_SOURCE_DIR}/cmake/window_icon.cmake")
+endif()
+# On Windows a sanitized test needs the sanitizer runtime's DLLs on PATH. Each folder that adds tests (this one, the
+# top level, src/nx) calls this for the ones it has added (the others don't mind the DLLs)
+function(snx_sanitizer_path)
+    if(NOT (SNX_TEST_SANITIZERS AND WIN32))
+        return()
+    endif()
+    execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-resource-dir
+        OUTPUT_VARIABLE resource OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    get_property(tests DIRECTORY PROPERTY TESTS)
+    if(tests)
+        set_tests_properties(${tests} PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${resource}/lib/windows")
+    endif()
+endfunction()
+# this folder's tests: the user picture, the window icon and the menu's icons
+if(BUILD_TESTING)
+    snx_sanitizer_path()
 endif()
