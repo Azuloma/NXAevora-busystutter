@@ -60,6 +60,15 @@ static void before_write_note(u64 gva, u64 size) {
     perf_bw_note(&g_perf_bw, !size, k, g_gfx_img_any != 0);
 }
 static void vkr_before_write(u64 gva, u64 size) {
+    /* On the GPU thread most writes meet nothing, so the lock is not needed. This thread adds the storage and
+       compute results itself, and every result or release page stops counting only after its memory landed, so a
+       miss over the bytes is a finished landing. A storage image is checked by its flag, which still takes the
+       lock when any is pending. */
+    if (size && gpu_on_gpu_thread() && !g_gfx_img_any && !pend_hit(&g_pend_any, gva, size) &&
+        !vk_rt_pages_hit(gva, size)) {
+        if (g_perf_probes) perf_bw_note(&g_perf_bw, 0, 0, 0); /* PERF-37: answered without the lock */
+        return;
+    }
     vk_lock();
     if (g_perf_probes) before_write_note(gva, size);
     if (size) vk_release_need(gva, size);

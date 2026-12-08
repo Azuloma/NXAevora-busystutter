@@ -123,9 +123,32 @@ still sends it to the slow path. The same probe after the change: 1557 staged lo
 frame. Three 50 s runs at the same script gave 30.6-30.8 FPS against 30.0-30.2 before. The change is recorded in
 `docs/build/runtime-changes.md` (`arceus-staged-frame-validity`).
 
+## The write hook without the lock
+
+The GPU thread runs `vkr_before_write` for every guest write it makes to memory (the constant uploads before a
+draw, the ProcessData copies). The probe (`SNX_ARCEUS_PERF_PROBES=1`) counted **6448 calls a frame and 6425 that met
+nothing pending** over their bytes, and every call took `vk_lock`. The lock is held by the release thread while it
+lands a frame, so the GPU thread waited there: its contended takes (the hook and the draw) were 4.8 to 5.5 ms a
+frame, and the release thread waited again while the GPU thread held it. The check itself is cheap (a lookup in the
+pending-page tables), so the wait, not the work, was the cost.
+
+The hook now answers a write that meets nothing without the lock, on the GPU thread only. `g_gfx_img_any` is already
+a flag. `pend_hit(&g_pend_any, ...)` covers queued releases, storage results and compute results together, and
+`vk_rt_pages_hit` covers render targets. Reading the tables without the lock is safe on this thread: it adds the
+storage and compute results itself, and a landing removes a page only after it has written guest memory, so a miss is
+a finished landing. A release page used to be removed from `g_rpages` before its payload write (`release_through` in
+`release.c`); it is now removed after `perform`, so during that write the page stays counted and the hook takes the
+lock. A write that does meet something, a size 0 (whole) call, a storage image pending anywhere, or another thread
+still goes through the lock as before.
+
+After the change the probe counted 6526 calls a frame, **6505 answered without the lock** and 20.7 that met a
+release. Three 50 s runs at the same script gave **31.1-32.0 FPS** against 30.6-30.8 before. The profile still
+shows the landing first (`stores_in_avx2` 5.7%), then `XXH3_hashLong_internal_loop` (4.5%), the top `vk_lock` caller
+(4.4 ms a frame, now all in `vkr_draw` and the landing) and `render_draw` (4.2%).
+
 ## Next
 
-The runtime top is now the landing (5.5%), `XXH3_hashLong_internal_loop` (4.6%), `render_draw` (3.9%) and
-`vk_buf_frame_land_one` (3.1%). The host's ntdll waits are 20% (the `vkr_before_write` and `vkr_draw` takes of
-`vk_lock` while the release thread lands, 4.8 ms a frame without the profiler). The landing is no longer the only
-large runtime cost.
+The runtime top is now the landing (`stores_in_avx2` 5.7%), `XXH3_hashLong_internal_loop` (4.5%), the top `vk_lock`
+caller (4.4 ms a frame of contends, now `vkr_draw` and the landing) and `render_draw` (4.2%). The write hook no
+longer waits. The next cost is the draw's own lock take while the release thread lands, or a wider step in
+`stores_in_avx2`.

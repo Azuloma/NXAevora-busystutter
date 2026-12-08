@@ -201,7 +201,6 @@ static void release_through(u64 gate, u64 cgate) {
         if (r.gva) rix_track(&r, g_rtail, -1);
         g_rtail++;
         if (r.pred > 0) vk_query_pred_drop((u32)r.pred - 1); /* the draws recorded with it may still hold it */
-        if (r.gva) pend_add(&g_rpages, r.gva, r.len, -1);
         if (!r.gva) {
             /* release_value sees the transfer from queued to completed atomically. */
             const u64 p0 = r0 ? plat_ns() : 0;
@@ -213,7 +212,12 @@ static void release_through(u64 gate, u64 cgate) {
         if (g_rtail == g_rhead) __atomic_store_n(&g_gpu_releases, 0, __ATOMIC_RELEASE);
         pm_unlock(&g_rlock);
         const u64 r1 = r0 ? plat_ns() : 0;
-        if (r.gva) perform(&r);
+        if (r.gva) {
+            perform(&r);
+            /* Its bytes are in memory now, so it stops counting: the GPU thread's guest-write hook reads the pages
+               without vk_lock (renderer.c vkr_before_write) and only a finished landing is a miss. Still under it. */
+            pend_add(&g_rpages, r.gva, r.len, -1);
+        }
         if (r0) {
             if (r.gva) own = plat_ns() - r1;
             perf_release_add(&g_perf_p29, !r.gva ? PRL_SYNC : r.samples ? PRL_SAMPLES : PRL_PAYLOAD, own,
