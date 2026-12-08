@@ -72,10 +72,6 @@ typedef struct {
     int scaling_filter; /* the setting: 0 bilinear, 1 bicubic */
     const char* fps_limit;  /* the setting's text: game, 0 or a number */
     const unsigned char* gpu_uuid; /* the rendering device: 16 bytes */
-    const char* gpu_name;          /* the rendering device's name */
-    const char* system_os;         /* the OS and version, read once */
-    const char* system_cpu;        /* the CPU's name, read once */
-    unsigned long long system_ram_bytes; /* the total physical memory, read once */
     int upscaler;                  /* what ran in this frame: IMGUI_UPSCALER_* */
     int upscaling_quality;         /* IMGUI_UPSCALING_* */
     int upscaler_in_w, upscaler_in_h;   /* the size the upscaler took, 0 when it did not scale */

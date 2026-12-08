@@ -35,9 +35,6 @@ static int g_failed, g_hook_set; /* g_failed: the backend did not start or faile
 /* what the renderer's upscaler did for the next frame (imgui_frame_upscaler) */
 static int g_frame_upscaler, g_frame_upscaler_quality;
 static int g_frame_upscaler_in_w, g_frame_upscaler_in_h, g_frame_upscaler_out_w, g_frame_upscaler_out_h;
-/* the machine, read once at the first frame: plat_system_parts is a system call */
-static PlatSystemParts g_system;
-static int g_system_loaded;
 static int windows_running(void) { return imgui_input_running(); }
 
 void imgui_frame_upscaler(int upscaler, int quality, int in_w, int in_h, int out_w, int out_h) {
@@ -545,14 +542,6 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
     frame.scaling_filter = __atomic_load_n(&g_settings.scaling_filter, __ATOMIC_RELAXED);
     frame.fps_limit = limit;
     frame.gpu_uuid = gpu_uuid();
-    if (!g_system_loaded) {
-        plat_system_parts(&g_system);
-        g_system_loaded = 1;
-    }
-    frame.gpu_name = g_vk.props.deviceName;
-    frame.system_os = g_system.os;
-    frame.system_cpu = g_system.cpu;
-    frame.system_ram_bytes = g_system.ram_bytes;
     frame.upscaler = g_frame_upscaler;
     frame.upscaling_quality = g_frame_upscaler_quality;
     frame.upscaler_in_w = g_frame_upscaler_in_w;
