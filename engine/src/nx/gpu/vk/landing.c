@@ -103,6 +103,66 @@ __attribute__((target("avx2,bmi"))) static void runs_in_avx2(Runs* r, const uint
 }
 #endif
 
+#if LANDING_X86
+/* landing_stores' loop: the landed bytes of 32 a block stored straight into dst. A block with all 32 landed is one
+   store; a partial block stores its landed 8-byte words whole and the other landed bytes one at a time. dst is cur;
+   each byte is read before its block is written. The tail under 32 bytes is landed a byte at a time. */
+__attribute__((target("avx2,bmi"))) static void stores_in_avx2(const uint8_t* res, const uint8_t* org, uint8_t* dst,
+                                                              uint32_t k, uint32_t to, uint64_t* total) {
+    for (; to - k >= 32; k += 32) {
+        const __m256i a = _mm256_loadu_si256((const __m256i*)(res + k));
+        const __m256i b = _mm256_loadu_si256((const __m256i*)(org + k));
+        const uint32_t diff = (uint32_t)~_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b));
+        if (!diff) continue;
+        const __m256i c = _mm256_loadu_si256((const __m256i*)(dst + k));
+        const uint32_t land = diff & (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(c, b));
+        if (!land) continue;
+        if (land == ~0u) {
+            _mm256_storeu_si256((__m256i*)(dst + k), a);
+            *total += 32;
+            continue;
+        }
+        for (unsigned w = 0; w < 4; w++) {
+            const uint32_t m = (land >> (8 * w)) & 0xFFu;
+            if (!m) continue;
+            uint8_t* d = dst + k + 8 * w;
+            const uint8_t* s = res + k + 8 * w;
+            if (m == 0xFFu) {
+                uint64_t v;
+                memcpy(&v, s, 8);
+                memcpy(d, &v, 8);
+            } else {
+                for (unsigned j = 0; j < 8; j++)
+                    if (m >> j & 1) d[j] = s[j];
+            }
+            *total += (uint64_t)__builtin_popcount(m);
+        }
+    }
+    for (; k < to; k++)
+        if (res[k] != org[k] && dst[k] == org[k]) dst[k] = res[k], (*total)++;
+}
+#endif
+
+typedef struct {
+    uint8_t* dst;
+    const uint8_t* res;
+} StoreCtx;
+static void store_put(void* ctx, uint32_t from, uint32_t n) {
+    StoreCtx* s = ctx;
+    memcpy(s->dst + from, s->res + from, n);
+}
+uint64_t landing_stores(const uint8_t* res, const uint8_t* org, uint8_t* dst, uint32_t size) {
+#if LANDING_X86
+    if (g_landing_avx2) {
+        uint64_t total = 0;
+        stores_in_avx2(res, org, dst, 0, size, &total);
+        return total;
+    }
+#endif
+    StoreCtx s = {dst, res};
+    return landing_runs(res, org, dst, size, store_put, &s);
+}
+
 uint64_t landing_runs(const uint8_t* res, const uint8_t* org, const uint8_t* cur, uint32_t size, LandingPut put,
                       void* ctx) {
     Runs r = {put, ctx, 0, 0, 0};

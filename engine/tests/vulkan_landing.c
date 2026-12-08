@@ -574,6 +574,27 @@ static void compare_avx2(const uint8_t* r, const uint8_t* o, const uint8_t* c, u
     CHECK(got.count == want.count);
     CHECK(!memcmp(got.runs, want.runs, want.count * sizeof(Run)));
 }
+/* landing_stores: the same bytes in dst and the same count as the rule, with cur being dst. Expected bytes come from
+   ref_runs, not from the code under test */
+static uint8_t a_dst[MAX], a_expect[MAX];
+static void compare_stores(const uint8_t* r, const uint8_t* o, const uint8_t* c, uint32_t size) {
+    static AvxRuns want;
+    ref_runs(r, o, c, size, &want);
+    uint64_t want_total = 0;
+    memcpy(a_expect, c, size);
+    for (uint32_t i = 0; i < want.count; i++) {
+        const Run* u = &want.runs[i];
+        want_total += u->n;
+        memcpy(a_expect + u->from, r + u->from, u->n);
+    }
+    memcpy(a_dst, c, size);
+    const int saved = g_landing_avx2;
+    g_landing_avx2 = 1;
+    const uint64_t total = landing_stores(r, o, a_dst, size);
+    g_landing_avx2 = saved;
+    CHECK(total == want_total);
+    CHECK(!memcmp(a_dst, a_expect, size));
+}
 static uint8_t a_org[MAX + 32], a_res[MAX + 32], a_cur[MAX + 32];
 /* one case shape: no byte lands, a run across a 32-byte block end, a split run, a block with res == org between two
    runs, every byte of a block landing, a run cut every seventh byte, and a run that ends at size */
@@ -665,11 +686,13 @@ static void test_avx2(void) {
             for (unsigned a = 0; a < sizeof offs / sizeof offs[0]; a++) {
                 avx_fill(sizes[s], offs[a], kind);
                 compare_avx2(a_res + offs[a], a_org + offs[a], a_cur + offs[a], sizes[s]);
+                compare_stores(a_res + offs[a], a_org + offs[a], a_cur + offs[a], sizes[s]);
             }
     for (unsigned round = 0; round < 3000; round++) {
         const uint32_t off = round % 32, size = rnd() % 5001;
         avx_fill(size, off, round % 7);
         compare_avx2(a_res + off, a_org + off, a_cur + off, size);
+        compare_stores(a_res + off, a_org + off, a_cur + off, size);
     }
     test_avx2_no_cur_read();
 }

@@ -118,11 +118,12 @@ The translator is shared by both NVN paths. The renderer makes pipelines from th
 
 ### Storage result landing
 
-A storage shader result lands in guest memory by copying its changed bytes. A byte lands when the result changed it and the guest still holds the original byte. The landing uses one of three passes, chosen once at start:
+A storage shader result lands in guest memory by copying its changed bytes. A byte lands when the result changed it and the guest still holds the original byte. The landing uses one of these passes, chosen once at start:
 
 1. With AVX-512BW (`landing_masked_supported`) and a contiguous host pointer for the result, 64-byte masked stores under a byte mask (`landing_masked`).
-2. Otherwise, with AVX2 and BMI1 (`landing_avx2_supported`), the AVX2 run pass in `landing_runs`.
-3. Otherwise, the word compares in `landing_runs`.
+2. Otherwise, with AVX2 and BMI1 (`landing_avx2_supported`) and a contiguous host pointer for the result, the AVX2 block pass in `landing_stores`.
+3. Otherwise, with AVX2 and BMI1, the AVX2 run pass in `landing_runs`: the results without a host pointer, and every result at `SNX_ARCEUS_PERF_TIMES` 2 (which records the landed spans a run at a time).
+4. Otherwise, the word compares in `landing_runs`.
 
 The start line names the pass. It reads `perf-landing: on (level 3), storage results land` and then one of these texts:
 
@@ -131,7 +132,9 @@ The start line names the pass. It reads `perf-landing: on (level 3), storage res
 - `with 32-byte run masks (AVX2)`, with AVX2 and without AVX-512BW.
 - `with word compares: no AVX2 on this CPU or OS`, with neither.
 
-The AVX2 run pass compares 32 bytes at a time. It builds a 32-bit mask of the bytes that land, and it finds the runs from that mask with bit scans. It writes the same bytes in the same sequence as the word compares. A 32-byte block with no changed byte closes any open run at its start, and the pass does not read the current guest bytes of that block. The bytes after the last whole 32-byte block go to the word compares.
+The AVX2 block pass compares 32 bytes at a time and stores straight into the guest host pointer: a block whose 32 bytes all land is one 32-byte store, and a partial block stores its landed 8-byte words whole and the other landed bytes one at a time. It writes the same bytes in the same sequence as the run pass, and it does not write a byte that does not land. The bytes after the last whole 32-byte block land a byte at a time.
+
+The AVX2 run pass compares 32 bytes at a time. It builds a 32-bit mask of the bytes that land, and it finds the runs from that mask with bit scans, putting each run with a copy. It writes the same bytes in the same sequence as the word compares. A 32-byte block with no changed byte closes any open run at its start, and the pass does not read the current guest bytes of that block. The bytes after the last whole 32-byte block go to the word compares.
 
 ### Coverage, diagnostics and tests
 

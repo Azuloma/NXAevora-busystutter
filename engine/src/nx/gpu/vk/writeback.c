@@ -63,7 +63,7 @@ static int write_changed(u64 addr, const u8* res, const u8* org, u32 size, Landi
         gmem_read(addr, tmp, size);
         cur = tmp;
     }
-    if (g_perf_landing) { /* SNX_ARCEUS_PERF_LANDING=3: the same bytes, a 64-byte masked store a step */
+    if (g_perf_landing) { /* SNX_ARCEUS_PERF_LANDING=3: the same bytes, a 64-byte masked store a step, else 32-byte blocks or run words */
         LandingDst d = {addr, res, dst};
         if (g_landing_masked && dst && chg) {
             written = landing_masked_chg(res, org, dst, size, landing_put, g_perf_times > 1 ? landing_note : NULL, &d,
@@ -71,6 +71,8 @@ static int write_changed(u64 addr, const u8* res, const u8* org, u32 size, Landi
             found = 1;
         } else if (g_landing_masked && dst)
             written = landing_masked(res, org, dst, size, landing_put, g_perf_times > 1 ? landing_note : NULL, &d);
+        else if (g_landing_avx2 && dst && g_perf_times <= 1) /* 32-byte block stores into the guest host pointer */
+            written = landing_stores(res, org, dst, size);
         else /* no contiguous host pointer: landing_runs takes the AVX2 run pass when the CPU has it, else the word path */
             written = landing_runs(res, org, cur, size, landing_put, &d);
         changed = written != 0;

@@ -74,18 +74,23 @@ copy a run. The gap between the two passes is the mechanism. The reference measu
 `docs/build/runtime-changes.md` (`arceus-vklock-hold`) ran the masked pass on an AVX-512 machine; this CPU cannot, so it
 uses the run pass for every result. The landing is also the largest runtime cost here, so it is where a fix pays most.
 
+## The 32-byte block pass
+
+The run pass found the landed runs and copied each with a `memcpy`. A first measurement of the page tests above
+(`SNX_ARCEUS_PERF_PROBES=1`, same scene) said only 31% of the result bytes have no CPU write, no other GPU-side
+write and no composed result on their page (`964 of 3082 KB a frame`). Candidate 2 (`land every byte where res !=
+org without reading cur`) would therefore skip the guest read for at most that third, while its two page checks run
+for every result, so it cannot pay. The copy, not the read, is the cost.
+
+The block pass instead writes straight into the guest host pointer 32 bytes a block: a block with all 32 bytes
+landing is one 32-byte store, a partial block stores its landed 8-byte words whole and the rest byte by byte, and no
+byte that does not land is written. It keeps the run pass for results without a host pointer. At the same load, the
+write step fell from 7.65 ms to 5.88 ms a frame (`SNX_ARCEUS_PERF_TIMES=1`), and three pairs of 50 s runs gave 27.5
+to 28.4 FPS against 26.3 to 27.2 before. The change is recorded in `docs/build/runtime-changes.md`
+(`arceus-landing-blocks`).
+
 ## Next
 
-An AVX2 pass that approaches the masked store. Two candidate changes, both confined to `landing.c`/`writeback.c`:
-
-1. A landing that stores only the landed bytes, at byte granularity. AVX2 has no byte-masked store, but SSE2's
-   `maskmovdqu` (`_mm_maskmoveu_si128`) does; its non-temporal hint must be measured, since the landed bytes are read
-   again. A full-block blend and store is **not** safe: guest threads write guest memory without `vk_lock`, and the
-   current passes store only the bytes the shader changed for that reason.
-2. When write tracking proves the CPU wrote nothing to the result's pages since `org` was taken and no composed or
-   aliased result shares them, land every byte where `res != org` without reading `cur` (two loads a block, not three).
-   This needs the same page tests `land_count_frame` uses (`a && b && c`); its checks must not cost more than the load
-   they save.
-
-Keep `landing_runs`' run order and `landing_masked`'s store-only-landed-bytes rule, which `engine/tests/vulkan_landing.c`
-checks, and compare against the baseline above with the same 50 s method.
+The landing is still the largest runtime cost. A block that lands most of its bytes stores them one or two at a
+time; a wider partial store, or a cheaper run finder for the same bytes, is the next place to look. The masked
+store on an AVX-512BW CPU is still the pass this CPU does not reach.
