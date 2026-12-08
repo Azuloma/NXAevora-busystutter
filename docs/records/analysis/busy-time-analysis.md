@@ -89,8 +89,27 @@ write step fell from 7.65 ms to 5.88 ms a frame (`SNX_ARCEUS_PERF_TIMES=1`), and
 to 28.4 FPS against 26.3 to 27.2 before. The change is recorded in `docs/build/runtime-changes.md`
 (`arceus-landing-blocks`).
 
+## The byte-masked partial block
+
+The block pass still spent most of its time on the partial blocks. Three probes on the new exe, same scene, 50 s,
+`SNX_ARCEUS_PERF_TIMES=1`:
+
+| Landing | Write step | Note |
+| --- | --- | --- |
+| block pass, word loop (5.24 ms baseline) | 5.24 ms | correct |
+| `land = diff`, no `cur` read | 5.03 ms | the `cur` load is not the cost |
+| any landed byte stores the whole block | 1.72 ms | wrong bytes, but shows the ceiling |
+| whole result `memcpy` | 1.61 ms | one load stream and one store stream |
+
+The word loop's data-dependent branches are the cost: a branch and a byte store for each landed byte, on about 35k
+partial blocks a frame. A first attempt to move each contiguous run with the widest store (8/4/2/1 bytes) did not help
+(write 5.30 ms), because it still branched per run. The fix uses two byte-granular masked stores a partial block
+(`_mm_maskmoveu_si128`, SSE2 MASKMOVDQU) with a mask built from the landed bits, so no landed byte runs through a
+branch and no byte that does not land is written. The write step fell to 2.48 ms, close to the incorrect full-store
+ceiling, and three 50 s runs gave 30.0-30.2 FPS against 27.5-28.4. The function's profiled share fell from 13.0% to
+5.5% of the GPU thread. The change is recorded in `docs/build/runtime-changes.md` (`arceus-landing-masked`).
+
 ## Next
 
-The landing is still the largest runtime cost. A block that lands most of its bytes stores them one or two at a
-time; a wider partial store, or a cheaper run finder for the same bytes, is the next place to look. The masked
-store on an AVX-512BW CPU is still the pass this CPU does not reach.
+The runtime top is now the landing (5.5%), `XXH3_hashLong_internal_loop` (4.6%), `render_draw` (3.9%) and
+`vk_buf_frame_land_one` (3.1%). The host's ntdll waits are 20%. The landing is no longer the only large runtime cost.

@@ -33,9 +33,8 @@ uint64_t landing_runs(const uint8_t* res, const uint8_t* org, const uint8_t* cur
                       void* ctx);
 
 /* The same bytes as landing_runs with cur being dst, written into a contiguous host pointer 32 bytes a block: a
-   block whose landed bytes are all 32 is stored whole, and a partial block stores its landed 8-byte words whole
-   and the rest of its landed bytes one by one. Only where the CPU has AVX2 and BMI1; elsewhere it is landing_runs.
-   The bytes written */
+   block whose landed bytes are all 32 is stored whole, and a partial block is two byte-masked 16-byte stores of res
+   under its landed bytes. Only where the CPU has AVX2 and BMI1; elsewhere it is landing_runs. The bytes written */
 uint64_t landing_stores(const uint8_t* res, const uint8_t* org, uint8_t* dst, uint32_t size);
 
 /* whether the CPU has AVX-512F and BW and the OS saves their state (CPUID and XGETBV). 0 off x86 */

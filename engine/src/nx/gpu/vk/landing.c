@@ -14,6 +14,21 @@ int g_perf_landing;
 int g_landing_masked;
 int g_landing_avx2;
 
+#if LANDING_X86
+/* 0xFF in byte j where bit j of the index is set: the byte mask a 16-byte masked store reads */
+static uint64_t g_mask8[256];
+static int g_mask8_ready;
+static void mask8_init(void) {
+    for (unsigned i = 0; i < 256; i++) {
+        uint64_t v = 0;
+        for (unsigned j = 0; j < 8; j++)
+            if (i >> j & 1) v |= 0xFFull << (8 * j);
+        g_mask8[i] = v;
+    }
+    g_mask8_ready = 1;
+}
+#endif
+
 /* 0xFF in each byte where x's byte is not 0, as rebase_bytes builds its mask */
 static uint64_t byte_mask(uint64_t x) {
     x |= x >> 4;
@@ -122,21 +137,15 @@ __attribute__((target("avx2,bmi"))) static void stores_in_avx2(const uint8_t* re
             *total += 32;
             continue;
         }
-        for (unsigned w = 0; w < 4; w++) {
-            const uint32_t m = (land >> (8 * w)) & 0xFFu;
-            if (!m) continue;
-            uint8_t* d = dst + k + 8 * w;
-            const uint8_t* s = res + k + 8 * w;
-            if (m == 0xFFu) {
-                uint64_t v;
-                memcpy(&v, s, 8);
-                memcpy(d, &v, 8);
-            } else {
-                for (unsigned j = 0; j < 8; j++)
-                    if (m >> j & 1) d[j] = s[j];
-            }
-            *total += (uint64_t)__builtin_popcount(m);
-        }
+        /* a partial block: two 16-byte stores that write only the bytes whose mask byte's high bit is set, so no
+           branch a landed byte runs through */
+        const __m128i mlo =
+            _mm_set_epi64x((long long)g_mask8[(land >> 8) & 0xFF], (long long)g_mask8[land & 0xFF]);
+        const __m128i mhi =
+            _mm_set_epi64x((long long)g_mask8[(land >> 24) & 0xFF], (long long)g_mask8[(land >> 16) & 0xFF]);
+        _mm_maskmoveu_si128(_mm256_castsi256_si128(a), mlo, (char*)(dst + k));
+        _mm_maskmoveu_si128(_mm256_extracti128_si256(a, 1), mhi, (char*)(dst + k + 16));
+        *total += (uint64_t)__builtin_popcount(land);
     }
     for (; k < to; k++)
         if (res[k] != org[k] && dst[k] == org[k]) dst[k] = res[k], (*total)++;
@@ -154,6 +163,7 @@ static void store_put(void* ctx, uint32_t from, uint32_t n) {
 uint64_t landing_stores(const uint8_t* res, const uint8_t* org, uint8_t* dst, uint32_t size) {
 #if LANDING_X86
     if (g_landing_avx2) {
+        if (!g_mask8_ready) mask8_init(); /* a caller that sets g_landing_avx2 itself (host tests) still gets masks */
         uint64_t total = 0;
         stores_in_avx2(res, org, dst, 0, size, &total);
         return total;
@@ -223,6 +233,7 @@ int landing_masked_supported(void) {
 
 int landing_avx2_supported(void) {
 #if LANDING_X86
+    if (!g_mask8_ready) mask8_init();
     unsigned a, b, c, d, lo, hi;
     if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_OSXSAVE)) return 0;
     __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
