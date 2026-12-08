@@ -146,9 +146,32 @@ release. Three 50 s runs at the same script gave **31.1-32.0 FPS** against 30.6-
 shows the landing first (`stores_in_avx2` 5.7%), then `XXH3_hashLong_internal_loop` (4.5%), the top `vk_lock` caller
 (4.4 ms a frame, now all in `vkr_draw` and the landing) and `render_draw` (4.2%).
 
+## The release landing without a handoff
+
+The release thread's landing used to give `vk_lock` to a waiting thread between two results, through the
+`vk_lock_handoff` condition-variable handshake. That was added (`arceus-vklock-hold`) to hide the landing behind the
+GPU thread's recording, and it did at the load and code of that time. The probe now shows the other side of it: the
+release thread's landing is one lock hold that keeps losing the lock and waiting to take it back, and the guest waits
+for that landing at its sync point.
+
+At the same village load, `SNX_ARCEUS_PERF_PROBES=1` and `=PERF_TIMES=1`, the release thread's contended takes were
+88.0 calls and 13.4 ms a frame, and the GPU thread's 120 calls and 5.5 ms. Every GPU take made the release wait for
+the whole take to finish before it could land the next result, and every yield cost a condition-variable round trip.
+The landing is now the AVX2 masked store and most GPU-thread writes no longer take the lock (`arceus-write-hook-unlocked`),
+so the overlap the handoff buys is smaller than its cost.
+
+The runtime now lands the release thread's results in one hold, like `frame_recycle`, `submit`, `vk_finish` and
+`vk_land_through`. `vk_land_through_release`, `vk_lock_handoff` and the contended-take counter go. The probe after the
+change: the release thread's contended takes are 19.3 calls and 2.0 ms a frame, the GPU thread's 51 calls and 7.3 ms,
+for 9.3 ms of contended lock waits a frame against 18.9 ms before. The GPU thread waits once for the hold instead of
+many short waits, and the release lands without being interrupted. Three 50 s runs at the same script gave
+**33.2-34.0 FPS** against 31.9-32.6 before, and the 60 s probe 25.7-26.1 against 23.7-24.0.
+
 ## Next
 
-The runtime top is now the landing (`stores_in_avx2` 5.7%), `XXH3_hashLong_internal_loop` (4.5%), the top `vk_lock`
-caller (4.4 ms a frame of contends, now `vkr_draw` and the landing) and `render_draw` (4.2%). The write hook no
-longer waits. The next cost is the draw's own lock take while the release thread lands, or a wider step in
-`stores_in_avx2`.
+The runtime top is the landing (`stores_in_avx2` 5.7%), `XXH3_hashLong_internal_loop` (4.5%), `render_draw` (4.2%) and
+the GPU thread's `vk_lock` take in `vkr_draw` (about 7 ms a frame now, one longer wait for the release's hold). The
+masked 32-byte partial store is at the ceiling of the rule that only landed bytes may be written: the wrong full-store
+variant was 1.72 ms, a blend that writes the other bytes back with their current value was 1.82 ms, and the rule itself
+stops both. The landing without the handoff removed most of the lock convoy; what remains needs the recording and the
+landing to stop sharing one lock, which is a larger change.

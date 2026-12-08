@@ -27,49 +27,21 @@ VkState g_vk;
 static PMutex g_vklock;
 static _Thread_local int t_vkdepth;
 static u32 g_vk_owner; /* the thread holding it (plat_tid), 0 when none: a trap's fault on it can't be answered */
-static u32 g_vk_waiters; /* threads in the contended path, before the blocking pm_lock */
-static u32 g_vk_takes;   /* contended takes of g_vklock: the handoff's clock */
-static PMutex g_vkhand;  /* the handoff's, for g_vk_takes and its condition */
-static PCond g_vkhand_c;
 int vk_lock_depth(void) { return t_vkdepth; }
-int vk_lock_waiters(void) { return (int)__atomic_load_n(&g_vk_waiters, __ATOMIC_RELAXED); }
-/* the contended take: the count the handoff waits on, and the wake for a thread that let go for it */
-static void vk_take_noted(void) {
-    pm_lock(&g_vkhand);
-    g_vk_takes++;
-    pc_broadcast(&g_vkhand_c);
-    pm_unlock(&g_vkhand);
-}
 void vk_lock(void) {
     if (!t_vkdepth++) {
         if (!pm_trylock(&g_vklock)) { /* held: the GPU thread says so for the stall report */
-            __atomic_add_fetch(&g_vk_waiters, 1, __ATOMIC_RELAXED); /* before it blocks, for a handoff's check */
             /* Only a contended acquisition gets a zone. */
             SNX_ZONE(z_wait, "vk lock wait");
             gpu_wait_note("vk_lock, which another thread holds", 0);
             const int phase = g_perf_probes ? __atomic_load_n(&g_vk_hold_phase, __ATOMIC_RELAXED) : 0;
             const u64 w0 = g_perf_probes ? plat_ns() : 0; /* PERF-36G: the wait by caller and holder */
             pm_lock(&g_vklock);
-            __atomic_sub_fetch(&g_vk_waiters, 1, __ATOMIC_RELAXED);
             if (w0) perf_vklock_note(phase, __builtin_return_address(0), plat_ns() - w0);
             gpu_wait_note(NULL, 0);
-            vk_take_noted(); /* after g_vklock: the handoff's wait sees the take that let it go */
         }
         __atomic_store_n(&g_vk_owner, plat_tid(), __ATOMIC_RELAXED);
     }
-}
-/* gives vk_lock to a waiter, then takes it again: an unlock and lock of ours may otherwise take it first (not fair) */
-void vk_lock_handoff(void) {
-    if (t_vkdepth != 1) return; /* a caller that holds it deeper keeps one section */
-    if (g_perf_times) perf_count(&g_perf, PC_VKLOCK_HANDOFFS, 1); /* the hold is let go below */
-    pm_lock(&g_vkhand);
-    const u32 takes = g_vk_takes; /* read while g_vklock is ours: no contended take can pass this */
-    pm_unlock(&g_vkhand);
-    vk_unlock();
-    pm_lock(&g_vkhand);
-    while (g_vk_takes == takes) pc_wait(&g_vkhand_c, &g_vkhand, -1);
-    pm_unlock(&g_vkhand);
-    vk_lock();
 }
 /* lets go of this thread's last hold, then signals the event slots its releases under it reached */
 static void vk_let_go(void) {
@@ -943,8 +915,6 @@ int vk_swapchain_create(int srgb) {
 int vk_init(void) {
     gpu_lock_mine = vk_lock_mine;
     pm_init(&g_vklock);
-    pm_init(&g_vkhand);
-    pc_init(&g_vkhand_c);
     if (g_opt_headless) {
         /* Load libvulkan/vulkan-1 directly, or the driver the program's folders carry (an Apple app's MoltenVK): no SDL
            video driver or headless-surface extension is needed. */

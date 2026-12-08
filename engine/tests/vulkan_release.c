@@ -18,7 +18,6 @@ void vk_unlock(void);
 void vk_release_events(void);
 void vk_compute_land_through(u64);
 void vk_land_through(u64);
-void vk_land_through_release(u64);
 void vk_wait_submit(u64);
 void vk_compute_wait(u64);
 void vk_gfx_image_land(void);
@@ -208,10 +207,6 @@ void vk_compute_land_through(u64 gate) {
     }
 }
 void vk_land_through(u64 gate) {
-    phase_graphics |= 1u << g_vk_hold_phase;
-    assert(waited_graphics >= gate);
-}
-void vk_land_through_release(u64 gate) {
     phase_graphics |= 1u << g_vk_hold_phase;
     assert(waited_graphics >= gate);
 }

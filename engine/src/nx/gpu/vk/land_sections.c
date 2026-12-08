@@ -3,11 +3,11 @@
 #include "nx/gpu/vk/land_sections.h"
 
 void land_frames_through(u64* landed, u64 value, const LandOps* ops, void* ctx) {
-    if (!landed || !ops || !ops->land_one || !ops->frame_end || !ops->may_yield || !ops->yield) return;
+    if (!landed || !ops || !ops->land_one || !ops->frame_end) return;
     while (*landed < value) {
         const u64 f = *landed + 1;
         while (ops->land_one(ctx, f)) {
-            if (ops->may_yield(ctx)) {
+            if (ops->may_yield && ops->yield && ops->may_yield(ctx)) {
                 ops->yield(ctx);
                 if (*landed >= f) break; /* another thread finished the frame in the gap */
             }

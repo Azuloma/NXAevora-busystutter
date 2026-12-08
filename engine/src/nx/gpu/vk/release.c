@@ -185,7 +185,7 @@ static void release_through(u64 gate, u64 cgate) {
     vk_compute_land_through(cgate);
     const u64 compute = held ? plat_ns() : 0; /* PERF-27: the hold by part */
     if (g_perf_probes) hold_phase(VKH_GRAPHICS);
-    vk_land_through_release(gate);
+    vk_land_through(gate);
     const u64 graphics = held ? plat_ns() : 0;
     vk_result_end();
     if (g_perf_probes) hold_phase(VKH_RELEASES);
