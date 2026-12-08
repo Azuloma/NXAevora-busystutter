@@ -523,6 +523,9 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
     fps_limit_text(g_opt_fps, limit, sizeof limit);
     frame = (ImguiFrame){0};
     keyboard_view(&frame.kb);
+    ui_lock();
+    prepare_screen_copy(&frame.prepare);
+    ui_unlock();
     frame.w = (float)g_vk.sc_extent.width;
     frame.h = (float)g_vk.sc_extent.height;
     frame.dt = dt;

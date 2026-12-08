@@ -640,18 +640,18 @@ static int prepare_steps(const RendererPrepare* p, SnxPrepareStep* st, u64 began
     SnxPrepareStep* s;
     int n = 0;
     if (p->files) { /* the walk that finds the programs, then their translation */
-        s = prepare_step(st, &n, &began[STEP_FIND], now_ms, "FINDING SHADERS", p->files_seen, p->files,
+        s = prepare_step(st, &n, &began[STEP_FIND], now_ms, "Finding shaders", p->files_seen, p->files,
                          p->programs || !p->scanning);
         snprintf(s->detail, sizeof s->detail, "%s", "files checked");
     }
     if (p->programs) {
-        s = prepare_step(st, &n, &began[STEP_TRANSLATE], now_ms, "PREPARING SHADERS", p->programs_done, p->programs,
+        s = prepare_step(st, &n, &began[STEP_TRANSLATE], now_ms, "Preparing shaders", p->programs_done, p->programs,
                          !p->scanning);
         snprintf(s->detail, sizeof s->detail, "(%u new)", p->shipped);
     }
     if (p->pipes) {
         /* the pipelines of earlier runs, made from the shader cache: a player knows them by that name */
-        s = prepare_step(st, &n, &began[STEP_PIPES], now_ms, "LOADING SHADER CACHE", p->pipes_made, p->pipes,
+        s = prepare_step(st, &n, &began[STEP_PIPES], now_ms, "Loading shader cache", p->pipes_made, p->pipes,
                          p->pipes_made >= p->pipes);
         snprintf(s->detail, sizeof s->detail, "%s", "from earlier sessions");
     }
@@ -659,11 +659,9 @@ static int prepare_steps(const RendererPrepare* p, SnxPrepareStep* st, u64 began
 }
 typedef char prepare_note_sizes[RENDERER_NOTE_SIZE == SNX_PREPARE_NOTE_SIZE ? 1 : -1]; /* the renderer's, handed on */
 typedef char prepare_step_room[STEP_KINDS <= SNX_PREPARE_STEPS ? 1 : -1];
-static void prepare_draw(const SnxRunTheme* look, const char* title, const SnxPrepareStep* st, int n,
-                         const RendererPrepare* p, const char* foot) {
+static void prepare_draw(const char* name, const SnxPrepareStep* st, int n, const RendererPrepare* p) {
     ui_lock();
-    prepare_screen_set(look, title, st, n, (const char (*)[SNX_PREPARE_NOTE_SIZE])p->note, p->notes, foot,
-                       plat_ns() / 1000000u);
+    prepare_screen_set(name, st, n, (const char (*)[SNX_PREPARE_NOTE_SIZE])p->note, p->notes, plat_ns() / 1000000u);
     ui_unlock();
     if (g_renderer->refresh) g_renderer->refresh();
 }
@@ -717,30 +715,22 @@ static void prepare_wait(const char* title) {
         }
         n = prepare_steps(&p, st, began, now / 1000000u);
         if (now - t0 >= 250000000ull && n && backend_window_shown()) { /* not for a headless run */
-            prepare_draw(NULL, title, st, n, &p,
-                         "Any key, button or tap: start now. The rest is prepared while you play. Esc: quit.");
+            prepare_draw(title, st, n, &p);
             shown = 1;
         }
         plat_sleep_ns(16000000);
     }
     g_renderer->prepare(&p);
-    if (shown && !g_quit) { /* the steps as they ended, a quarter second; then gone, the window black until the game
-                               draws */
+    if (shown && !g_quit) { /* the steps as they ended, then hidden: the view fades them out over the game */
         n = prepare_steps(&p, st, began, plat_ns() / 1000000u);
         plat_sleep_ns(40000000); /* refresh's pace after the loop's last picture, so this one isn't dropped */
-        prepare_draw(NULL, title, st, n, &p, "");
-        plat_sleep_ns(250000000);
+        prepare_draw(title, st, n, &p);
         ui_lock();
-        prepare_screen_set(NULL, title, NULL, 0, NULL, 0, "", 0);
+        prepare_screen_set(title, NULL, 0, NULL, 0, 0);
         ui_unlock();
-        /* twice, refresh's pace apart (a picture each 33 ms at most), so that one dropped doesn't leave the steps up */
-        for (int i = 0; i < 2 && g_renderer->refresh; i++) {
-            g_renderer->refresh();
-            plat_sleep_ns(40000000);
-        }
     }
     if (shown)
-        snprintf(how, sizeof how, "shown in the built-in YoRHa theme's look");
+        snprintf(how, sizeof how, "shown in the engine's MD3 look");
     else
         snprintf(how, sizeof how, "%s",
                  backend_window_shown() ? "not shown, as it was quick" : "not shown, as nothing could be seen");

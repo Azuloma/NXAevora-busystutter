@@ -556,6 +556,12 @@ include("${PROJECT_SOURCE_DIR}/cmake/gui_themes.cmake")
 target_include_directories(snx-test-overlay PRIVATE "${PROJECT_BINARY_DIR}/generated")
 add_test(NAME overlay COMMAND snx-test-overlay)
 
+# The prepare screen's state copy and pure model (src/nx/runtime/platform/prepare_screen.c), with no ImGui.
+add_executable(snx-test-prepare-screen prepare_screen.c
+    "${PROJECT_SOURCE_DIR}/src/nx/runtime/platform/prepare_screen.c")
+snx_test_target(snx-test-prepare-screen 11)
+add_test(NAME prepare_screen COMMAND snx-test-prepare-screen)
+
 add_executable(snx-test-imgui-input imgui_input.c "${PROJECT_SOURCE_DIR}/src/nx/gpu/vk/imgui_input.c")
 snx_test_target(snx-test-imgui-input 11)
 target_link_libraries(snx-test-imgui-input PRIVATE scarletnx-common)
