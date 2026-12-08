@@ -518,12 +518,6 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
     static ImguiFrame frame; /* the keyboard's texts make it big */
     char limit[16];
     int drawn;
-    if (!__atomic_load_n(&g_settings.imgui, __ATOMIC_RELAXED)) {
-        g_last_ns = 0;
-        imgui_input_running_set(0);
-        if (imgui_glue_ready()) imgui_glue_unwanted();
-        return;
-    }
     g_last_ns = now;
     if (!ready() || !(view = vk_ui_swapchain_view(sc))) return;
     fps_limit_text(g_opt_fps, limit, sizeof limit);
@@ -550,9 +544,15 @@ void vk_imgui_draw(VkCommandBuffer cb, VkImage sc, u32 game_w, u32 game_h) {
     frame.upscaler_out_h = g_frame_upscaler_out_h;
     drawn = imgui_glue_frame(&frame);
     if (imgui_glue_vk_failed()) { /* the backend stays until the swapchain goes: frames may still use it */
+        int cancelled;
         g_failed = 1;
         imgui_input_running_set(0);
         LOG("imgui: the Vulkan backend reported an error, the windows are off\n");
+        /* no window can answer an open keyboard box: it ends as cancelled, or am waits for it forever */
+        ui_lock();
+        cancelled = overlay_keyboard_key(OVERLAY_KEY_CANCEL) == OVERLAY_KEYBOARD;
+        ui_unlock();
+        if (cancelled) LOG("imgui: the software keyboard's box is cancelled, the windows are off\n");
         imgui_glue_unwanted();
         return;
     }
