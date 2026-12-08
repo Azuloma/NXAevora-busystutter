@@ -10,6 +10,7 @@
 // The runtime's C headers have no extern "C" guard: a C++ unit needs the block.
 extern "C" {
 #include "nx/runtime/platform/stats.h"
+#include "snx_settings.h"
 }
 
 namespace {
@@ -66,13 +67,15 @@ ImguiUiDraw imgui_ui_draw(ImguiFrame* f) {
     ImguiUiDraw out{};
     EngineMenuInputFrameBegin();
     const bool panel_visible = engine_menu_visible();
+    /* the setting imgui switches only the debug windows: the engine menu and the keyboard dialog always draw */
+    const bool debug_windows = __atomic_load_n(&g_settings.imgui, __ATOMIC_RELAXED) != 0;
     /* the menu is modal: only its panel draws while it shows, and the game's windows come back when it closes */
     if (panel_visible) {
         engine_menu_draw(f);
     } else {
         bool bar_was_shown = g_bar_shown;
         g_bar_shown = false;
-        if (bar_wanted(bar_was_shown) && ImGui::BeginMainMenuBar()) {
+        if (debug_windows && bar_wanted(bar_was_shown) && ImGui::BeginMainMenuBar()) {
             g_bar_shown = true;
             menu_bar();
             ImGui::EndMainMenuBar();
@@ -80,13 +83,13 @@ ImguiUiDraw imgui_ui_draw(ImguiFrame* f) {
         EngineKeyboardDraw(f->kb);
     }
     /* The overlays are in the same ImGui frame as the panel, after it, the menu bar and the keyboard dialog. They draw
-       only while the panel is closed; the fade target is 0 while it shows. */
+       only while the panel is closed and the debug windows are on; the fade target is 0 otherwise. */
     const bool panel_closed = !engine_menu_visible();
-    out.overlays = debug_overlay::Draw(f, panel_closed);
+    out.overlays = debug_overlay::Draw(f, panel_closed && debug_windows);
     out.menu_shown = g_bar_shown || panel_visible;
     /* One rule for the machine's poll: the Debug page shows OR the performance overlay is Standard or Detailed. */
     const bool debug_shown = panel_visible && engine_menu_debug_shown();
-    const bool perf_detailed = stats_level() >= STATS_LEVEL_STANDARD;
+    const bool perf_detailed = debug_windows && stats_level() >= STATS_LEVEL_STANDARD;
     debug_stats_hardware_demand((debug_shown || perf_detailed) ? f->gpu_uuid : nullptr);
     return out;
 }
