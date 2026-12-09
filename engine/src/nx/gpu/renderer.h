@@ -106,6 +106,10 @@ typedef struct Renderer {
     int (*samples_report)(GpuChannel* ch, u64 gva, u32 len, u64 ticks);
     /* a GPFIFO submission ran to its end or waits (gpu_park): what the guest may look at now goes to the GPU */
     void (*stream_end)(void);
+    /* Submits the commands recorded so far at a replay split, as a new submission on the graphics timeline, and gives
+       its value: the first chunk then runs on the GPU while the second chunk is recorded, and a worker's second chunk
+       can be submitted after it and wait on that value (parallel-replay-design.md). NULL when it cannot split */
+    u64 (*replay_split_submit)(void);
     void (*release_retire)(u32 id); /* finish this syncpoint's queued releases before its id is reused */
     void (*report_stall)(void); /* the stall watchdog: what the renderer holds back. Any thread, unlocked */
     /* a game pause (gpu_hold): everything recorded is submitted and done on the GPU, its results landed and every queued

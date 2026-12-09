@@ -6834,14 +6834,15 @@ static void replay_host_begin(NvnNativeReplayHost* host) {
     for (uint32_t i = 0; i < NVN_VERTEX_ATTRIB_MAX; i++) host->vertex_attrib[i].enabled = 0xFF;
     for (uint32_t i = 0; i < NVN_VERTEX_STREAM_MAX; i++) host->vertex_stream[i].enabled = 0xFF;
 }
-/* SNX_ARCEUS_PARALLEL_REPLAY=1: the frame replay splits at a pass boundary, the second part on a copy of the channel
-   taken there (the parallel replay's stage 1, serial here). Read once. */
+/* SNX_ARCEUS_PARALLEL_REPLAY=1: the frame replay splits at a pass or list boundary, the second part on a copy of the
+   channel taken there (the parallel replay's stage 1, serial here). Read once. */
 static int g_parallel_replay = -1;
+static u64 g_parallel_split_submit; /* the split's first-chunk submission, the value a worker's second chunk waits on */
 static int parallel_replay_on(void) {
     if (g_parallel_replay < 0) {
         const char* v = getenv("SNX_ARCEUS_PARALLEL_REPLAY");
         g_parallel_replay = v && *v && *v != '0';
-        if (g_parallel_replay) LOG("nvn-native: the frame replay splits at a pass boundary\n");
+        if (g_parallel_replay) LOG("nvn-native: the frame replay splits a frame at a list boundary\n");
     }
     return g_parallel_replay;
 }
@@ -6870,6 +6871,14 @@ static int frame_find_split(const FrameJob* job, uint32_t* list_index, size_t* o
             }
         }
     }
+    /* A frame's top-level lists are CALL wrappers: the draws, render targets and barriers are in the called lists, so
+       no NVN_OP_SET_RENDER_TARGETS is found here. A list boundary is still a safe op boundary (a slice submit already
+       falls between lists), and the channel copy at the split carries the state across. Split at the middle list. */
+    if (n >= 2) {
+        *list_index = n / 2u;
+        *op_pos = 0;
+        return 1;
+    }
     return 0;
 }
 static void frame_replay_lists(const FrameJob* job, NvnReplayStats* stats, uint64_t* dispatches,
@@ -6881,6 +6890,7 @@ static void frame_replay_lists(const FrameJob* job, NvnReplayStats* stats, uint6
     uint32_t split_list = 0;
     size_t split_op = 0;
     const int split = parallel_replay_on() && frame_find_split(job, &split_list, &split_op);
+    if (parallel_replay_on() && !split) LOG_LIMIT(1, "nvn-native: parallel replay found no split point\n");
     GpuChannelCopy* copy = NULL;
     NvnNativeReplayHost* tail = NULL;
     NvnReplayEnv tail_env;
@@ -6897,6 +6907,14 @@ static void frame_replay_lists(const FrameJob* job, NvnReplayStats* stats, uint6
         if (split && i == split_list && !tail) {
             nvn_replay_list_span(&env, list, stats, 0, split_op);
             copy = gpu_channel_copy_make(job->channel);
+            /* the first chunk goes to the GPU now, so it runs while the second is recorded; its timeline value is where
+               a worker's second chunk starts (parallel-replay-design.md, "Unit 43") */
+            if (g_renderer->replay_split_submit) {
+                g_parallel_split_submit = g_renderer->replay_split_submit();
+                LOG_LIMIT(4, "nvn-native: parallel replay split submitted at %llu\n",
+                          (unsigned long long)g_parallel_split_submit);
+            } else
+                LOG_LIMIT(1, "nvn-native: parallel replay split has no submit hook\n");
             tail = copy ? (NvnNativeReplayHost*)malloc(sizeof *tail) : NULL;
             if (tail) {
                 *tail = host; /* the bind state the first part left, as the worker's own host would be seeded */

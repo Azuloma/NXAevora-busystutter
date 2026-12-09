@@ -143,3 +143,32 @@ replays the second chunk with the copied channel and host, and its submission mu
 wait on its timeline value. The submission order is the part the two contexts do not give: `g_submit_m` only keeps the
 queue calls apart. The frame lifecycle (`vk_frame_next`, `vk_frame_check`, the acquire, the present and `g_cur`) stays
 the GPU thread's, so the worker must not call `submit` or advance the slot.
+
+## Unit 43
+
+The split that units 40 to 42 build on never ran. `frame_find_split` looked for a top-level
+`NVN_OP_SET_RENDER_TARGETS`, but a frame's top-level lists are `CALL` wrappers: the render targets, barriers and draws
+are in the lists they call, so `SNX_ARCEUS_PARALLEL_REPLAY=1` logged its line and then every frame took the serial
+path. Unit 40's neutral result and its picture check therefore measured the serial replay twice.
+
+A list boundary is a safe place to split. It is already a slice boundary: `vk_frame_check` submits between draws once a
+millisecond, the per-slot kept state resets on the new command buffer, and the channel copy carries the register state
+across. The lookup now falls back to the middle top-level list at op 0 when it finds no render-target op, so the split
+replays the frame's first half on the real channel, copies the channel and the host, and replays the second half on the
+copy.
+
+The first chunk is submitted at the split through `Renderer.replay_split_submit` (`gpu/renderer.h`,
+`gpu/vk/renderer.c`): `vkr_replay_split_submit` takes `vk_lock`, calls `vk_submit` and returns `vk_last_submit()`. The
+GPU can run the first chunk while the CPU records the second, and the value is what a worker's second chunk will wait
+on. The frame's present submission then carries the second chunk and the present blit, so the order stays serial and
+correct.
+
+Still off by default and neutral: at the unit 40 script, two 75 second village runs gave 42.5 to 44.3 FPS with the flag
+on and 3297 frames, against 43.0 to 44.1 and 3290 off, with `faults=0`, `dropped=0`, `missing=0` and `shown=1`. The
+draws and methods per frame match the serial replay. At 1600 presents two serial runs differ by 0.31 and 0.56, two
+split runs by 1.30, and split against serial by 0.76 to 1.83, inside the split runs' own timing variance.
+
+The next unit is still the thread: bind `(g_cur + VK_FRAMES - 1) % VK_FRAMES` and `vk_rec_worker_bind` on a worker,
+replay the second half with the copied channel and host, and submit it after `g_parallel_split_submit` (the value this
+unit returns) and waiting on it. The present blit must then wait on the worker's value, which is the ordering piece
+this unit sets up.

@@ -268,6 +268,15 @@ static void vkr_before_syncwait(void) {
     vk_compute_land();
 }
 static void vkr_stream_incr(u32 id) { vk_release_incr(id); }
+/* a replay split's first chunk goes to the GPU now, so it runs while the second chunk is recorded, and its timeline
+   value is the point a worker's second chunk waits on */
+static u64 vkr_replay_split_submit(void) {
+    vk_lock();
+    vk_submit(VK_NULL_HANDLE, 0, VK_NULL_HANDLE);
+    const u64 value = vk_last_submit();
+    vk_unlock();
+    return value;
+}
 
 /* ------------------------------------------------------------ presenting */
 /* the frame from memory when no render target holds it (the game drew it on the CPU, or a video frame): staged as it
@@ -1064,6 +1073,7 @@ const Renderer vk_renderer = {
     .start = vkr_start,
     .mem_may_have_changed = vkr_mem_may_have_changed,
     .stream_run = vk_ww_stream,
+    .replay_split_submit = vkr_replay_split_submit,
     .clear = vkr_clear,
     .draw_texture = vkr_draw_texture,
     .draw = vkr_draw,
