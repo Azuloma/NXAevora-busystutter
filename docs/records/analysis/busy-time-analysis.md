@@ -1126,3 +1126,77 @@ bounded by the range's pages, and the hash reads only pages a write touched (the
 do-not-retry list stands: the GPU translation cache, the capture page walk by run, inlining `nvn_oplist_next`, the
 write-record spans, the landing's scan and store, the staged hash removal, and the vertex staging as the memcpy's
 owner.
+
+## The structural lever, sized (unit 38)
+
+This section sizes the two structural options before one is chosen, and codes nothing. It holds the unit 36 source, the
+village script and the same save. Two read-only probes were built, run and reverted: a per-16-byte bucket of the GPU
+thread's runtime samples (`PROF_TOP` 8192) and a per-draw census by primary target and kept state. The final exe was
+rebuilt from clean source (sha `AA0E3DD5`), `ctest` 293/293 (5 skipped), no game process.
+
+The frame budget of the unit 37 section stands. The GPU thread records about 17 ms a frame (busy 76% of a 22.5 ms
+frame) and waits about 5.4 ms for the GPU tail, while the GPU's own passes are 6.2 ms. The village records about 1890
+draws a frame, so the translation is about 9 µs a draw against the GPU's 3.3 µs. To reach 60 FPS the frame must fall
+about 6 ms, so the recording must about halve. That is the number both options are measured against.
+
+### Inside `render_draw`
+
+`render_draw` is 5.7 points of the GPU thread's ticks in the 70 to 80 s window, about 1.3 ms of the 17 ms recording.
+The per-16-byte profile splits it:
+
+| piece | points | share of the recording |
+| --- | --- | --- |
+| `draw_last_vertex`, the index scan (16-bit `3102-3105` and 32-bit `3079-3081`) | 1.04 | 0.23 ms |
+| the transform-feedback preload scan over the constant buffers (`3811-3813`) | 0.44 | 0.10 ms |
+| the kept-path checks: `draw_key`, `fs_key`, `draw_shaders`, the vertex formats | 0.42 | 0.09 ms |
+| the per-draw dynamic state: viewport, scissor, stencil, blend | 0.35 | 0.08 ms |
+| the rest of the function, spread thinly across its setup | 3.47 | 0.78 ms |
+
+The kept path already omits the redundant bindings. The pipeline is bound only when it changes (`render.c:3923`), the
+descriptor sets only when a set or its dynamic offsets change (`g_dyn.sets`), and the draw keeps all of it while the
+state holds. What remains is each draw's own data: the index range it reads, its dynamic state, its vertex stream
+ranges and its command record. The largest single piece is the 16-bit index scan at about 0.8 points, and unit 34
+already vectorized the index scan and recorded the 16-bit path as already SIMD (do not retry). A cheaper-command
+scheme therefore has about 1.3 ms to win, and most of that is geometry and dynamic state, not removable commands.
+
+### The draw census
+
+One steady window of 600 presents, 1,135,272 draws (1892 a frame), 54.5% keep the last draw's shaders and pipeline
+(the kept rate is against the immediately previous draw, whatever its target). The five largest primary targets hold
+96% of the draws:
+
+| target | kind | size | draws/frame | kept |
+| --- | --- | --- | --- | --- |
+| `43ac64000` | color | 64x64 | 333 | 0% |
+| `43b270000` | depth only | - | 489 | 80% |
+| `4401e0000` | depth only | - | 518 | 37% |
+| `440e90000` | color | 1920x1080 | 262 | 88% |
+| `43ae70000` | depth only | - | 217 | 83% |
+
+The rest are small targets, a handful of draws each, one more 1920x1080 color target at 39 draws a frame and 52%
+kept. So the frame groups into a few passes. Three depth-only targets carry 1224 draws a frame, 65% of the total, and
+keep the previous state 37 to 83% of the time. One 64x64 color target carries 333 draws a frame and keeps none, so
+every draw there changes its shaders or pipeline from the previous draw. The main 1920x1080 color pass carries 262
+draws and keeps 88%.
+
+The grouping says the draws are not scattered, and most of them keep the state. The remaining cost is the translation
+of each draw's own registers, buffers and command record, which batching cannot merge because consecutive draws still
+read different vertex, index and constant data. This closes the "fewer per-draw commands" option as a way past the
+plateau. The kept path is already there, and the residue is the per-draw data.
+
+### The options, and the decision
+
+Option A, replay the command list on more than one thread. The recording is one GPU thread walking the op list,
+translating each method and recording each draw. Its 17 ms against the GPU's 6.2 ms is the whole gap. Halving it would
+put the frame near 15 ms and reach 60 FPS. It is a new subsystem: the op list and the register state it carries are
+sequential, so a split needs a break in the stream (a fence or a present) or a replay of each chunk from a saved
+register state, and the shared caches (the GPU memory translation, the buffer and page caches, the write tracking)
+need per-thread partitions or locks. The risk is to the picture and to the submission order. It is multi-session.
+
+Option B, fewer or cheaper per-draw commands. The kept path already skips the unchanged pipeline and sets, and the
+residue is about 1.3 ms a frame with no piece above 1 point. It cannot reach the 6 ms the frame needs. Low payoff.
+
+Option C, accept the ~44 FPS plateau and record the recording as inherent. This does not meet the 60 FPS target.
+
+Only A can pass the plateau. It is larger than about 300 lines and a new runtime layer, so this unit codes nothing and
+asks the user whether to start it.
