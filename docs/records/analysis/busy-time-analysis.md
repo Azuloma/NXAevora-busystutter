@@ -408,3 +408,37 @@ then the descriptor-set contents hash (`desc_set_cached`, 1.44%) and the command
 hash.
 
 
+
+## The buffer hash, a page at a time
+
+A clean profile of the default build's GPU thread put `render_draw` at 4.53% of the ticks and XXH3 at 4.73%, the two
+largest functions. A temporary probe inside `render_draw` split its wall time a frame: the vertex buffers (`buf_get`
+and its staging) were the largest part at 5.4 ms, then the transform feedback bindings (3.2), the descriptor sets (3.0)
+and the keys and shaders (1.9). The GPU pass table of the same build put the passes at 6.5 ms a frame against 25.5 ms
+from the frame's first pass to its last, so the frame is limited by the recording's CPU work and not by the GPU.
+
+`perf-own` named the hashing: 1749 own-buffer checks a frame (1014 after a GPU-side write, 735 after a CPU write)
+read 14.5 MB, and the staged path 3.9 MB, for 20.3 MB and 1.30 ms of XXH3 a frame. The probe `perf-same` answered
+that a byte-accurate record would clear every one of the 1014 GPU-side checks: no stamped byte lay in the range,
+only somewhere on its pages. The write tracking is per 4 KB page, so a landed result or an xfb output that shares a
+page with a static mesh sends every range on that page back through the whole hash. A first attempt recorded the
+bytes of each page's newest write in `write_pages` and answered `gpu_mem_dirty_since` by them; it alone measured
+neutral (14.1 MB against 14.5 MB) because the lookups then took the CPU-written branch, whose page record has no
+bytes, and it was reverted.
+
+The fix hashes the range a page at a time and folds the page hashes, and keeps each page's hash with the entry
+(`Vb.ph`, `Vb.phn`). A page that neither record wrote since the last check keeps its hash and is not read. The
+staged path folds the same value as the own path, so an entry moving between them compares like with like. Two 50 s
+probe runs put the hashed bytes at 8.2 MB a frame and the two XXH3 sites at 0.63 ms, against 20.3 MB and 1.30 ms.
+Quiet 50 s runs at the same script gave 2032 and 2044 frames (steady 38.4 to 39.2 FPS) against 1976 and 2027 (37.0 to
+38.1) for the same source. The host test `vulkan_sample` now also checks that one written page of a four-page own
+range reads one page's bytes and keeps the other three hashes.
+
+## Next
+
+The recording still spends most of its CPU in the draw path: the vertex lookups and the replay's per-draw sends, the
+transform feedback writable copies (883 a frame, 2.8 MB, all whole) and the descriptor sets (2420 new a frame). The
+xfb copies read the original bytes even when the draw writes all of them, and their results land 2.9 MB back; the
+landing's masked store is 2.2 ms on the release thread. Next: skip the original-bytes read for a capture proven whole,
+or cut a part of the per-draw descriptor work. Do not retry the write-record spans, the lock, the landing's scan or
+store, the one-draw passes or the replay's same-value skips: all were measured.

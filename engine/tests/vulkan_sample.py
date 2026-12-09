@@ -382,6 +382,15 @@ int main(void) {
     /* the switch unset never writes the mark */
     g_patch_hash = 0;
     assert(patch_own(1, g_guest, e->wseen) && !e->patched);
+    /* one page of a four-page own range written: that page's bytes are read, the three others' hashes stand */
+    reset(0, 1);
+    settle(16u << 10, 0x5a, 70);
+    assert(e->phn == 4);
+    touch(3u << 12, 8);
+    f = g_full;
+    const unsigned nh = g_hashes;
+    assert(!memcmp(draw(16u << 10, 9), g_guest, 16u << 10) && g_full == f + 1);
+    assert(g_hashes == nh + 1);
     printf("vulkan_sample: all checks passed\n");
     return 0;
 }
@@ -396,7 +405,9 @@ def main():
     vb = between(text, "typedef struct {\n    u64 start, len, hash, shash;", "} Vb;")
     patches = text[text.index("#define PATCH_MIN"):text.index("/* An own buffer is device memory")]
     runs = function(text, "static void written_runs(")
-    body = HEAD + vb + STUBS + runs + patches + function(text, "static int buf_get(u64 gva, u64 len") + TESTS
+    page_hash = between(text, "#define HASH_PAGE", "return h;\n}")
+    body = (HEAD + vb + STUBS + runs + patches + page_hash + function(text, "static int buf_get(u64 gva, u64 len") +
+            TESTS)
     with tempfile.TemporaryDirectory() as d:
         c = pathlib.Path(d) / "sample.c"
         c.write_text(body)

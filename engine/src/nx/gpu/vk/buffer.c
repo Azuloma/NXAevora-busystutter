@@ -35,6 +35,8 @@ typedef struct {
     u8 sskip;     /* SNX_ARCEUS_PERF_SAMPLE: the last full check took no sample, shash is older (never set at 0) */
     u8 patched;   /* SNX_ARCEUS_PATCH_HASH: a patch copied bytes since the hash, so hash is older (never set unset) */
     u64 host_cpu; /* the guest memory the range shows, ~0 for none (entry_host) */
+    u64* ph;      /* XXH3 of each page of the range at the last check (hash_pages), hash_pages_of(gva, len) of them */
+    u8 phn;       /* the pages ph holds a hash of for the bytes now, 0 none */
     VkBuffer buf;
     VmaAllocation mem;
     u64 off;
@@ -42,7 +44,7 @@ typedef struct {
                                next free one in own_next */
 } Vb;
 /* sskip and patched sit in the padding after host_gen, so the cache's array does not grow (PERF-24, PATCH-HASH) */
-_Static_assert(sizeof(void*) != 8 || sizeof(Vb) == 144, "Vb's flags must fill the hole after host_gen");
+_Static_assert(sizeof(void*) != 8 || sizeof(Vb) == 160, "Vb's fields must pack");
 /* The cache of guest ranges as buffers: its entries in one array by index (0 is none), and an index of them by range,
    open addressed. Entries live twenty seconds after their last use, and draws make new ranges all the time (constant
    buffers streamed through a ring, vertices at new offsets): chained buckets of separately allocated entries grew
@@ -130,6 +132,9 @@ static u32 vb_new(u64 start, u32 len) {
 }
 static void vb_free(u32 idx) {
     vb_index_remove(g_vb[idx].start, (u32)g_vb[idx].len);
+    free(g_vb[idx].ph);
+    g_vb[idx].ph = NULL;
+    g_vb[idx].phn = 0;
     g_vb[idx].len = 0; /* free: the sweep skips it */
     g_vb[idx].own_next = g_vbfree;
     g_vbfree = idx;
@@ -2715,6 +2720,7 @@ static int buf_get_owned(u32 i, Vb* e, u64 gva, u64 len, int strict, VkBuffer* b
     }
     drop_own(i);
     e->hash = 0;
+    e->phn = 0;
     e->stable = 0;
     vk_perf_copy(PK_OWNED_READ);
     vk_render_end(); /* the GPU's copies happen outside rendering passes */
@@ -2803,6 +2809,32 @@ static u64 written_pages_note(u64 gva, u64 len, u32 since) {
         o += n;
     }
     return bytes;
+}
+/* A buffer's change hash, a page at a time: the same bytes give the same value, and a page kept from an earlier check
+   can stand for its own, which is what a write elsewhere on the page needs (the page generations are the only record
+   of what a write covered). *ph holds each page's hash and *clean marks the pages whose bytes are still those; only
+   the others are read. The pages are those of the guest range, from gva */
+#define HASH_PAGE 4096ull
+#define HASH_PAGES 64u /* the pages a range may have and keep hashes: 256 KiB, what PATCH_MIN hashes whole */
+#define HASH_SEED 0x243F6A8885A308D3ull
+static u32 hash_pages_of(u64 gva, u64 len) { return (u32)(((gva & (HASH_PAGE - 1)) + len + HASH_PAGE - 1) >> 12); }
+static u64 hash_pages(const u8* src, u64 gva, u64 len, u64* ph, u64 clean) {
+    u64 h = HASH_SEED, o = 0;
+    u32 i = 0;
+    while (o < len) {
+        u64 n = (i ? HASH_PAGE : HASH_PAGE - (gva & (HASH_PAGE - 1)));
+        if (n > len - o) n = len - o;
+        u64 p;
+        if (ph && (clean >> i & 1)) p = ph[i];
+        else {
+            p = vk_hash(src + o, n);
+            if (ph) ph[i] = p;
+        }
+        h = (h ^ p) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+        o += n, i++;
+    }
+    return h;
 }
 static int buf_get(u64 gva, u64 len, VkBuffer* buf, u64* off, int strict, u64 align) {
     int pending;
@@ -2963,12 +2995,37 @@ static int buf_get(u64 gva, u64 len, VkBuffer* buf, u64* off, int strict, u64 al
     VkBuffer sb = VK_NULL_HANDLE;
     u64 so = 0, h;
     u8* staged = NULL;
+    /* An own buffer's hash, page by page: the pages no page record says were written since the last check hold the
+       same bytes, so their hashes stand and only the written pages are read. A write elsewhere on a page (one game's
+       landed results and xfb outputs share pages with static meshes) hashed the whole range before */
+    const u32 np = hash_pages_of(gva, len);
+    u64 clean = 0, *ph = NULL;
+    if (e && e->own && g_ww > 0 && np <= HASH_PAGES && (e->ph || (e->ph = malloc(HASH_PAGES * sizeof *e->ph)))) {
+        const u8* host = entry_host(e, gva, len);
+        const int ww = host ? (seen_w <= 1 ? seen_w : vk_written_since(host, len, e->wseen)) : -1;
+        if (ww >= 0) {
+            const u64 fp = (u64)(host - g_mem) >> 12;
+            u32 k = 0;
+            for (u64 g = gva; g < gva + len; k++) {
+                u64 n = k ? HASH_PAGE : HASH_PAGE - (gva & (HASH_PAGE - 1));
+                if (n > gva + len - g) n = gva + len - g;
+                if (!page_written(fp + k, e->wseen) && !gpu_mem_dirty_since(e->gw, g, n)) clean |= 1ull << k;
+                g += n;
+            }
+            ph = e->ph;
+            if (e->phn != np) clean = 0, e->phn = (u8)np; /* no hash of these bytes yet: all of them are read */
+        }
+    }
     if (!e || !e->own) {
         if (e) e->buf = VK_NULL_HANDLE; /* a failed allocation must not leave the old snapshot reusable */
         if (!(staged = vk_stage_upload(len, vk_stage_align(), &sb, &so))) return 0;
-        h = vk_hash_copy(staged, src, len);
-    } else
-        h = vk_hash(src, len);
+        h = hash_pages(src, gva, len, NULL, 0);
+        memcpy(staged, src, len);
+        if (e) e->phn = 0;
+    } else {
+        h = hash_pages(src, gva, len, ph, ph ? clean : 0);
+        if (!ph && e->phn) e->phn = 0; /* too long, or no tracking: no page's hash is kept from here */
+    }
     if (ot) { /* the guest bytes, their hash and copy */
         const u64 now = plat_ns();
         ons[POT_HASH] += now - ot;
