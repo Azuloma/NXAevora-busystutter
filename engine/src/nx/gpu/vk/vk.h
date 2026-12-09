@@ -186,6 +186,9 @@ void vk_submit_after(VkSemaphore sem, u64 wait, u64 signal);
 /* the next submission (the present's) waits on the graphics timeline at value: the replay's own chunk must finish
    before the frame is shown (parallel-replay-design.md, unit 44) */
 void vk_submit_wait_after(u64 value);
+/* the calling thread's next submission waits on the frame's first chunk at value: a replay chunk's slices must follow
+   the split whichever recorder reaches the queue first (parallel-replay-design.md, unit 45) */
+void vk_replay_wait_split(u64 value);
 /* a replay worker's chunk: submit the commands recorded in the calling thread's bound frame slot as its own value on
    the graphics timeline, waiting for split_value (0: none), and give the value the present then waits on. The frame
    lifecycle stays the GPU thread's, so it neither recycles a slot nor lands results */

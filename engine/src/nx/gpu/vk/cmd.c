@@ -73,6 +73,9 @@ static u64 g_dead_bytes; /* every frame's dead_bytes */
 static u32 g_cur;
 /* A replay worker records the other slot: it binds the slot on its own thread. Every other thread follows g_cur */
 static _Thread_local int t_slot = -1;
+/* A replay chunk's first submission waits on the frame's first chunk: the worker's recorder may reach the queue first,
+   so the order the split set up is kept by the timeline value, not by the two recorders' call order */
+static _Thread_local u64 t_split_wait;
 static u32 g_cb_begun[VK_FRAMES]; /* command buffers begun in each slot, so a command buffer's state is told from an earlier one's */
 static u64 g_frame_id;
 /* SNX_ARCEUS_PERF_TIMES (PERF-25): the submission at which each recent frame's slot was reused, its rings with it */
@@ -507,7 +510,7 @@ static void submit(const VkSemaphoreSubmitInfo* xw, const VkSemaphoreSubmitInfo*
     /* staging memory may not be host coherent: the host writes are made visible to the GPU here */
     if (f->stage.mem) vmaFlushAllocation(g_vk.vma, f->stage.mem, 0, VK_WHOLE_SIZE);
     if (f->output.mem) vmaFlushAllocation(g_vk.vma, f->output.mem, 0, VK_WHOLE_SIZE);
-    VkSemaphoreSubmitInfo w[3];
+    VkSemaphoreSubmitInfo w[4];
     u32 nw = 0;
     if (g_after[0].semaphore) { /* at most one of the two: vk_submit_after's comes with no other */
         xw = &g_after[0];
@@ -527,6 +530,14 @@ static void submit(const VkSemaphoreSubmitInfo* xw, const VkSemaphoreSubmitInfo*
                                           .value = g_after_wait,
                                           .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
         g_after_wait = 0;
+    }
+    if (t_split_wait) { /* the tail's first submission runs after the first chunk, whichever recorder reaches the queue
+                           first (parallel-replay-design.md, unit 45) */
+        w[nw++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                          .semaphore = g_gsem,
+                                          .value = t_split_wait,
+                                          .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        t_split_wait = 0;
     }
     VkSemaphoreSubmitInfo s[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                    .semaphore = g_gsem,
@@ -562,6 +573,9 @@ void vk_submit(VkSemaphore wait, VkPipelineStageFlags2 wait_stage, VkSemaphore s
 /* The next submission waits on the graphics timeline at value before it runs: the present's, so it shows the frame
    the replay's own submission wrote (parallel-replay-design.md, unit 44). */
 void vk_submit_wait_after(u64 value) { g_after_wait = value; }
+/* The calling thread's next submission waits on the frame's first chunk: a replay chunk's slices must follow the split
+   whatever order the two recorders reach the queue (parallel-replay-design.md, unit 45). */
+void vk_replay_wait_split(u64 value) { t_split_wait = value; }
 /* A replay worker's submission: the commands recorded since the split in the frame slot the calling thread bound,
    submitted as its own value on the graphics timeline, waiting for split_value (0: none) and signaling the next value.
    The frame lifecycle stays the GPU thread's, so this neither recycles a slot nor lands results. It returns the value
@@ -578,6 +592,7 @@ u64 vk_replay_submit(u64 split_value) {
     if (f->output.mem) vmaFlushAllocation(g_vk.vma, f->output.mem, 0, VK_WHOLE_SIZE);
     VkSemaphoreSubmitInfo w[2];
     u32 nw = 0;
+    t_split_wait = 0; /* this submission waits on split_value itself, so a later one must not repeat the wait */
     if (split_value) {
         w[nw++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                           .semaphore = g_gsem,
@@ -656,12 +671,14 @@ void vk_frame_next(void) {
    were both slower. The limit on submissions leaves room for these in a slow frame: one that reaches it records
    the rest in the other slot, and its present then waits for this one's work */
 void vk_frame_check(void) {
-    const Frame* f = &g_fr[g_cur];
-    if (f->icb >= 128 || f->ipool >= 32 || vk_rec_frame_sets(g_cur) >= 32 * 1024)
-        vk_frame_next();
-    else if (f->recording && plat_ns() - g_sub_ns >= SUBMIT_EVERY_NS) {
+    const u32 slot = vk_frame_slot(); /* a worker checks its own slot, not the GPU thread's g_cur */
+    const Frame* f = &g_fr[slot];
+    const int limits = f->icb >= 128 || f->ipool >= 32 || vk_rec_frame_sets(slot) >= 32 * 1024;
+    if (limits && t_slot < 0)
+        vk_frame_next(); /* only the GPU thread advances the frame: a worker submits a slice instead */
+    else if (f->recording && (limits || plat_ns() - g_sub_ns >= SUBMIT_EVERY_NS)) {
         perf_submit_why(SW_SLICE);
-        submit(NULL, NULL, 1);
+        submit(NULL, NULL, t_slot < 0); /* a worker must not land results: the frame lifecycle is the GPU thread's */
     }
 }
 

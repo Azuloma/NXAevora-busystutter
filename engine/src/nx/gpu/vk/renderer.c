@@ -278,6 +278,12 @@ static u64 vkr_replay_split_submit(void) {
     return value;
 }
 static u64 g_replay_present_wait; /* the replay tail's value the next present waits on */
+/* the tail's first submission waits on the split's value: the two recorders' call order cannot put it first */
+static void vkr_replay_tail_begin(u64 split_value) {
+    vk_lock();
+    vk_replay_wait_split(split_value);
+    vk_unlock();
+}
 /* a replay's second chunk goes to the GPU as its own submission after the first, so the present can follow it */
 static u64 vkr_replay_tail_submit(u64 split_value) {
     vk_lock();
@@ -1087,6 +1093,7 @@ const Renderer vk_renderer = {
     .mem_may_have_changed = vkr_mem_may_have_changed,
     .stream_run = vk_ww_stream,
     .replay_split_submit = vkr_replay_split_submit,
+    .replay_tail_begin = vkr_replay_tail_begin,
     .replay_tail_submit = vkr_replay_tail_submit,
     .replay_present_wait = vkr_replay_present_wait,
     .clear = vkr_clear,

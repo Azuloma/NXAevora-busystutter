@@ -110,6 +110,10 @@ typedef struct Renderer {
        its value: the first chunk then runs on the GPU while the second chunk is recorded, and a worker's second chunk
        can be submitted after it and wait on that value (parallel-replay-design.md). NULL when it cannot split */
     u64 (*replay_split_submit)(void);
+    /* Marks the calling thread's next submission as the replay tail's first: it waits on split_value, the first
+       chunk's value, so the tail follows the split whichever recorder reaches the queue first
+       (parallel-replay-design.md, unit 45). NULL when the renderer cannot */
+    void (*replay_tail_begin)(u64 split_value);
     /* Submits the second replay chunk as its own value on the graphics timeline, waiting for the first chunk's
        split_value, and gives the value the present must then wait on (parallel-replay-design.md). NULL when it
        cannot */

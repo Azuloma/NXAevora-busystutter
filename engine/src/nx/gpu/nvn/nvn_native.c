@@ -6913,6 +6913,10 @@ static void frame_replay_lists(const FrameJob* job, NvnReplayStats* stats, uint6
                 g_parallel_split_submit = g_renderer->replay_split_submit();
                 LOG_LIMIT(4, "nvn-native: parallel replay split submitted at %llu\n",
                           (unsigned long long)g_parallel_split_submit);
+                /* the tail's first submission (a slice or the tail submit) waits on the split's value, so the two
+                   recorder threads' queue call order cannot put any of the tail before the first chunk */
+                if (g_parallel_split_submit && g_renderer->replay_tail_begin)
+                    g_renderer->replay_tail_begin(g_parallel_split_submit);
             } else
                 LOG_LIMIT(1, "nvn-native: parallel replay split has no submit hook\n");
             tail = copy ? (NvnNativeReplayHost*)malloc(sizeof *tail) : NULL;

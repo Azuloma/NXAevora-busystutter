@@ -197,3 +197,26 @@ Verified: `ctest` 294/294 (5 skipped). A 75 second village run flag off gave 42.
 `missing=0` and `shown=1`, and draws and methods within the per-frame variation. At 1600 presents two serial runs differ
 by 1.02 and two split runs by 1.35, and split against serial by 0.77 to 1.99, inside the split runs' own timing
 variance.
+
+## Unit 45
+
+The tail's ordering is now the timeline's for every submission it makes, not only its last. Unit 43 submits the first
+chunk at the split and unit 44 gives the tail's final submission a wait on that value, but the tail is recorded in
+1 ms slices (`vk_frame_check`), and a slice called `submit` without any wait. With one recorder they are already
+ordered by the ring, but a worker's recorder is its own ring and `g_submit_m` only serializes the queue calls, so the
+tail's first slice could reach the GPU first. `vk_replay_wait_split` (`gpu/vk/cmd.c`) sets a thread local value the
+next `submit` waits on, and `Renderer.replay_tail_begin` (`gpu/renderer.h`, `gpu/vk/renderer.c`) makes
+`frame_replay_lists` set it right after the split submit. `vk_replay_submit` clears it because it waits on the split
+value itself.
+
+`vk_frame_check` also reads the recording thread's `vk_frame_slot` slot instead of `g_cur`, so a worker checks the
+slot it records, and only the GPU thread advances the frame at a limit. A bound worker submits a slice at the limit
+instead of rotating `g_cur`, and it does not land results. Nothing binds a worker yet, so the run is serial and
+neutral: a 75 second village run flag off gave 43.9 to 44.8 FPS steady and 3308 frames, and one flag on 43.9 to 44.9
+and 3325, both with `faults=0`, `dropped=0`, `missing=0` and `shown=1`, about 1891 draws and 5337 methods a frame. At
+1600 presents two split runs differ by 0.56 and split against serial by 1.13 and 1.32.
+
+The next unit is the thread itself: bind the other slot and its recorder on a worker, recycle that slot at the split
+before it records (its `last`/`hold` values are the previous frame's in-flight work), replay the second half with the
+copied channel and host, and submit through `vk_replay_submit`. The tail begin hook already runs on the recording
+thread, so the worker calls it there.
