@@ -758,10 +758,40 @@ the 1264 ms frame follows, and the four guest threads then run the game's own pa
 The file is mapped by `romfs_map` and its read is a memcpy, so the wall time is the guest's decompression, not the
 read or an upload. The steady village after 25 s has no frame over 50 ms.
 
+## The frame's owner, corrected
+
+The earlier "Next" read the frame as GPU bound from `nvn_measure`'s `gpu_ms` (about 20.3 ms against a 23.8 ms median).
+That number is not the GPU's work. The run skill says `gpu_ms` also counts the CPU gaps between the submissions, and the
+GPU pass table from the same run says the same. A 70 s village run on the shipped exe (`--profile=1 --vk_gpu_profile=1
+--nvn_measure=1 --fullscreen=1`, 2903 presents, steady windows 40.0 to 41.3 FPS) put the passes at 6.43 ms a frame and
+the span from the frame's first pass to its last at 23.36 ms. The 16.9 ms between them are gaps: 9.20 ms with copies
+(81.4 a frame, 3.23 MB of buffer copies and 23.8 image copies), 7.43 ms with barriers only (401 barriers a frame) and
+0.30 ms with dispatches. Most of the gap is across a submission (copies 6.55 ms over 8.1, barriers 6.75 ms over 10.2),
+so the GPU is idle waiting for the CPU's next submission.
+
+The GPU thread is the pacer and it is the recorder, not the GPU. Over the window 60 to 70 s it is cpu 72.8% (kernel
+18.3%), busy 75.8% (runtime 59.4%, host 16.4%) and wait 24.2%. At a 23.8 ms frame that is about 18 ms of recording plus
+a 5.8 ms wait at the frame recycle for the GPU to finish the tail. The GPU's own passes are 6.43 ms, so the frame is the
+recorder's ~18 ms and not GPU compute. This agrees with the earlier reading in "The buffer hash, a page at a time" ("the
+passes at 6.5 ms a frame against 25.5 ms from the frame's first pass to its last, so the frame is limited by the
+recording's CPU work") and with the two experiments that already showed CPU sensitivity. The GPU translation cache,
+which added CPU, lost 3% of the frames. The whole store's lock cut a wait and not recording work, and the frames held.
+
+The symbolic profile of the GPU thread (`llvm-addr2line` on `0x140000000 + offset`) tops out at `render_draw` 5.26%,
+`XXH3_hashLong_internal_loop` 3.66%, `mem_mapped_run` 2.77%, `desc_set_cached` 1.84%, `nvn_oplist_next` 1.78%,
+`method_acts` 1.58%, `buf_get` 1.44%, `write_pages_since` 1.33%, `stage_set` 1.21%, `nvn_word_stream_next` 1.17%,
+`tex_from_tic` 1.15%, `bind_word` 1.07%, `replay_host_draw_sent` 1.03%, `gmmu_l1_index` 1.03% and 0.95%, `vk_buf_prefetch`
+0.93%, `gmmu_aliases` 0.89%. No single one is large and most already carry a do-not-retry entry, so a CPU cut still
+lowers the frame in proportion but no remaining block is a large lever on its own. The separate Vulkan recorder thread
+is only 25.1% busy (nvoglv64 19.1% is the driver inside the recording calls), so it does not gate the frame.
+
 ## Next
 
-The frame is GPU bound (`gpu_ms` about 20.3 against a 23.8 ms median) and the CPU self is diffuse, so a further CPU cut
-lowers the busy time but not the frame rate. The largest named CPU blocks left are XXH3's page hash (3.0), `render_draw`
-(about 5 to 6, diffuse), `desc_set_cached` (1.6) and `method_acts` (1.6). If the goal is the 40 FPS itself, the lever is
-GPU work, not CPU, and it needs a decision before a large change. Do not retry a GPU page translation cache (worse), the
-capture page walk by run (neutral), inlining `nvn_oplist_next`, or the earlier do-not-retry list.
+The frame is CPU-recording paced. The GPU passes are 6.43 ms and the recorder's ~18 ms sets the 40 FPS, so the CPU path
+stays the lever and the "large GPU change" the earlier Next asked about is not it. A GPU cut would shorten only the
+~5.8 ms GPU tail, less than the ~18 ms of recording. The named blocks left are each small (`render_draw` 5.26, XXH3
+3.66, `mem_mapped_run` 2.77, `desc_set_cached` 1.84, `nvn_oplist_next` 1.78, `method_acts` 1.58) and they are the same
+diffuse CPU work the earlier units could not turn into frames, so reaching 60 FPS from here is a large and incremental
+effort. Do not retry the GPU page translation cache (worse), the capture page walk by run (neutral), inlining
+`nvn_oplist_next`, or the earlier do-not-retry list. The load hitch (the 1264 ms frame at 12.15 s) remains the game's own
+unpack and has no runtime fix.
