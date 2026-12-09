@@ -282,12 +282,14 @@ static u64 g_replay_present_wait; /* the replay tail's value the next present wa
 static void vkr_replay_tail_begin(u64 split_value) {
     vk_lock();
     vk_replay_wait_split(split_value);
+    vk_replay_slot_begin();
     vk_unlock();
 }
 /* a replay's second chunk goes to the GPU as its own submission after the first, so the present can follow it */
 static u64 vkr_replay_tail_submit(u64 split_value) {
     vk_lock();
     const u64 value = vk_replay_submit(split_value);
+    vk_replay_slot_end();
     vk_unlock();
     return value;
 }

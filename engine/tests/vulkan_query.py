@@ -120,6 +120,8 @@ static void note(char c) { g_log[g_nlog++ % sizeof g_log] = c; }
 static void vk_query_pass_end(VkCommandBuffer cb);
 static void vk_query_flush(VkCommandBuffer cb);
 static VkCommandBuffer vk_cmd(void) { return 1; }
+static u32 g_slot; /* the recording slot the copy is made from */
+static u32 vk_frame_slot(void) { return g_slot; }
 static u64 vk_submit_number(void) { return g_gval + 1; }
 static void vk_submit_progress(u64* submitted, u64* done) { *submitted = *done = g_gval; }
 static void rec_CmdBeginQuery(VkCommandBuffer cb, VkQueryPool p, u32 at, int flags) {
@@ -341,6 +343,23 @@ static void half_ring(int which) {
 static void test_half_ring(void) {
     for (int which = 0; which < 3; which++) half_ring(which);
 }
+/* a range's copy waits (VK_QUERY_RESULT_WAIT_BIT) for its queries to end: a submission on another frame slot must
+   leave it to the slot whose commands recorded it, as the replay tail's segments are left to the tail */
+static void test_slot_owner(void) {
+    reset(0);
+    g_slot = 0;
+    vk_query_reset(0);
+    draw(0, 0, 3);        /* a segment begun on slot 0, in its pass */
+    vk_render_end();      /* the pass ends: the query ended, the range waits for a copy */
+    assert(g_q.copied < g_q.next && !g_in_pass);
+    g_slot = 1;
+    const u64 before = g_q.copied;
+    vk_query_flush(1); /* another slot's submission must not wait for the query */
+    assert(g_q.copied == before);
+    g_slot = 0;
+    vk_query_flush(1); /* the slot that recorded it copies it */
+    assert(g_q.copied == g_q.next);
+}
 /* the predicate batch reads the counts on the GPU: they are copied after its pass end, before its barrier */
 static void test_pred(void) {
     static u32 words[QCH][4]; /* the batches' words: query.c's memcpy of an empty batch from a NULL one is UB */
@@ -373,6 +392,7 @@ int main(void) {
     test_no_report();
     test_half_ring();
     test_pred();
+    test_slot_owner();
     puts("vulkan_query: ok");
     return 0;
 }

@@ -50,6 +50,9 @@ static struct {
     u64 next;   /* segments begun */
     u64 copied; /* segments whose results have their copy recorded */
     int open;   /* the last segment's query is active in the rendering pass */
+    int owner;  /* the frame slot whose commands recorded the segments not copied yet (-1: none). A query's results
+                   are copied with a wait, so only the slot that recorded its begin and end may copy them: another
+                   slot's submission would wait for a query whose end is still being recorded (the replay tail) */
 } g_q;
 typedef struct {
     u32 chan;     /* the channel's id */
@@ -184,6 +187,7 @@ void vk_query_draw(VkCommandBuffer cb, u32 chan, u32 msaa_mode) {
         return;
     }
     u32 at = (u32)(g_q.next % QN);
+    if (g_q.copied == g_q.next) g_q.owner = (int)vk_frame_slot(); /* the slot whose commands hold the new range */
     g_qown[at] = (u8)own;
     g_qmul[at] = (u8)mul;
     rec_CmdBeginQuery(cb, g_qpool, at, g_vk.feat.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
@@ -197,6 +201,11 @@ void vk_query_pass_end(VkCommandBuffer cb) {
 }
 void vk_query_flush(VkCommandBuffer cb) {
     if (g_q.copied == g_q.next) return;
+    /* the copy waits (VK_QUERY_RESULT_WAIT_BIT) for every query in the range to have ended. A query begun in one
+       slot's commands is not ended in another slot's, so a submission on another frame slot must not copy the replay
+       tail's segments: it would wait for an end still being recorded (docs/records/analysis/parallel-replay-design.md,
+       unit 49). That slot's own submission copies them */
+    if (g_q.owner >= 0 && (int)vk_frame_slot() != g_q.owner) return;
     while (g_q.copied < g_q.next) { /* in runs that don't wrap around the ring */
         u32 at = (u32)(g_q.copied % QN), n = QN - at;
         if (n > g_q.next - g_q.copied) n = (u32)(g_q.next - g_q.copied);
@@ -214,6 +223,7 @@ void vk_query_flush(VkCommandBuffer cb) {
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     rec_CmdPipelineBarrier2(cb, &di);
     g_qmark[g_qmark_at++ % QMARKS] = (typeof(g_qmark[0])){vk_submit_number(), g_q.copied};
+    g_q.owner = -1; /* every segment in the range was copied */
 }
 
 /* SNX_ARCEUS_PERF_QUERY=1 (PERF-19, research 05:05, astra 05:1x): a report leaves the counts to the submission's

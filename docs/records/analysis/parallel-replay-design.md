@@ -285,3 +285,35 @@ commands in the frame slot, is the tail slot's own command pool, rings, descript
 Verified as it stands: `ctest` 294/294 (5 skipped) and 75 second village runs of 3318 frames without
 `SNX_ARCEUS_PARALLEL_REPLAY` and 3310 with it, both `faults=0`, `dropped=0`, `missing=0`, `shown=1`, about 1,138,000
 draws over 600 presents, 44.5 and 43.9 FPS, `frame_ms` medians 22.20 and 22.43.
+
+## Unit 49
+
+The tail now records in its own slot on the GPU thread. The bind that unit 48 could not land works once the actual
+cause of the hang is fixed: it was not the tail slot's command pool, rings, descriptor pools or recorder set pools, but
+the occlusion-query result copy.
+
+A `vkCmdCopyQueryPoolResults` with `VK_QUERY_RESULT_WAIT_BIT` (`vk_query_flush`, `gpu/vk/query.c`) waits on the GPU
+until every query in its range has ended. The query state was one global ring: `g_q.next` counts the segments begun,
+`g_q.open` is the last one, and any submission copied all segments not copied yet. With one recording slot that was
+sound, because a submission's `vk_render_end` closed the open pass and its query before the copy, whichever thread
+submitted. With the tail in a second slot, the first chunk is recorded in the frame slot and the tail in slot
+`VK_FRAMES`. A submission on the frame slot (the release or guest thread, or a `vk_frame_check` slice) then copied the
+tail's segments while their `CmdBeginQuery`/`CmdEndQuery` were still being recorded in the tail slot's command buffer,
+and the wait never ended. The submission that hung carried no semaphore wait, the release thread waited for the next
+timeline value, the game thread held `vk_lock` for its gate and the GPU thread blocked on `vk_lock`. Some runs lost the
+device to a TDR. The stuck submission moved between the tail slot and a frame slot because it is whichever slot copied
+the other's open range. A command-buffer trace of the stuck submission showed exactly `CmdCopyQueryPoolResults` and
+`CmdResetQueryPool` after a `CmdBeginQuery`/`CmdEndQuery` pair, which named the mechanism.
+
+The fix makes the copy the recording slot's. `g_q.owner` records the frame slot that recorded the segments not copied
+yet, set when a range begins in `vk_query_draw`. `vk_query_flush` copies the range only on that slot and returns at
+once on any other, whose own submission copies it. `vk_query_report` and `vk_query_room` run inside the recording
+slot's commands, so they still copy. Only the interleaved submissions defer. The bind is landed: `vkr_replay_tail_begin`
+calls `vk_replay_slot_begin` and `vkr_replay_tail_submit` calls `vk_replay_slot_end`.
+
+Verified: `ctest` 294/294 (5 skipped), including a new `vulkan_query` case that checks a range is left to its owner
+slot and copied by it. At the unit 40 script, 75 second village runs gave 3151 frames without
+`SNX_ARCEUS_PARALLEL_REPLAY` and 3164 with it, both `faults=0`, `dropped=0`, `missing=0`, `shown=1`, about 1893 to 1904
+draws a frame, 42.2 and 42.3 FPS. The final shots' mean absolute difference is 0.14. The tail still records and submits
+on the GPU thread, so the frame rate is unchanged. The next step is the worker thread's recorder and thread, which still
+needs the user's go-ahead.
