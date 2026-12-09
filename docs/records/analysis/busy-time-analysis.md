@@ -223,9 +223,22 @@ and waits 28.8%.
 `nvn_measure` for that frame gives `guest_ms=3.039 gpu_ms=24.846 frame_ms median=28.297 p99=31.854 max=38.724`, so the
 GPU work spans nearly the whole frame and the guest CPU is about 3 ms. The GPU pass table shows why the span is long:
 over 353 frames it is `6.56 ms a frame in passes, 27.27 ms from the first pass to the last`. The rest of the span is
-gap time, `10.82 ms` of it in 28216 buffer copies of 3.26 MB (117 bytes a copy), `2.45 ms` in image copies and
-`7.14 ms` in 139947 barriers with no pass between them. The GPU is not short of compute. It is fed about 28000 tiny
-buffer copies and 140000 barriers a frame.
+gap time, `10.82 ms` of it in buffer copies of 3.26 MB a frame, `2.45 ms` in image copies and `7.14 ms` in
+barrier-only gaps.
+
+The counts in that line are window totals, not per-frame values: the milliseconds and megabytes are divided by the
+frame count and the counts were not. `28216` copies and `139947` barriers over 353 frames are about **80 copies and
+396 barriers a frame**, and 3.26 MB over 80 copies is about 41 KB a command, not 117 bytes. The report now prints every
+count a frame. A fresh 60 s run on the same source (`A6040EE4`, three windows) gives `74.4-76.2 copies a frame,
+3.23 MB`, `396.8-397.3 barrier-only gaps a frame`, `333.1 passes a frame with 1.0 draw` on the 64x64 format-76 target
+`0x43ac64000`, `10.48-10.61 ms` in buffer copy gaps and `7.03-7.07 ms` in barrier-only gaps.
+
+The 3.23 MB and 75 commands a frame match the frame's storage results, not a guest copy stream: `wb_outputs=1021` and
+`wb_bytes=3.35 MB` a frame, staged back by `vk_buf_host_barrier` (`buffer.c:899`) in up to 64 regions a command.
+`perf-copies` reports no `dma` and no `owned_base` in the village, so the copies are the runtime's readback of the
+landing data. The barrier-only gaps are the image transitions at the render pass boundaries (`vk_surf_use` in
+`surface.c:137`, recorded through `cmd.c:741`). One 64x64 format-76 target takes 333 one-draw passes a frame, which is
+about 69% of the frame's pass count and the largest single source of those boundaries.
 
 Reading: at this point a CPU-side cut no longer buys a frame. A candidate that recomputed a landing's changed runs
 only when a later composed result met its pages, so a landing with nothing to rebase skips the scan of its bytes, was
@@ -236,7 +249,8 @@ and the frame is limited by the GPU command stream, not the GPU thread's CPU.
 ## Next
 
 The landing gate is the last CPU lever of its size in this scene. The frame is now GPU bound: the GPU timeline is
-27.3 ms for 6.56 ms of passes, and the rest is the 28216 tiny buffer copies and the 139947 barrier-only gaps. The next
-work is the GPU command stream (the copy count and the barrier count), a larger change than the landing fixes. A
-CPU-side cut such as `XXH3` (4.8%) or `render_draw` (4.2%) lowers the busy time but no longer moves the frames in this
-scene.
+26.8 to 27.3 ms for 6.56 ms of passes, and the rest is the staging copy gaps and the barrier-only gaps. The next work
+is the GPU command stream: the 10.5 ms of copy gaps around `vk_buf_host_barrier` and the 7.0 ms of barrier-only gaps,
+of which the 333 one-draw passes on the 64x64 format-76 target are the largest group. Both are larger changes than the
+landing fixes. A CPU-side cut such as `XXH3` (4.8%) or `render_draw` (4.2%) lowers the busy time but no longer moves
+the frames in this scene.

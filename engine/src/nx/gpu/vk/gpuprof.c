@@ -309,21 +309,23 @@ static int key_cmp(const void* a, const void* b) {
 static void gp_report(void) {
     if (g_on <= 0 || !g_frames) return;
     static GpKey sorted[GP_KEYS];
+    const double f = (double)g_frames;
     memcpy(sorted, g_key, sizeof sorted);
     qsort(sorted, GP_KEYS, sizeof *sorted, key_cmp);
-    LOG("vulkan: GPU over %llu frames: %.2f ms a frame in passes, %.2f ms from the first pass to the last, %llu passes "
-        "untimed\n",
-        (unsigned long long)g_frames, (double)g_pass_ns / 1e6 / (double)g_frames,
-        (double)g_span_ns / 1e6 / (double)g_frames, (unsigned long long)g_lost);
+    LOG("vulkan: GPU over %llu frames: %.2f ms a frame in passes, %.2f ms from the first pass to the last, %.1f passes "
+        "untimed a frame\n",
+        (unsigned long long)g_frames, (double)g_pass_ns / 1e6 / f, (double)g_span_ns / 1e6 / f,
+        (double)g_lost / f);
     for (int c = 0; c < 4; c++)
         if (g_gaps[c])
-            LOG("vulkan: GPU   gaps %s: %.2f ms a frame, %llu of them\n", g_gap_name[c],
-                (double)g_gap_ns[c] / 1e6 / (double)g_frames, (unsigned long long)g_gaps[c]);
+            LOG("vulkan: GPU   gaps %s: %.2f ms a frame, %.1f of them a frame\n", g_gap_name[c],
+                (double)g_gap_ns[c] / 1e6 / f, (double)g_gaps[c] / f);
     for (int m = 0; m < 3; m++)
         if (g_mixes[m])
-            LOG("vulkan: GPU     copy gaps %s: %.2f ms a frame, %llu gaps, %llu copies, %.2f MB of buffer copies a frame\n",
-                g_mix_name[m], (double)g_mix_ns[m] / 1e6 / (double)g_frames, (unsigned long long)g_mixes[m],
-                (unsigned long long)g_mix_n[m], (double)g_mix_bytes[m] / 1048576.0 / (double)g_frames);
+            LOG("vulkan: GPU     copy gaps %s: %.2f ms a frame, %.1f gaps a frame, %.1f copies a frame, %.2f MB of "
+                "buffer copies a frame\n",
+                g_mix_name[m], (double)g_mix_ns[m] / 1e6 / f, (double)g_mixes[m] / f, (double)g_mix_n[m] / f,
+                (double)g_mix_bytes[m] / 1048576.0 / f);
     memset(g_mix_ns, 0, sizeof g_mix_ns);
     memset(g_mixes, 0, sizeof g_mixes);
     memset(g_mix_bytes, 0, sizeof g_mix_bytes);
@@ -331,26 +333,23 @@ static void gp_report(void) {
     memset(g_gap_ns, 0, sizeof g_gap_ns);
     memset(g_gaps, 0, sizeof g_gaps);
     for (int i = 0; i < 12 && sorted[i].passes; i++)
-        LOG("vulkan: GPU   %.2f ms a frame: %llu passes, %llu draws, target %llx %ux%u format %u\n",
-            (double)sorted[i].ns / 1e6 / (double)g_frames, (unsigned long long)sorted[i].passes,
-            (unsigned long long)sorted[i].draws, (unsigned long long)sorted[i].gva, sorted[i].w, sorted[i].h,
-            sorted[i].fmt);
-    const double f = (double)g_frames;
+        LOG("vulkan: GPU   %.2f ms a frame: %.1f passes a frame, %.1f draws a frame, target %llx %ux%u format %u\n",
+            (double)sorted[i].ns / 1e6 / f, (double)sorted[i].passes / f, (double)sorted[i].draws / f,
+            (unsigned long long)sorted[i].gva, sorted[i].w, sorted[i].h, sorted[i].fmt);
     LOG("vulkan: GPU   last %.0f ms before a frame's last pass ends: %.2f ms a frame in passes, gaps with "
-        "dispatches %.2f ms (%llu), with copies %.2f (%llu), with barriers only %.2f (%llu), with nothing %.2f (%llu), "
-        "of the gaps %llu across a submission (%.2f ms a frame), the largest gap %.3f ms\n",
-        GP_TAIL_NS / 1e6, (double)g_tail.pass_ns / 1e6 / f, (double)g_tail.gap_ns[0] / 1e6 / f,
-        (unsigned long long)g_tail.gaps[0], (double)g_tail.gap_ns[1] / 1e6 / f, (unsigned long long)g_tail.gaps[1],
-        (double)g_tail.gap_ns[2] / 1e6 / f, (unsigned long long)g_tail.gaps[2], (double)g_tail.gap_ns[3] / 1e6 / f,
-        (unsigned long long)g_tail.gaps[3], (unsigned long long)g_tail.cross, (double)g_tail.cross_ns / 1e6 / f,
+        "dispatches %.2f ms (%.1f), with copies %.2f (%.1f), with barriers only %.2f (%.1f), with nothing %.2f (%.1f), "
+        "of the gaps %.1f across a submission (%.2f ms a frame), the largest gap %.3f ms\n",
+        GP_TAIL_NS / 1e6, (double)g_tail.pass_ns / 1e6 / f, (double)g_tail.gap_ns[0] / 1e6 / f, g_tail.gaps[0] / f,
+        (double)g_tail.gap_ns[1] / 1e6 / f, g_tail.gaps[1] / f, (double)g_tail.gap_ns[2] / 1e6 / f, g_tail.gaps[2] / f,
+        (double)g_tail.gap_ns[3] / 1e6 / f, g_tail.gaps[3] / f, g_tail.cross / f, (double)g_tail.cross_ns / 1e6 / f,
         (double)g_tail.largest / 1e6);
     memcpy(sorted, g_tkey, sizeof sorted);
     qsort(sorted, GP_KEYS, sizeof *sorted, key_cmp);
     for (int i = 0; i < 6 && sorted[i].passes; i++)
-        LOG("vulkan: GPU     last %.0f ms: %.2f ms a frame: %llu passes, %llu draws, target %llx %ux%u format %u\n",
-            GP_TAIL_NS / 1e6, (double)sorted[i].ns / 1e6 / f, (unsigned long long)sorted[i].passes,
-            (unsigned long long)sorted[i].draws, (unsigned long long)sorted[i].gva, sorted[i].w, sorted[i].h,
-            sorted[i].fmt);
+        LOG("vulkan: GPU     last %.0f ms: %.2f ms a frame: %.1f passes a frame, %.1f draws a frame, target %llx %ux%u "
+            "format %u\n",
+            GP_TAIL_NS / 1e6, (double)sorted[i].ns / 1e6 / f, (double)sorted[i].passes / f, (double)sorted[i].draws / f,
+            (unsigned long long)sorted[i].gva, sorted[i].w, sorted[i].h, sorted[i].fmt);
     memset(g_tkey, 0, sizeof g_tkey);
     memset(&g_tail, 0, sizeof g_tail);
     memset(g_key, 0, sizeof g_key);
