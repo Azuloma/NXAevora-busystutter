@@ -478,12 +478,24 @@ staging ring instead. The own-buffer path hashes about 16 MB of pages the write 
 speed), and its 1160 GPU-side checks all answer "no stamped byte in the range", the same answer the byte-record attempt
 already measured neutral (the CPU-page branch then hashes). `draw_last_vertex` and the prefetch are not the cost.
 
+## The descriptor cache's second hash, tried
+
+`desc_set_cached` (`engine/src/nx/gpu/vk/render.c`) keys the per-draw set cache on a 64-bit hash and also computed a
+second, independent 64-bit hash of every write. The first is stored whole and compared in full, and its top 14 bits
+pick the slot, so the second only guards against a first-hash collision. It looked like a small, safe cut: remove the
+second hash and its per-field mixes, keep the same first hash, seed, slot and comparison.
+
+A temporary `stage_set` probe (not committed, 600-frame windows, the same village script) timed the two sets apart on
+one exe pair. With both hashes (old) `vset`/`fset` were 1.19/1.51 and 1.30/1.68 ms a frame (2.70 and 2.98 together);
+with the first hash alone 1.15/1.44 and 1.33/1.70 (2.59 and 3.02 together). The change is inside the noise, about
+0.05 to 0.1 ms a frame, below the half-millisecond the frames resolve. The reason is that `stage_set`'s 3 ms a frame
+is mostly building the `DescWrites`, resolving the textures and `vk_rec_new_set`; the hash is roughly 0.15 ms over
+about 2970 calls a frame, so halving it saves about 0.06 ms. It is not a lever, so the second hash stays.
+
 ## Next
 
-The buffer lookups are at their measured ceiling, so the next lever is the per-draw descriptor sets (about 3.1 ms:
-`fset` 1.8, `vset` 1.3, 2130 new sets a frame) or the transform feedback writable copies (about 3.1 ms: 996 whole
-captures, 2.9 MB). The descriptor cache hashes two independent 64-bit values per write while storing the full first
-one, so the second guards only a 50-bit remainder and its removal is a small, safe cut. The xfb original read is
-0.19 ms a frame and still needs a landing rule for a proven-whole result that does not read `org`. Do not retry: the
-write-record spans, the lock, the landing's scan or store, the one-draw passes, the replay's same-value skips, hashing
-the staging copy, or advancing the write generation on a clean fast-path check. All were measured.
+The descriptor sets are not a lever through the hash, so the next lead is the transform feedback writable copies
+(about 3.1 ms: 996 whole captures, 2.9 MB) and the xfb original read (0.19 ms), which still needs a landing rule for
+a proven-whole result that does not read `org`. Do not retry: the write-record spans, the lock, the landing's scan or
+store, the one-draw passes, the replay's same-value skips, hashing the staging copy, advancing the write generation
+on a clean fast-path check, or cutting the descriptor cache's second hash. All were measured.
