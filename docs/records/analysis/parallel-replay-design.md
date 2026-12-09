@@ -127,3 +127,19 @@ Unit 41 made the first part per slot. `g_rp` and `g_dyn` (`gpu/vk/render.c`) and
 (`g_cb_begun`, `gpu/vk/cmd.c`) are arrays indexed by `vk_frame_slot()`, so the other `VK_FRAMES` slot keeps its own open
 pass and its own kept draws. What is still one per process is the current slot (`g_cur`), the command buffer that
 `vk_cmd` picks and the recorder ring, so a worker still needs its own slot binding and its own recording path.
+
+## Unit 42
+
+The recorder is a `Rec` context (`gpu/vk/record.c`): one 4 MB ring, one recorder thread and one current command buffer,
+selected by the producer through the thread local `t_rec`. `vk_rec_worker_bind` gives a replay worker its own context,
+so its commands never share a write position with the GPU thread's ring, and `g_submit_m` serializes the two recorder
+threads' `vkQueueSubmit2` and `vkQueuePresentKHR`. The frame slot is per thread too: `vk_frame_slot` returns the slot a
+worker binds with `vk_frame_slot_bind`, and every other thread follows `g_cur`, so `vk_cmd`, the staging rings, the
+descriptor pools and `vk_cb_begun` follow the worker. Nothing binds the worker yet: the game still runs one ring and one
+recorder thread, and the run is neutral (43.3 to 44.3 FPS against 44.1 to 44.9 for unit 41 in the same session).
+
+What the worker unit still needs is the thread itself: it binds `(g_cur + VK_FRAMES - 1) % VK_FRAMES` and its recorder,
+replays the second chunk with the copied channel and host, and its submission must be pushed after the first chunk's and
+wait on its timeline value. The submission order is the part the two contexts do not give: `g_submit_m` only keeps the
+queue calls apart. The frame lifecycle (`vk_frame_next`, `vk_frame_check`, the acquire, the present and `g_cur`) stays
+the GPU thread's, so the worker must not call `submit` or advance the slot.

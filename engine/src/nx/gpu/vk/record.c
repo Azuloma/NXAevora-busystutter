@@ -36,138 +36,159 @@ typedef struct {
 #define REC_CAP     (4ull << 20)
 #define REC_PUBLISH (32ull << 10)
 
-static u8* g_ring;
-static int g_rec = -1; /* recording on the thread: 1, at once: 0, not decided yet: -1 */
-static VkCommandBuffer g_rec_cb;
-/* written by the producer: the end of what it has added, and the consumer: the end of what it has made */
-static u64 g_head;
-static char g_pad0[64];
-static u64 g_tail;
-static char g_pad1[64];
-static int g_sleep; /* the consumer waits on g_cv for more */
-static PMutex g_m;
-static PCond g_cv;
+/* One recorder: a ring, its thread and the command buffer it records. The GPU thread has one, and a replay worker
+   the other, so two producers never share a write position (docs/records/analysis/parallel-replay-design.md). */
+typedef struct {
+    u64 head; /* the end the producer has published; the consumer reads it */
+    char pad0[64];
+    u64 tail; /* the end the consumer has made; the producer reads it */
+    char pad1[64];
+    u64 pending, published; /* the producer's own */
+    char pad2[64];
+    int sleep; /* the consumer waits on cv for more */
+    PMutex m;
+    PCond cv;
+    VkCommandBuffer cb; /* the command buffer it is recording */
+    u8* ring;
+    int rec; /* recording on the thread: 1, at once: 0, not decided yet: -1 */
+} Rec;
+static Rec g_rec_gpu = {.rec = -1}, g_rec_worker = {.rec = -1}; /* -1: not decided yet */
+/* the calling producer's recorder: the GPU thread's until a worker binds its own (vk_rec_worker_bind) */
+static _Thread_local Rec* t_rec = &g_rec_gpu;
 
 static void rec_thread(void* arg) {
+    Rec* const r = arg;
     u64 tail = 0;
-    (void)arg;
     SNX_THREAD_NAME("Vulkan recorder");
-    (void)g_pad0;
-    (void)g_pad1;
+    (void)r->pad0;
+    (void)r->pad1;
+    (void)r->pad2;
     SNX_THREAD_NAME("vk record");
     if (g_settings.profiler) plat_prof_label_self("Vulkan recorder");
     for (;;) {
-        u64 head = __atomic_load_n(&g_head, __ATOMIC_ACQUIRE);
+        u64 head = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
         /* nothing more yet: sleep until the producer publishes (REC_PUBLISH). It spun 4000 pauses first, which with
            a publish every 4 KiB kept it from sleeping at all: a host core spent on waiting (0.8 of one in Tears of
            the Kingdom, 0.26 with this) */
         if (head == tail) {
-            pm_lock(&g_m);
-            __atomic_store_n(&g_sleep, 1, __ATOMIC_SEQ_CST);
-            while ((head = __atomic_load_n(&g_head, __ATOMIC_SEQ_CST)) == tail) pc_wait(&g_cv, &g_m, -1);
-            __atomic_store_n(&g_sleep, 0, __ATOMIC_RELAXED);
-            pm_unlock(&g_m);
+            pm_lock(&r->m);
+            __atomic_store_n(&r->sleep, 1, __ATOMIC_SEQ_CST);
+            while ((head = __atomic_load_n(&r->head, __ATOMIC_SEQ_CST)) == tail) pc_wait(&r->cv, &r->m, -1);
+            __atomic_store_n(&r->sleep, 0, __ATOMIC_RELAXED);
+            pm_unlock(&r->m);
         }
         perf_thread_sample(PTH_RECORDER); /* PERF-31, with SNX_ARCEUS_PERF_PROBES */
         u64 records __attribute__((unused)) = 0; /* the zone's value; only the profiler reads it */
         SNX_ZONE(z_rec, "vk record");
         while (tail != head) {
-            const RecHdr* h = (const RecHdr*)(g_ring + (tail & (REC_CAP - 1)));
+            const RecHdr* h = (const RecHdr*)(r->ring + (tail & (REC_CAP - 1)));
             if (h->fn) h->fn(h + 1);
             tail += h->size;
             records++;
         }
         SNX_ZONE_VALUE(z_rec, records);
         SNX_ZONE_END(z_rec);
-        __atomic_store_n(&g_tail, tail, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->tail, tail, __ATOMIC_RELEASE);
     }
 }
 
-static int rec_enabled(void) {
-    if (g_rec < 0) {
-        g_rec = g_settings.vulkan_recording_thread;
-        if (g_rec) {
-            g_ring = malloc(REC_CAP);
-            pm_init(&g_m);
-            pc_init(&g_cv);
-            if (!g_ring || plat_thread(rec_thread, NULL, (size_t)1 << 20)) {
+static int rec_enabled(Rec* r) {
+    if (r->rec < 0) {
+        r->rec = g_settings.vulkan_recording_thread;
+        if (r->rec) {
+            r->ring = malloc(REC_CAP);
+            pm_init(&r->m);
+            pc_init(&r->cv);
+            if (!r->ring || plat_thread(rec_thread, r, (size_t)1 << 20)) {
                 char why[256];
                 WARN("vulkan: could not start the command recording thread (%s): recording on the GPU thread\n",
                      snx_os_error(why, sizeof why));
-                free(g_ring);
-                g_ring = NULL;
-                g_rec = 0;
+                free(r->ring);
+                r->ring = NULL;
+                r->rec = 0;
             }
         }
     }
-    return g_rec;
+    return r->rec;
 }
 
-void vk_rec_init(void) { rec_enabled(); }
-int vk_rec_threaded(void) { return g_rec > 0; }
+void vk_rec_init(void) { rec_enabled(&g_rec_gpu); }
+int vk_rec_threaded(void) { return g_rec_gpu.rec > 0; }
 u64 vk_rec_behind(void) {
-    return g_rec > 0 ? __atomic_load_n(&g_head, __ATOMIC_ACQUIRE) - __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) : 0;
+    return g_rec_gpu.rec > 0 ? __atomic_load_n(&g_rec_gpu.head, __ATOMIC_ACQUIRE) -
+                                   __atomic_load_n(&g_rec_gpu.tail, __ATOMIC_ACQUIRE)
+                             : 0;
+}
+/* The replay worker's own recorder, for the other frame slot. Its commands then leave the GPU thread's ring alone.
+   The queue calls of the two are serialized by g_submit_m. Their stream order is the next unit's. */
+void vk_rec_worker_bind(void) {
+    t_rec = &g_rec_worker;
+    rec_enabled(t_rec);
 }
 
-/* a command for cb goes through the ring */
-static int rec_on(VkCommandBuffer cb) { return cb == g_rec_cb && g_rec > 0; }
+/* a command for cb goes through the calling producer's ring */
+static int rec_on(VkCommandBuffer cb) { return cb == t_rec->cb && t_rec->rec > 0; }
 
 static void wake(void) {
-    if (__atomic_load_n(&g_sleep, __ATOMIC_SEQ_CST)) {
-        pm_lock(&g_m);
-        pc_signal(&g_cv);
-        pm_unlock(&g_m);
+    Rec* const r = t_rec;
+    if (__atomic_load_n(&r->sleep, __ATOMIC_SEQ_CST)) {
+        pm_lock(&r->m);
+        pc_signal(&r->cv);
+        pm_unlock(&r->m);
     }
 }
 
-/* What the producer has added (g_pending) is published to the consumer (g_head) REC_PUBLISH bytes at a time, and at
+/* What the producer has added (pending) is published to the consumer (head) REC_PUBLISH bytes at a time, and at
    once for a submission or a drain: until something waits for the commands, it doesn't matter when they are
    recorded. Each publish is a locked store (with the wake-up check it has to be ordered with), and wakes a sleeping
    consumer: a batch of 32 KiB lets it record a while and sleep again, not wake for every few draws */
-static u64 g_pending, g_published;
 static void publish(void) {
-    g_published = g_pending;
-    __atomic_store_n(&g_head, g_pending, __ATOMIC_SEQ_CST);
+    Rec* const r = t_rec;
+    r->published = r->pending;
+    __atomic_store_n(&r->head, r->pending, __ATOMIC_SEQ_CST);
     wake();
 }
 /* room for a packet of size bytes of arguments, filled in and then made known by rec_commit */
 static void* rec_push(RecFn fn, u64 size) {
-    u64 need = (sizeof(RecHdr) + size + 15) & ~15ull, at = g_pending & (REC_CAP - 1), full = 0;
+    Rec* const r = t_rec;
+    u64 need = (sizeof(RecHdr) + size + 15) & ~15ull, at = r->pending & (REC_CAP - 1), full = 0;
     if (at + need > REC_CAP) { /* the packet doesn't fit before the end: the rest is skipped */
         u64 skip = REC_CAP - at;
-        while (g_pending + skip - __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) > REC_CAP) {
+        while (r->pending + skip - __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE) > REC_CAP) {
             if (!full && g_perf_times) full = plat_ns();
             publish();
             plat_yield();
         }
-        RecHdr* s = (RecHdr*)(g_ring + at);
+        RecHdr* s = (RecHdr*)(r->ring + at);
         s->fn = NULL;
         s->size = skip;
-        g_pending += skip;
+        r->pending += skip;
         at = 0;
     }
-    while (g_pending + need - __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) > REC_CAP) {
+    while (r->pending + need - __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE) > REC_CAP) {
         if (!full && g_perf_times) full = plat_ns();
         publish();
         plat_yield();
     }
     if (full && gpu_on_gpu_thread()) perf_time_add(&g_perf, PT_REC_FULL, plat_ns() - full);
-    RecHdr* h = (RecHdr*)(g_ring + at);
+    RecHdr* h = (RecHdr*)(r->ring + at);
     h->fn = fn;
     h->size = need;
-    g_pending += need;
+    r->pending += need;
     return h + 1;
 }
 static void rec_commit(void) {
-    if (g_pending - g_published >= REC_PUBLISH) publish();
+    Rec* const r = t_rec;
+    if (r->pending - r->published >= REC_PUBLISH) publish();
 }
 
 void vk_rec_sync(void) {
-    if (g_rec <= 0) return;
+    Rec* const r = t_rec;
+    if (r->rec <= 0) return;
     vk_lock(); /* no command is added meanwhile */
     publish();
     const u64 t0 = g_perf_times && gpu_on_gpu_thread() ? plat_ns() : 0;
-    while (__atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) != g_pending) plat_yield();
+    while (__atomic_load_n(&r->tail, __ATOMIC_ACQUIRE) != r->pending) plat_yield();
     if (t0) perf_time_add(&g_perf, PT_REC_SYNC, plat_ns() - t0);
     vk_unlock();
 }
@@ -183,6 +204,8 @@ void vk_rec_queue(VkQueue q) {
    before that signal, so whoever reads the timeline and then this sees it. */
 static u32 g_submit_failed;
 int vk_rec_submit_failed(void) { return (int)__atomic_load_n(&g_submit_failed, __ATOMIC_ACQUIRE); }
+/* The graphics queue's calls: one recorder thread today, and a worker's too once it records (vk_rec_worker_bind) */
+static PMutex g_submit_m = PMUTEX_INIT;
 /* set under vk_lock before vk_rec_direct returns UNKNOWN: no command buffer is submitted after it */
 static int g_rec_unknown;
 int vk_rec_unknown(void) { return __atomic_load_n(&g_rec_unknown, __ATOMIC_ACQUIRE); }
@@ -195,8 +218,8 @@ static void begin_run(const void* p) {
     if (!VK_OK(vkBeginCommandBuffer(*(const VkCommandBuffer*)p, &bi))) vk_rec_mark_failed();
 }
 void vk_rec_begin(VkCommandBuffer cb) {
-    g_rec_cb = cb;
-    if (!rec_enabled()) {
+    t_rec->cb = cb;
+    if (!rec_enabled(t_rec)) {
         begin_run(&cb);
         return;
     }
@@ -226,7 +249,9 @@ static void submit_run(const void* p) {
                         .pSignalSemaphoreInfos = x->s};
     vk_wait_foreground();
     const u64 q0 = g_perf_probes ? plat_ns() : 0;
+    pm_lock(&g_submit_m); /* a worker's recorder thread uses the same queue */
     VkResult r = vkQueueSubmit2(g_vk.gfx, 1, &si, VK_NULL_HANDLE);
+    pm_unlock(&g_submit_m);
     if (q0) perf_wait_note(PW_SUBMIT, NULL, plat_ns() - q0);
     if (g_perf_times) { /* the graphics timeline's value */
         const u64 now = plat_ns();
@@ -252,8 +277,8 @@ void vk_rec_submit(VkCommandBuffer cb, const VkSemaphoreSubmitInfo* w, u32 nw, c
     Submit x = {.cb = cb, .nw = nw, .ns = ns, .timeline = s[0].semaphore, .value = s[0].value};
     memcpy(x.w, w, nw * sizeof *w);
     memcpy(x.s, s, ns * sizeof *s);
-    g_rec_cb = VK_NULL_HANDLE;
-    if (!rec_enabled()) {
+    t_rec->cb = VK_NULL_HANDLE;
+    if (!rec_enabled(t_rec)) {
         submit_run(&x);
         return;
     }
@@ -266,7 +291,7 @@ static PMutex g_wsi_mutex = PMUTEX_INIT;
 static u64 g_wsi_present_end; /* producer-owned end of the most recent present packet */
 
 int vk_wsi_present_pending(void) {
-    return __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) < g_wsi_present_end;
+    return __atomic_load_n(&g_rec_gpu.tail, __ATOMIC_ACQUIRE) < g_wsi_present_end;
 }
 
 int vk_wsi_acquire_locked(int game, VkSemaphore acq, u32* idx, VkResult* result) {
@@ -288,11 +313,11 @@ int vk_wsi_acquire_locked(int game, VkSemaphore acq, u32* idx, VkResult* result)
 int vk_rec_direct(VkCommandBuffer cb, VkRecBefore before, VkRecDirect direct, void* user) {
     int r = VK_REC_DIRECT_NO_BUFFER;
     vk_lock();
-    if (cb != VK_NULL_HANDLE && cb == g_rec_cb) {
+    if (cb != VK_NULL_HANDLE && cb == t_rec->cb) {
         if (before) before(cb, user);
         vk_rec_sync();
         /* once a begin, an end or a submission has failed, what cb holds does not run as recorded */
-        if (cb != g_rec_cb) r = VK_REC_DIRECT_NO_BUFFER;
+        if (cb != t_rec->cb) r = VK_REC_DIRECT_NO_BUFFER;
         else if (vk_rec_submit_failed()) r = VK_REC_DIRECT_FAILED;
         else {
             const int answer = direct(cb, user);
@@ -325,7 +350,9 @@ static VkResult present_run(const Present* x) {
                            .pImageIndices = &x->idx};
     SNX_ZONE(z_queue_present, "vkQueuePresentKHR");
     if (g_vk_wsi_lock) pm_lock(&g_wsi_mutex);
+    pm_lock(&g_submit_m);
     VkResult r = vkQueuePresentKHR(g_vk.gfx, &pi);
+    pm_unlock(&g_submit_m);
     if (g_vk_wsi_lock) pm_unlock(&g_wsi_mutex);
     return r;
 }
@@ -335,14 +362,14 @@ static void present_queued(const void* p) {
 }
 VkResult vk_rec_present(VkSwapchainKHR sc, u32 idx, VkSemaphore wait) {
     Present x = {sc, wait, idx};
-    if (g_rec <= 0) return present_run(&x);
+    if (g_rec_gpu.rec <= 0) return present_run(&x);
     *(Present*)rec_push(present_queued, sizeof x) = x;
-    if (g_vk_wsi_lock) g_wsi_present_end = g_pending;
+    if (g_vk_wsi_lock) g_wsi_present_end = g_rec_gpu.pending;
     publish();
     return vk_rec_present_result();
 }
 VkResult vk_rec_present_result(void) {
-    return g_rec > 0 ? __atomic_exchange_n(&g_present_result, VK_SUCCESS, __ATOMIC_ACQ_REL) : VK_SUCCESS;
+    return g_rec_gpu.rec > 0 ? __atomic_exchange_n(&g_present_result, VK_SUCCESS, __ATOMIC_ACQ_REL) : VK_SUCCESS;
 }
 
 /* ------------------------------------------------------------ commands of scalar arguments */
@@ -1067,7 +1094,7 @@ static void frame_reset_run(const void* p) {
 }
 void vk_rec_frame_reset(u32 slot) {
     g_frame_sets[slot] = 0;
-    if (g_rec <= 0) return;
+    if (t_rec->rec <= 0) return;
     *(u32*)rec_push(frame_reset_run, sizeof slot) = slot;
     rec_commit();
 }
@@ -1130,7 +1157,7 @@ VkDescriptorSet vk_rec_new_set(VkDescriptorSetLayout layout, u32 n, const VkWrit
         size += REC_AL(write_info_size(&w[i]));
         chained |= w[i].pNext != NULL;
     }
-    if (g_rec <= 0 || chained) { /* allocated and written here, from the frame's own pools */
+    if (t_rec->rec <= 0 || chained) { /* allocated and written here, from the frame's own pools */
         VkDescriptorSet set = vk_desc_alloc(layout);
         VkWriteDescriptorSet c[SNX_VKB_END];
         if (!set || n > SNX_VKB_END) return VK_NULL_HANDLE;

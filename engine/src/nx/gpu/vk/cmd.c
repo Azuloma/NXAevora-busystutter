@@ -71,6 +71,8 @@ typedef struct {
 static Frame g_fr[VK_FRAMES];
 static u64 g_dead_bytes; /* every frame's dead_bytes */
 static u32 g_cur;
+/* A replay worker records the other slot: it binds the slot on its own thread. Every other thread follows g_cur */
+static _Thread_local int t_slot = -1;
 static u32 g_cb_begun[VK_FRAMES]; /* command buffers begun in each slot, so a command buffer's state is told from an earlier one's */
 static u64 g_frame_id;
 /* SNX_ARCEUS_PERF_TIMES (PERF-25): the submission at which each recent frame's slot was reused, its rings with it */
@@ -344,7 +346,7 @@ static void frame_recycle(Frame* f) {
 }
 
 VkCommandBuffer vk_cmd(void) {
-    Frame* f = &g_fr[g_cur];
+    Frame* f = &g_fr[vk_frame_slot()];
     if (!f->recording) {
         if (f->fresh) frame_recycle(f);
         if (f->icb == f->ncb) {
@@ -363,7 +365,7 @@ VkCommandBuffer vk_cmd(void) {
         }
         vk_rec_begin(f->cbs[f->icb]);
         f->recording = 1;
-        g_cb_begun[g_cur]++;
+        g_cb_begun[vk_frame_slot()]++;
     }
     return f->cbs[f->icb];
 }
@@ -452,7 +454,7 @@ static u8* stage_alloc(u64 size, u64 align, VkBuffer* buf, u64* off, VmaAllocati
 	Frame* f;
 
 	vk_cmd(); /* completion of the slot's previous use precedes any reuse */
-	f = &g_fr[g_cur];
+	f = &g_fr[vk_frame_slot()];
 	return ring_alloc(f, output ? &f->output : &f->stage, size, align,
 		VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
 		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
@@ -485,7 +487,8 @@ u8* vk_stage_upload(u64 size, u64 align, VkBuffer* buf, u64* off)
 u8* vk_stage_back(u64 size, VkBuffer* buf, u64* off, VmaAllocation* mem) {
     vk_cmd();
     /* storage: render targets are swizzled into it (vk/blocklinear.c) */
-    return ring_alloc(&g_fr[g_cur], &g_fr[g_cur].back, size, g_vk.props.limits.nonCoherentAtomSize,
+    Frame* f = &g_fr[vk_frame_slot()];
+    return ring_alloc(f, &f->back, size, g_vk.props.limits.nonCoherentAtomSize,
                       VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                       VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, 0, buf, off, mem);
 }
@@ -614,7 +617,7 @@ u64 vk_submit_done(void) {
     if (g_gsem) VK_OK(vkGetSemaphoreCounterValue(g_vk.dev, g_gsem, &done));
     return done;
 }
-u32 vk_cb_begun(void) { return g_cb_begun[g_cur]; }
+u32 vk_cb_begun(void) { return g_cb_begun[vk_frame_slot()]; }
 u64 vk_last_submit(void) { return g_gval; }
 void vk_submit_progress(u64* submitted, u64* done) {
     *submitted = __atomic_load_n(&g_gval, __ATOMIC_RELAXED);
@@ -634,7 +637,8 @@ void vk_frame_hold(u64 frame_id) {
     if (frame_id + 1 != g_frame_id) return; /* this frame's own rings, or an older frame's, landed when reused */
     g_fr[(g_cur + VK_FRAMES - 1) % VK_FRAMES].hold = vk_submit_number();
 }
-u32 vk_frame_slot(void) { return g_cur; }
+u32 vk_frame_slot(void) { return t_slot < 0 ? g_cur : (u32)t_slot; }
+void vk_frame_slot_bind(u32 slot) { t_slot = (int)slot; }
 int vk_frame_freed(u64 frame, u64* submit) {
     if (g_freed[frame % 8].frame != frame || !g_freed[frame % 8].submit) return 0;
     *submit = g_freed[frame % 8].submit;
@@ -686,7 +690,7 @@ static u32 desc_alloc_n(Frame* f, VkDescriptorSetLayout layout, VkDescriptorSet*
 }
 VkDescriptorSet vk_desc_alloc(VkDescriptorSetLayout layout) {
     vk_cmd(); /* the pools are reset when the frame starts */
-    Frame* f = &g_fr[g_cur];
+    Frame* f = &g_fr[vk_frame_slot()];
     int i = 0;
     while (i < SPARE_LAYOUTS && f->spare[i].layout && f->spare[i].layout != layout) i++;
     if (i == SPARE_LAYOUTS) { /* more layouts than kept: one at a time */

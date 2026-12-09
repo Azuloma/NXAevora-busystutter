@@ -248,7 +248,8 @@ void vk_barrier_layers(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspec
 /* a descriptor set from the current frame's pools, freed when the frame is reused */
 VkDescriptorSet vk_desc_alloc(VkDescriptorSetLayout layout);
 VkDescriptorPool vk_desc_pool_new(void); /* a pool for 1024 sets of the stage layouts */
-u32 vk_frame_slot(void);                 /* the frame slot being recorded */
+u32 vk_frame_slot(void); /* the frame slot being recorded: the worker's while it has one bound on its thread */
+void vk_frame_slot_bind(u32 slot); /* a replay worker records this slot on its own thread */
 /* a descriptor pool's sizes (VK_POOL_TYPES entries) for `sets` sets of the stage layouts (gpu/vk/pipeline.c) */
 #define VK_POOL_TYPES 6 /* descriptor types in a set: uniform, storage buffers, textures, images, texel buffers, dynamic
                            uniform buffers (the constant buffers, gpu/vk/pipeline.c binding_type) */
@@ -277,6 +278,9 @@ extern u32 g_vk_epoch, g_vk_present;
 /* record.c: the frame's command buffer is recorded on a thread of its own. rec_Cmd* take vkCmd*'s arguments and
    record into that command buffer from the ring, or into any other one at once */
 void vk_rec_init(void);
+/* The replay worker's recorder: its own ring and thread, so its commands leave the GPU thread's ring alone. Its
+   timeline order against the GPU thread's is still the next unit's (parallel-replay-design.md) */
+void vk_rec_worker_bind(void);
 int vk_rec_threaded(void); /* the frame's commands go through the recording thread */
 u64 vk_rec_behind(void); /* bytes of commands handed to the recording thread and not recorded yet (any thread) */
 void vk_rec_begin(VkCommandBuffer cb); /* begins cb, the frame's command buffer from now on */
