@@ -246,11 +246,37 @@ measured and reverted. Three 50 s runs gave the same frames as the committed bui
 1968, 1978), and the probe took only 0.13 ms off the GPU thread's landing wait. The scan is needed for most landings,
 and the frame is limited by the GPU command stream, not the GPU thread's CPU.
 
+## The gaps across a submission
+
+The pass table now also says which of its gaps lie across two submissions. A gap inside one submission is work the
+runtime already queued, so the GPU is executing it. A gap across two can be the GPU waiting for the next submission
+to be recorded, and that is the CPU's pacing, not the GPU's work.
+
+The steady village (`d57eb535` plus the split, 60 s, three windows): `6.49-6.94 ms` a frame in passes and a
+`25.86-26.10 ms` span. The copy gaps are `12.11-12.54 ms` a frame, of which **`9.48-9.93 ms` across a submission**
+(11.0-11.4 gaps). The rest is the `2.46 ms` of image copies. The barrier-only gaps are `6.58-6.74 ms`, of which
+**`5.88-6.05 ms` across a submission** (9.4-9.6 gaps). The 387 within-submission barriers are `0.70 ms` together.
+So about `15.8 ms` of the `19.6 ms` of gap time is the GPU waiting between submissions. The `profile.txt` from the
+same build has the GPU thread `71.8%` busy (runtime 56.8%, host 15.0%) and `28.2%` waiting, about `20 ms` of work a
+frame against `6.5 ms` of GPU passes.
+
+Reading: the frame is paced by the GPU thread's recording, not by the GPU. The thread records about 27 slices of
+1 ms a frame (`perf-times` `sub_slice=27.1`), and the GPU runs each slice at once and waits for the next. The gap
+time that "The frame after the gate" read as GPU work is mostly this wait, so the earlier "GPU bound" reading was
+wrong. The 333 one-draw passes on the 64x64 format-76 target are real but not the cost: the pass census shows one
+logical pass of six `64x64` `R16_SFLOAT` targets with 333 draws, and each draw captures transform feedback, which
+Vulkan forbids inside a render pass, so `vk_render_end` ends the pass after each capture (`render.c`, the transform
+feedback path). Those 333 restarts are within one submission and cost the `0.70 ms` of within-submission barriers.
+
 ## Next
 
-The landing gate is the last CPU lever of its size in this scene. The frame is now GPU bound: the GPU timeline is
-26.8 to 27.3 ms for 6.56 ms of passes, and the rest is the staging copy gaps and the barrier-only gaps. The next work
-is the GPU command stream: the 10.5 ms of copy gaps around `vk_buf_host_barrier` and the 7.0 ms of barrier-only gaps,
-of which the 333 one-draw passes on the 64x64 format-76 target are the largest group. Both are larger changes than the
-landing fixes. A CPU-side cut such as `XXH3` (4.8%) or `render_draw` (4.2%) lowers the busy time but no longer moves
-the frames in this scene.
+The lever is the GPU thread's recording, not the GPU command stream. The top of the `profile.txt` is spread
+(`XXH3_scrambleAcc_sse2` 5.3%, `render_draw` 4.5%, then `method_acts`, `bind_word`, `desc_set_cached`,
+`mem_mapped_run`, `unlocked_note`, `write_pages_since`, `buf_get`, each 1 to 2%), so a cut must be measured on the
+GPU thread's busy share, not guessed. The cross-submission copy gaps point at the per-submission storage-result
+staging (`vk_buf_host_barrier`) and the `6.1 ms` the GPU thread waits for the release thread's lock
+(`perf-times` `[vk_lock, which another thread holds]=6.090`). Candidate levers to measure next, one at a time: the
+release thread's remaining `vk_lock` hold (the prepare and post-store table work), the per-draw replay and buffer
+lookup (`buf_get`, `XXH3`, `mem_mapped_run`), and the 1 ms submission slice now that the frame is known to be CPU
+paced. Do not work on the 333 one-draw passes or the GPU stream: they are within one submission and cost under 1 ms.
+

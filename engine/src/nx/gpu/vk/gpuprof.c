@@ -50,10 +50,13 @@ static u64 g_draws_at_begin;
    GPU waiting for the next submission or a semaphore) */
 static const char* const g_gap_name[4] = {"with dispatches", "with copies", "with barriers only", "with nothing"};
 static u64 g_gap_ns[4], g_gaps[4];
+/* the same gaps whose two passes are in different submissions: the GPU may be waiting for the next one's recording */
+static u64 g_gap_cross_ns[4], g_gap_cross[4];
 static u64 g_x_at_end, g_b_at_end, g_d_at_end, g_k_at_end[3], g_bytes_at_end;
 /* the copy gaps by their mix: buffer copies only, with buffer-image copies, with image copies or blits */
 static const char* const g_mix_name[3] = {"buffer copies only", "with buffer-image copies", "with image copies"};
 static u64 g_mix_ns[3], g_mixes[3], g_mix_bytes[3], g_mix_n[3];
+static u64 g_mix_cross_ns[3], g_mix_cross[3];
 static int g_in_pass;
 /* the last GP_TAIL_NS before a frame's last pass ends, on the GPU's clock (PERF-15, research 22:50): the time in passes
    by target, in the gaps by kind, the gaps whose two passes are in different submissions and the largest gap */
@@ -264,14 +267,23 @@ void vk_gpuprof_frame_done(u32 slot) {
         const GpPass* p = &g->pass[i / 2];
         int c = p->dispatches ? 0 : p->xfers ? 1 : p->barriers ? 2 : 3;
         u64 gns = (u64)((double)(ts[i] - ts[i - 1]) * period);
+        int cross = p->sub != g->pass[i / 2 - 1].sub;
         g_gap_ns[c] += gns;
         g_gaps[c]++;
+        if (cross) {
+            g_gap_cross_ns[c] += gns;
+            g_gap_cross[c]++;
+        }
         if (c == 1) {
             int m = p->kind[2] ? 2 : p->kind[1] ? 1 : 0;
             g_mix_ns[m] += gns;
             g_mixes[m]++;
             g_mix_bytes[m] += p->bytes;
             g_mix_n[m] += p->kind[0] + p->kind[1] + p->kind[2];
+            if (cross) {
+                g_mix_cross_ns[m] += gns;
+                g_mix_cross[m]++;
+            }
         }
     }
     g_span_ns += (u64)((double)(ts[g->used - 1] - ts[0]) * period);
@@ -326,12 +338,24 @@ static void gp_report(void) {
                 "buffer copies a frame\n",
                 g_mix_name[m], (double)g_mix_ns[m] / 1e6 / f, (double)g_mixes[m] / f, (double)g_mix_n[m] / f,
                 (double)g_mix_bytes[m] / 1048576.0 / f);
+    for (int c = 0; c < 4; c++)
+        if (g_gap_cross[c])
+            LOG("vulkan: GPU   gaps across a submission %s: %.2f ms a frame, %.1f of them a frame\n",
+                g_gap_name[c], (double)g_gap_cross_ns[c] / 1e6 / f, (double)g_gap_cross[c] / f);
+    for (int m = 0; m < 3; m++)
+        if (g_mix_cross[m])
+            LOG("vulkan: GPU     copy gaps across a submission %s: %.2f ms a frame, %.1f gaps a frame\n",
+                g_mix_name[m], (double)g_mix_cross_ns[m] / 1e6 / f, (double)g_mix_cross[m] / f);
     memset(g_mix_ns, 0, sizeof g_mix_ns);
     memset(g_mixes, 0, sizeof g_mixes);
     memset(g_mix_bytes, 0, sizeof g_mix_bytes);
     memset(g_mix_n, 0, sizeof g_mix_n);
+    memset(g_mix_cross_ns, 0, sizeof g_mix_cross_ns);
+    memset(g_mix_cross, 0, sizeof g_mix_cross);
     memset(g_gap_ns, 0, sizeof g_gap_ns);
     memset(g_gaps, 0, sizeof g_gaps);
+    memset(g_gap_cross_ns, 0, sizeof g_gap_cross_ns);
+    memset(g_gap_cross, 0, sizeof g_gap_cross);
     for (int i = 0; i < 12 && sorted[i].passes; i++)
         LOG("vulkan: GPU   %.2f ms a frame: %.1f passes a frame, %.1f draws a frame, target %llx %ux%u format %u\n",
             (double)sorted[i].ns / 1e6 / f, (double)sorted[i].passes / f, (double)sorted[i].draws / f,
