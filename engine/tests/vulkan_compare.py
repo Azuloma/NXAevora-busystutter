@@ -107,6 +107,7 @@ static void vk_rt_before_write(u64 a, u64 n) {
     if (nested) nested();
 }
 static void gpu_mem_written_shader(u64 a, u64 n) { note(2, a, n); }
+static void gpu_mem_written_result(u64 a, u64 n) { note(2, a, n); }
 static void gpu_mem_landed(u64 a, u64 n) { (void)a, (void)n; }
 /* the landing gate (release.c) is off here: the copied landing keeps vk_lock around its store, as this test always
    has, so the store, the rebases and the guest bytes are compared without a second thread to wait on */
@@ -148,6 +149,7 @@ static u64 vk_frame_id(void) { return 1; }
 static u64 vk_submit_number(void) { return 1; }
 static u64 gpu_mem_generation(void) { return 1; }
 static int gpu_mem_dirty_since(u64 since, u64 a, u64 sz) { (void)since, (void)a, (void)sz; return 0; }
+static int gpu_mem_dirty_since_foreign(u64 since, u64 a, u64 sz) { (void)since, (void)a, (void)sz; return 0; }
 static u32 vk_ww_now(void) { return 1; }
 static void out_pages(void* o, int d) { (void)o, (void)d; }
 /* GPU addresses are guest addresses, but for the pages check_src unmaps */
@@ -677,6 +679,28 @@ static void check_half_land_head(void) {
     printf("vulkan_compare: half-landed frame, head removed first\n");
     free_owned();
 }
+/* a whole result lands in the compare mode too: its own store is not the changed-run pass (buffer.c) */
+static GfxOut* whole_result(u64 addr, u32 size, u64 frame) {
+    GfxOut* o = half_result(addr, size, frame);
+    o->whole = 1;
+    memset(o->ptr, 0x5a, size);
+    memset(o->org, 0, size); /* no original bytes: the whole landing never reads them */
+    return o;
+}
+static void check_whole_land(void) {
+    half_setup(); /* g_perf_compare = 2 */
+    const u64 addr = 0x3000;
+    GfxOut* o = whole_result(addr, 4096 + 32, 3); /* two pages */
+    memset(guest + addr, 0x11, o->size);
+    half_commit(o);
+    assert(vk_buf_frame_land_one(3) == 1);
+    assert(!g_out && !g_gfx_any);
+    for (u32 i = 0; i < o->size; i++) assert(guest[addr + i] == 0x5a);
+    assert(vk_buf_frame_land_one(3) == 0);
+    g_perf_compare = 0;
+    printf("vulkan_compare: a whole result lands in the compare mode too\n");
+    free_owned();
+}
 /* the same, but the removal that leaves a half frame is g_out_tail's: a result of another frame before it */
 static void check_half_land_tail(void) {
     half_setup();
@@ -721,6 +745,7 @@ int main(void) {
     check_abort();
     check_half_land_head();
     check_half_land_tail();
+    check_whole_land();
     printf("vulkan_compare: all checks passed\n");
     return 0;
 }

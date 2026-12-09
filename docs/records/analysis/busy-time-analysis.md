@@ -519,14 +519,41 @@ from 4.660 to 2.808 ms. The plain path's original and staging steps together fel
 and 38.1-38.9 (2423, 2418 and 2423) for a build of the same source without it. The largest gain is the release
 thread's landing, which the guest waits for at its sync point.
 
+## The whole landing's store, and a composed whole capture
+
+The default landing mode is `SNX_ARCEUS_PERF_COMPARE=2`. Its branch filled a whole result's changed runs from the
+result's whole span and then skipped every store: only the non-whole branch called `vk_write_changed_found`. So with
+the experiment set the game runs with, a proven-whole capture never reached guest memory, and the previous section's
+store step (2.785 to 1.607 ms) and frame rate compared that skip against the old compare landing. The store is back:
+`vk_buf_frame_land_one` sends a whole result through `vk_write_changed_whole` in both modes. On one exe pair built in
+this session the restored store put `wc_bytes` at 1732.6 KB a frame against 748.4 KB with the skip, and the release
+thread's write step at 4.088 ms against 1.272. The whole store writes the clean pages whole (about 2.8 MB a frame)
+instead of the changed bytes (about 1.7 MB), so it is not cheaper than the old compare, and the quiet runs below show
+that.
+
+A composed whole capture now skips its original read and its composition too. Its draw writes every byte of its
+binding after the pending draws, so the pending results' bytes are its to replace. `buf_copy_writable` keeps
+`whole` set when `gfx_gpu_src` returns 2, reads no `org`, leaves `composed` clear and skips `gfx_overlay`. The landing
+needs a page test that tells an older result's landing from a foreign front-end write. `gpu_mem_written_result`
+(`engine/src/nx/gpu/maxwell/maxwell3d.c`) records a whole result's store in the usual generation table but not in a
+new foreign table, and `gpu_mem_dirty_since_foreign` reads only that table. Landings run in result order, so a landing
+stamp on the page at this one's landing is an older result this draw wrote over. A render target merge, a release, a
+clear or a publication still stamps the foreign table and keeps its page. A new `check_whole_land` in
+`engine/tests/vulkan_compare.py` fails on the regression: a whole result in compare mode must land.
+
+With `SNX_ARCEUS_PERF_TIMES=1` and `SNX_ARCEUS_PERF_PROBES=1`, 1500-present runs at the village script, the composed
+captures' `perf-writable` steps fell from original/copy/overlay 0.197/0.080/0.218 ms a frame to 0.011/0.013/0.012.
+Quiet 60 s runs at the same script: the committed source 41.0-41.1 and 40.5-40.9 FPS (frames 2534 and 2499), the
+source with the store fix alone 39.3-39.5 and 37.2-38.6 (2461 and 2392), and this unit 41.9 and 41.3-41.6 (2564 and
+2544). The store fix alone is slower than the skip. The composed cut recovers more than the store costs and beats
+the committed source.
+
 ## Next
 
-The plain captures now skip their original read and land whole, but the composed captures (456 in the last window,
-1.7 MB) still read guest memory into `org` (0.21 ms), copy it into the staging (0.13 ms) and enter `gfx_overlay`
-(0.30 ms). A draw that writes every byte does not need the composition, but the landing's page test cannot tell an
-earlier result's landing from a foreign front-end write, so the whole store would skip those pages. Next: a composed
-whole capture that skips the composition and its original read, with the landing told which front-end writes are the
-frame's own earlier results. Or `render_draw`'s per-draw setup. Do not retry: the write-record spans, the lock, the
-landing's scan or store, the one-draw passes, the replay's same-value skips, hashing the staging copy, advancing the
-write generation on a clean fast-path check, cutting the descriptor cache's second hash, or the plain capture's
-original read. All were measured.
+The whole path now stores in every mode and a composed whole capture costs almost nothing to record. The landing's
+store, however, writes whole clean pages (2.8 MB a frame) and is slower than the old compare's changed bytes. Next:
+cut what the whole store writes, for example the pages a later composed result will store over, or return to the
+changed-run landing with a way to ignore an older result's landed bytes. Or cut `render_draw`'s per-draw setup. Do
+not retry: the write-record spans, the lock, the landing's scan or store, the one-draw passes, the replay's
+same-value skips, hashing the staging copy, advancing the write generation on a clean fast-path check, cutting the
+descriptor cache's second hash, or the plain capture's original read. All were measured.

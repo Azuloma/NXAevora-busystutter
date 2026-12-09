@@ -44,7 +44,7 @@ static void landing_note(void* ctx, u32 from, u32 n) {
 /* chg (SNX_ARCEUS_PERF_COMPARE=2, PERF-28 1b): told the result's changed words as landing_masked_chg tells them. 1
    when it was told them all: a result with no changed word, or one landed by the masked pass */
 static int write_changed(u64 addr, const u8* res, const u8* org, u32 size, LandingPut chg, void* chg_ctx, int may_drop,
-                         void (*pre_store)(void*), void* pre_ctx) {
+                         int result, void (*pre_store)(void*), void* pre_ctx) {
     /* res and org are host copies: the shader's output read back into host-cached memory, and the bytes it started
        from, snapshotted when it was bound (buffer.c, compute.c, surface.c). Comparing them reads no guest page, so it
        can't fault on one the GPU holds. Only cur below reads guest memory, after vk_rt_before_write */
@@ -122,21 +122,27 @@ static int write_changed(u64 addr, const u8* res, const u8* org, u32 size, Landi
     }
     free(tmp);
     if (written && g_perf_times) perf_count(&g_perf, PC_WC_BYTES, written);
-    if (changed) gpu_mem_written_shader(addr, size); /* other GPU virtual addresses can alias these guest pages */
+    if (changed) {
+        /* result: a GfxOut's landing, which an older whole result may store over (buffer.c) */
+        if (result)
+            gpu_mem_written_result(addr, size);
+        else
+            gpu_mem_written_shader(addr, size);
+    }
     vk_result_end();
     return found;
 }
 void vk_write_changed(u64 addr, const u8* res, const u8* org, u32 size) {
-    (void)write_changed(addr, res, org, size, NULL, NULL, 0, NULL, NULL);
+    (void)write_changed(addr, res, org, size, NULL, NULL, 0, 0, NULL, NULL);
 }
 int vk_write_changed_found(u64 addr, const u8* res, const u8* org, u32 size, void (*chg)(void* ctx, u32 from, u32 n),
                            void* ctx) {
-    return write_changed(addr, res, org, size, chg, ctx, 0, NULL, NULL);
+    return write_changed(addr, res, org, size, chg, ctx, 0, 1, NULL, NULL);
 }
 /* the release thread's graphics landing: pre_store rebases the later results, then its AVX2 block store may run
    without vk_lock, so the GPU thread records while it writes */
 void vk_write_changed_landing(u64 addr, const u8* res, const u8* org, u32 size, void (*pre_store)(void*), void* ctx) {
-    (void)write_changed(addr, res, org, size, NULL, NULL, 1, pre_store, ctx);
+    (void)write_changed(addr, res, org, size, NULL, NULL, 1, 1, pre_store, ctx);
 }
 /* A proven-whole result: the draw wrote every byte of [addr, addr + size), so no original byte is compared. clean
    answers after the prepare's flushes, with bit i set when the guest still held its original bytes on the result's
@@ -175,7 +181,7 @@ void vk_write_changed_whole(u64 addr, const u8* res, u32 size, u64 (*clean)(void
     }
     if (written) {
         if (g_perf_times) perf_count(&g_perf, PC_WC_BYTES, written);
-        gpu_mem_written_shader(addr, size);
+        gpu_mem_written_result(addr, size);
     }
     vk_result_end();
 }

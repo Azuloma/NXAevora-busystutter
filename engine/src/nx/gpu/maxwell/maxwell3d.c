@@ -25,6 +25,8 @@
    translating the range, warning when only that way finds a write */
 static PMutex g_wlk = PMUTEX_INIT;
 static WritePages g_wgpu, g_wcpu;
+/* the writes on the pages beside a result's own landing: what a proven-whole result must not overwrite */
+static WritePages g_wgpu_foreign;
 static u64 g_wgen;
 static int g_wcheck = -1; /* SNX_ALIAS_CHECK, -1 until read */
 static int wcheck_on(void) {
@@ -55,9 +57,13 @@ static void guest_runs(u64 gva, u64 size, int (*fn)(u64 cpu, u64 n, void* ctx), 
 typedef struct {
     u64 gen;
     int kind;
+    int foreign; /* recorded in g_wgpu_foreign too: not a whole result's own landing */
 } Stamp;
 static void stamp_gpu(u64 gva, u64 n, const Stamp* s) {
-    if (s->kind != PSK_LANDED) write_pages_stamp(&g_wgpu, gva, n, s->gen);
+    if (s->kind != PSK_LANDED) {
+        write_pages_stamp(&g_wgpu, gva, n, s->gen);
+        if (s->foreign) write_pages_stamp(&g_wgpu_foreign, gva, n, s->gen);
+    }
     if (!g_perf_times) return;
     if (s->kind != PSK_LANDED) perf_stamp_add(&g_perf_stamps, gva, n, s->gen, s->kind);
     if (s->kind != PSK_RESULT && g_perf_times > 1) perf_stamp_add(&g_perf_real, gva, n, s->gen, s->kind);
@@ -72,20 +78,23 @@ static int stamp_run(u64 cpu, u64 n, void* ctx) {
     stamp_cpu(cpu, n, ctx);
     return 0;
 }
-static void mem_written(u64 gva, u64 size, int kind) {
+static void mem_written(u64 gva, u64 size, int kind, int foreign) {
     if (!size) return;
     pm_lock(&g_wlk);
-    Stamp s = {g_wgen + 1, kind};
+    Stamp s = {g_wgen + 1, kind, foreign};
     stamp_gpu(gva, size, &s);
     guest_runs(gva, size, stamp_run, &s);
     if (kind != PSK_LANDED) __atomic_store_n(&g_wgen, s.gen, __ATOMIC_RELEASE);
     pm_unlock(&g_wlk);
 }
-void gpu_mem_written(u64 gva, u64 size) { mem_written(gva, size, PSK_GPU); }
+void gpu_mem_written(u64 gva, u64 size) { mem_written(gva, size, PSK_GPU, 1); }
 int (*gpu_lock_mine)(void);
-void gpu_mem_written_shader(u64 gva, u64 size) { mem_written(gva, size, PSK_RESULT); }
+void gpu_mem_written_shader(u64 gva, u64 size) { mem_written(gva, size, PSK_RESULT, 1); }
+/* A whole result's own store: older results' landings on its pages must not keep it from storing there. Only a
+   landing writes with foreign 0, and landings run in the order their results were recorded. */
+void gpu_mem_written_result(u64 gva, u64 size) { mem_written(gva, size, PSK_RESULT, 0); }
 void gpu_mem_landed(u64 gva, u64 size) {
-    if (g_perf_times > 1) mem_written(gva, size, PSK_LANDED); /* the next generation, which the result's stamp takes */
+    if (g_perf_times > 1) mem_written(gva, size, PSK_LANDED, 0); /* the next generation, which the result's stamp takes */
 }
 /* PERF-23: perf_stamp_ask under the writers' lock. A write the page table couldn't hold, or every page written at
    once (gpu_mem_written_all), leaves no definite answer for what was asked since before it */
@@ -99,7 +108,7 @@ int gpu_mem_written_ask(u64 since, int real, u64 a, u64 sz, int* outside, unsign
 void gpu_mem_written_cpu(u64 cpu, u64 size) {
     if (!size) return;
     pm_lock(&g_wlk);
-    Stamp s = {g_wgen + 1, PSK_PUBLISH};
+    Stamp s = {g_wgen + 1, PSK_PUBLISH, 1};
     stamp_cpu(cpu, size, &s);
     __atomic_store_n(&g_wgen, s.gen, __ATOMIC_RELEASE);
     pm_unlock(&g_wlk);
@@ -115,6 +124,7 @@ void gpu_mem_written_all(void) {
     pm_lock(&g_wlk);
     gen = g_wgen + 1;
     __atomic_store_n(&g_wgpu.overflow, gen, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_wgpu_foreign.overflow, gen, __ATOMIC_RELEASE);
     __atomic_store_n(&g_wcpu.overflow, gen, __ATOMIC_RELEASE);
     __atomic_store_n(&g_wgen, gen, __ATOMIC_RELEASE);
     pm_unlock(&g_wlk);
@@ -145,6 +155,14 @@ int gpu_mem_dirty_since(u64 since, u64 a, u64 sz) {
         WARN_LIMIT(16, "gpu: guest memory behind GPU range %llx+%llx was written, but not stamped at its GPU pages\n",
                    (unsigned long long)a, (unsigned long long)sz);
     return q.dirty;
+}
+/* Whether a GPU-side write other than another result's landing touched [a, a + sz) after since. A result's landing
+   is not one: landings run in the order their results were recorded, and a proven-whole draw wrote every byte of its
+   binding after the older results' draws, so their bytes are its to replace. A render target's merge, a release, a
+   clear or a publication is not a result's landing and still counts. */
+int gpu_mem_dirty_since_foreign(u64 since, u64 a, u64 sz) {
+    if (!sz || since >= __atomic_load_n(&g_wgen, __ATOMIC_ACQUIRE)) return 0;
+    return write_pages_since(&g_wgpu_foreign, since, a, sz);
 }
 
 /* ------------------------------------------------------------ draws and clears */

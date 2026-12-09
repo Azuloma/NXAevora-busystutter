@@ -321,12 +321,16 @@ void dma_snap_staged_free(DmaStaged* d);
 void gpu_mem_written(u64 gva, u64 size);
 extern int (*gpu_lock_mine)(void); /* the renderer's: whether this thread holds its lock (PERF-34's probe) */
 void gpu_mem_written_shader(u64 gva, u64 size); /* a shader's result landing in guest memory */
+/* a whole result's own landing: recorded, but not as a write another whole result must keep (below) */
+void gpu_mem_written_result(u64 gva, u64 size);
 /* guest CPU bytes [cpu, cpu + size) written by an engine that doesn't go through the GPU's address space (VIC's
    picture, published over them, memory/own.c): what is built from them checks them again */
 void gpu_mem_written_cpu(u64 cpu, u64 size);
 u64 gpu_mem_generation(void);                   /* the last generation fully published */
 void gpu_mem_written_all(void); /* a save state's load: every page written, after anything asked before */
 int gpu_mem_dirty_since(u64 since, u64 a, u64 sz); /* a GPU-side write after since touched [a, a + sz) */
+/* the same, but another result's landing does not count: only the writes a whole result must not overwrite */
+int gpu_mem_dirty_since_foreign(u64 since, u64 a, u64 sz);
 /* SNX_ARCEUS_PERF_TIMES (PERF-23): whether a byte of [a, a + sz) was written after since (perf_times.h's PSA_*), as
    stamped or (real) as written, and a run of a result's bytes that changed, for the record as written only */
 int gpu_mem_written_ask(u64 since, int real, u64 a, u64 sz, int* outside, unsigned* kinds);

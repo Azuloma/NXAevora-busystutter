@@ -185,6 +185,10 @@ void gpu_mem_written_shader(u64 address, u64 size) {
     (void)address;
     (void)size;
 }
+void gpu_mem_written_result(u64 address, u64 size) {
+    (void)address;
+    (void)size;
+}
 static u8 landed[200]; /* PERF-23: the bytes from 0x31000 writeback reported to the record as written */
 static unsigned landed_calls;
 void gpu_mem_landed(u64 address, u64 size) {

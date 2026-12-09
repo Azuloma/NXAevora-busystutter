@@ -813,8 +813,9 @@ static void frame_probe_end(u64 frame) {
     }
     g_probe_frame = 0;
 }
-/* a proven-whole result's pages that still hold their original bytes: neither the CPU nor the front end wrote them
-   since the capture. Asked at the landing, after the prepare's flushes may have landed results over them */
+/* a proven-whole result's pages that still hold their original bytes: neither the CPU wrote them since the capture
+   nor the front end wrote them, except for older results' landings, which its own draw wrote over. Asked at the
+   landing, after the prepare's flushes may have landed results over them */
 static u64 whole_clean_pages(void* ctx) {
     const GfxOut* o = ctx;
     const u64 base = o->addr & ~4095ull, end = o->addr + o->size;
@@ -823,7 +824,7 @@ static u64 whole_clean_pages(void* ctx) {
         const u64 pa = base + (u64)i * 4096 < o->addr ? o->addr : base + (u64)i * 4096;
         const u64 pb = base + (u64)(i + 1) * 4096 > end ? end : base + (u64)(i + 1) * 4096;
         if (pa >= pb) continue;
-        if (written_since_gva(pa, pb - pa, o->wseen) == 0 && !gpu_mem_dirty_since(o->gw0, pa, pb - pa))
+        if (written_since_gva(pa, pb - pa, o->wseen) == 0 && !gpu_mem_dirty_since_foreign(o->gw0, pa, pb - pa))
             clean |= 1ull << i;
     }
     return clean;
@@ -870,7 +871,7 @@ int vk_buf_frame_land_one(u64 frame) {
         o->initial = NULL;
     }
     if (t) cap_step(&t, ns, PCL_INVALIDATE);
-    if (g_perf_compare == 2) { /* 1b: the write's own pass finds the changed runs, unless a landing nested */
+    if (g_perf_compare == 2 && !o->whole) { /* 1b: the write's own pass finds the changed runs, unless a landing nested */
         const u32 gen = ++g_chg_gen; /* every filling of g_chg counts, a nested one of this kind too */
         g_nchg = 0;
         g_chg_lost = 0;
@@ -2154,9 +2155,10 @@ static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whol
     u64 wr_t = g_perf_times ? plat_ns() : 0, st[PWS_N] = {0}; /* PERF-20: the steps' times */
     if (!pending) gmem_need(gva, len);
     int owned = !pending && range_owned(gva, len);
-    /* A proven-whole capture writes every byte, so the original bytes are only ever read by a landing. When write
-       tracking can prove the CPU left the range alone, the landing stores the result whole and needs no snapshot */
-    if (whole && (owned || pending || g_ww <= 0 || ((gva & 0xFFF) + (u64)len + 0xFFF) >> 12 > 64)) whole = 0;
+    /* A proven-whole capture writes every byte of its binding, so the original bytes are only ever read by a landing,
+       and a composed one supersedes the pending results it would otherwise be composed over: it needs none of them.
+       When write tracking can prove the CPU left the range alone, the landing stores the result whole */
+    if (whole && (owned || g_ww <= 0 || ((gva & 0xFFF) + (u64)len + 0xFFF) >> 12 > 64)) whole = 0;
     if (owned) (void)written_since_gva(gva, len, 0); /* establish the CPU-write baseline before the GPU copy */
     wr_step(&wr_t, st, PWS_SETUP);
     o = gfx_out_new((u32)(((gva & 0xFFF) + len + 0xFFF) >> 12), len);
@@ -2166,7 +2168,7 @@ static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whol
         o->gw0 = gpu_mem_generation(); /* the front end's writes before the capture are original bytes */
     }
     wr_step(&wr_t, st, PWS_RECORD);
-    if (pending == 2) { /* guest memory's bytes, with the earlier results copied over them below (out_rebase) */
+    if (pending == 2 && !whole) { /* guest memory's bytes, with the earlier results copied over them below (out_rebase) */
         read_untracked(gva, o->org, len);
         o->composed = 1;
     } else if (!owned && !whole) {
@@ -2193,22 +2195,23 @@ static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whol
             free(o);
             return 0;
         }
-    } else if (whole) {
+    } else if (whole && pending != 2) {
         /* the staging is handed to the draw, so it still gets the guest's bytes in case the draw reads the buffer.
-           The landing keeps its own rule and never reads them */
+           A composed whole capture reads none: its draw writes every byte of it. The landing keeps its own rule and
+           never reads them */
         const u8* src = guest_bytes(gva, len);
         if (!src) {
             free(o);
             return 0;
         }
         memcpy(o->ptr, src, len);
-    } else
+    } else if (!whole)
         memcpy(o->ptr, o->org, len);
     wr_step(&wr_t, st, PWS_COPY);
-    if (pending == 2 && (g_perf_inplace < 4 || out_any_meets(gva, len))) {
+    if (pending == 2 && !whole && (g_perf_inplace < 4 || out_any_meets(gva, len))) {
         if (g_perf_times) vk_perf_extra(PX_OVERLAY_ENTERED);
         copied = gfx_overlay(gva, len, *buf, *off, PK_COMPOSE_W);
-    } else if (pending == 2 && g_perf_times) { /* counted as gfx_overlay would have: a composition with no byte */
+    } else if (pending == 2 && !whole && g_perf_times) { /* counted as gfx_overlay would have: a composition with no byte */
         vk_perf_empty(PK_COMPOSE_W, len);
         vk_perf_extra(PX_OVERLAY_SKIPPED);
     }
