@@ -1001,3 +1001,39 @@ or copy size removes it. The vertex stream site is closed. The busy-time lever o
 named blocks of its profile, `render_draw` 5.5% and XXH3 2.8%, each with small named pieces. Do not retry the vertex
 stream staging as the memcpy's owner.
 
+## The profile's named pieces, the staged hash, and the 32-bit index scan
+
+A fresh 80 s village run on the unit 30 exe (`--profile=1 --vk_gpu_profile=1 --nvn_measure=1 --fullscreen=1`, the
+village script) gave 3361 presents and steady `frame_ms` medians of 23.60 to 23.72 ms. The GPU thread is cpu 74.5%
+(kernel 19.8), busy 75.6% (runtime 59.8, host 15.8), wait 24.4. The symbolized window from 60 to 70 s tops at
+`render_draw` 5.20, the host `ntdll` `memcpy` 3.40, XXH3's long loop 2.87 plus its mix 0.22, `mem_mapped_run` 1.73,
+`method_acts` 1.65, `buf_get` 1.55, `nvn_oplist_next` 1.41, `stage_set` 1.37, `gmmu_aliases` 1.28,
+`write_pages_since` 1.26, `r3d_pending_flush` 1.22, `desc_set_cached` 1.14, `gmmu_l1_index` 1.02 and 0.82, and
+`vk_buf_prefetch` 0.96 and 0.39. No single function is large, and most already carry a do-not-retry entry.
+
+XXH3's pieces came from PERF-29 on the same exe (a frame): `hash_pages` at `buffer.c:2900` 2627 calls, 3812 KB and
+0.296 ms, the staged path, and at `buffer.c:2898` 2495 calls, 2739 KB and 0.230 ms, the own path. The rest is small
+(`mem_hash` 0.035, `pipe_entry` 0.029, the compute code 0.011). So `hash_pages` is the larger named piece, about
+0.53 ms a frame.
+
+The staged path's hash looks like work with no reader, because the bytes are copied into this frame's staging ring
+whatever the hash says and a non-own entry has no own buffer to drop. A probe that skipped it for ranges under
+`PATCH_MIN` removed the site (2627 calls fell to 18) and made the staging jump from 3812 KB to 26,990 KB a frame. The
+hash is what counts identical frames, and after two of them a range becomes an own buffer whose pages are checked
+without a copy. Reverted: the staged hash buys about 23 MB a frame of copies for 0.3 ms of hashing.
+
+`render_draw`'s samples all resolve to the function start, because the profiler buckets a runtime pc by its `.pdata`
+function. A temporary probe bucketed each runtime pc by 16 bytes and raised `PROF_TOP` to 400. In the same window the
+named pieces were `draw_last_vertex` 1.64 (the index scan: 0.61 in the 32-bit path, 1.03 in the 16-bit path),
+`render_draw`'s transform feedback preload and other lines 0.92, `draw_key` 0.12, `fs_key` 0.06, `tex_handle` 0.06 and
+`draw_indices_prefetch` 0.06. The largest single piece is `draw_last_vertex`'s 32-bit loop. The disassembly shows the
+16-bit loop already as SSE2 `pcmpgtd` over widened lanes, but the 32-bit max was written as a `u32` maximum, which
+SSE2 cannot vectorize (its 32-bit compare is signed), so that loop stayed scalar and two-way unrolled.
+
+The change takes a signed maximum in 32-bit lanes and ORs every kept value into a high-bit word. If a kept index has
+bit 31 set the rare unsigned scalar loop runs, so the result is the same as before for every index. The compiler now
+emits an 8-lane loop (checked in the disassembly). A second temporary pc probe measured `render_draw`'s in-range
+samples at 2.90% of the ticks before and 2.29% after, a drop of 0.61 points, the scalar loop's own share. The clean
+80 s run gave 3359 presents against 3361 and medians 23.79 against 23.72, so the cut (about 0.1 ms) is inside the
+frame noise, while the scan's sampled CPU time is gone. `ctest` 293/293 (5 skipped).
+

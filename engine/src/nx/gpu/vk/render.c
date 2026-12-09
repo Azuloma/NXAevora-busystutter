@@ -3063,13 +3063,26 @@ static u64 draw_last_vertex(GpuChannel* ch, int indexed, u32 first, u32 count, u
         else {
             /* a loop for each size, in signed arithmetic where the indices fit it, which SSE2 makes vector maxima of */
             if (isz == 4) {
-                u32 m = 0;
+                /* a signed maximum in signed lanes, which SSE2 vectorizes; its top bit, or an index past it, takes the
+                   unsigned loop below */
+                i32 m = 0;
+                u32 hi = 0;
                 for (u64 j = 0; j < n; j++) {
                     u32 v = snx_ld_le32(p + j * 4);
                     v = v == ri || v == skip ? 0 : v;
-                    m = v > m ? v : m;
+                    hi |= v;
+                    m = (i32)v > m ? (i32)v : m;
                 }
-                top = m;
+                if (hi >> 31) {
+                    u32 u = 0;
+                    for (u64 j = 0; j < n; j++) {
+                        u32 v = snx_ld_le32(p + j * 4);
+                        v = v == ri || v == skip ? 0 : v;
+                        u = v > u ? v : u;
+                    }
+                    m = (i32)u;
+                }
+                top = (u32)m;
             } else {
                 i32 m = 0, sri = (i32)ri, sskip = (i32)skip;
                 if (isz == 1)
