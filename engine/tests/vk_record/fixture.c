@@ -223,7 +223,7 @@ static int g_threaded;
     } while (0)
 static void begin(VkCommandBuffer cb) {
     memset(cb, 0, sizeof *cb);
-    vk_rec_begin(cb);
+    vk_rec_begin(cb, 0);
 }
 static void submit(VkCommandBuffer cb, u64 value) {
     const VkSemaphoreSubmitInfo none = {0}, signal = {.semaphore = (VkSemaphore)0x30, .value = value};

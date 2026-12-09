@@ -367,7 +367,7 @@ VkCommandBuffer vk_cmd(void) {
             VK_OK(vkAllocateCommandBuffers(g_vk.dev, &ai, &f->cbs[f->ncb]));
             f->ncb++;
         }
-        vk_rec_begin(f->cbs[f->icb]);
+        vk_rec_begin(f->cbs[f->icb], vk_frame_slot());
         f->recording = 1;
         g_cb_begun[vk_frame_slot()]++;
     }

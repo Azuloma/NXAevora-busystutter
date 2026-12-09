@@ -220,3 +220,20 @@ The next unit is the thread itself: bind the other slot and its recorder on a wo
 before it records (its `last`/`hold` values are the previous frame's in-flight work), replay the second half with the
 copied channel and host, and submit through `vk_replay_submit`. The tail begin hook already runs on the recording
 thread, so the worker calls it there.
+
+## Unit 46
+
+The worker's frame slot cannot simply be the other `VK_FRAMES` slot. Recycling it at the split (its `last` and `hold`,
+then its command and descriptor pools and rings) and recording the tail there crashed the driver, and later lost the
+device or stalled the GPU. The attempt exposed a real recorder bug first: the recorder's current command buffer was one
+field (`Rec.cb`), and the release and guest threads share the GPU thread's recorder because they never bind one of their
+own. Their submission on the frame's slot hid the tail's command buffer, so the next command went to the driver directly
+with a stand-in descriptor set. The field is now per frame slot (`arceus-recorder-slot-cb`): `vk_rec_begin` takes the
+slot, `rec_on` and `vk_rec_direct` accept any of them, and `vk_rec_submit` clears the one that matches.
+
+Even with that fixed, the slot reuse is not safe. The other slot holds the previous frame's in-flight work, its rings
+may still be read by the frame that recycles it, and the release thread submits the frame's own slot while the tail
+records the other. A stalled run showed the frame's presentation submission waiting on the swapchain acquire semaphore
+that never completed. The next step is the pool of its own that the open question names, a command pool, rings and
+descriptor pools for the second chunk that are not the previous frame's (or a third slot), not the reuse of the other
+`VK_FRAMES` slot. That is a new subsystem.

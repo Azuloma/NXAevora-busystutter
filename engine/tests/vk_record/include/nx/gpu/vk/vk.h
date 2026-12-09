@@ -260,7 +260,7 @@ void vk_rec_end_run(int code) __attribute__((noreturn));
 void vk_rec_init(void);
 int vk_rec_threaded(void);
 u64 vk_rec_behind(void);
-void vk_rec_begin(VkCommandBuffer cb);
+void vk_rec_begin(VkCommandBuffer cb, u32 slot);
 void vk_rec_submit(VkCommandBuffer cb, const VkSemaphoreSubmitInfo* w, u32 nw, const VkSemaphoreSubmitInfo* s,
                    u32 ns);
 void vk_rec_sync(void);

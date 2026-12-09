@@ -48,7 +48,10 @@ typedef struct {
     int sleep; /* the consumer waits on cv for more */
     PMutex m;
     PCond cv;
-    VkCommandBuffer cb; /* the command buffer it is recording */
+    /* The command buffer each frame slot records through this recorder. Per slot, not one: the release and guest
+       threads share the GPU thread's recorder (vk_lock serializes them) and each may record the slot it works on,
+       while the GPU thread records a replay chunk in the other one. */
+    VkCommandBuffer cb[VK_FRAMES];
     u8* ring;
     int rec; /* recording on the thread: 1, at once: 0, not decided yet: -1 */
 } Rec;
@@ -126,8 +129,14 @@ void vk_rec_worker_bind(void) {
     rec_enabled(t_rec);
 }
 
+/* whether cb is a command buffer this recorder is recording for one of the frame slots */
+static int rec_recording(VkCommandBuffer cb) {
+    for (u32 i = 0; i < VK_FRAMES; i++)
+        if (t_rec->cb[i] == cb) return 1;
+    return 0;
+}
 /* a command for cb goes through the calling producer's ring */
-static int rec_on(VkCommandBuffer cb) { return cb == t_rec->cb && t_rec->rec > 0; }
+static int rec_on(VkCommandBuffer cb) { return t_rec->rec > 0 && rec_recording(cb); }
 
 static void wake(void) {
     Rec* const r = t_rec;
@@ -217,8 +226,8 @@ static void begin_run(const void* p) {
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     if (!VK_OK(vkBeginCommandBuffer(*(const VkCommandBuffer*)p, &bi))) vk_rec_mark_failed();
 }
-void vk_rec_begin(VkCommandBuffer cb) {
-    t_rec->cb = cb;
+void vk_rec_begin(VkCommandBuffer cb, u32 slot) {
+    t_rec->cb[slot] = cb;
     if (!rec_enabled(t_rec)) {
         begin_run(&cb);
         return;
@@ -277,7 +286,8 @@ void vk_rec_submit(VkCommandBuffer cb, const VkSemaphoreSubmitInfo* w, u32 nw, c
     Submit x = {.cb = cb, .nw = nw, .ns = ns, .timeline = s[0].semaphore, .value = s[0].value};
     memcpy(x.w, w, nw * sizeof *w);
     memcpy(x.s, s, ns * sizeof *s);
-    t_rec->cb = VK_NULL_HANDLE;
+    for (u32 i = 0; i < VK_FRAMES; i++)
+        if (t_rec->cb[i] == cb) t_rec->cb[i] = VK_NULL_HANDLE;
     if (!rec_enabled(t_rec)) {
         submit_run(&x);
         return;
@@ -313,11 +323,11 @@ int vk_wsi_acquire_locked(int game, VkSemaphore acq, u32* idx, VkResult* result)
 int vk_rec_direct(VkCommandBuffer cb, VkRecBefore before, VkRecDirect direct, void* user) {
     int r = VK_REC_DIRECT_NO_BUFFER;
     vk_lock();
-    if (cb != VK_NULL_HANDLE && cb == t_rec->cb) {
+    if (cb != VK_NULL_HANDLE && rec_recording(cb)) {
         if (before) before(cb, user);
         vk_rec_sync();
         /* once a begin, an end or a submission has failed, what cb holds does not run as recorded */
-        if (cb != t_rec->cb) r = VK_REC_DIRECT_NO_BUFFER;
+        if (!rec_recording(cb)) r = VK_REC_DIRECT_NO_BUFFER;
         else if (vk_rec_submit_failed()) r = VK_REC_DIRECT_FAILED;
         else {
             const int answer = direct(cb, user);

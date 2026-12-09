@@ -293,7 +293,7 @@ void vk_rec_init(void);
 void vk_rec_worker_bind(void);
 int vk_rec_threaded(void); /* the frame's commands go through the recording thread */
 u64 vk_rec_behind(void); /* bytes of commands handed to the recording thread and not recorded yet (any thread) */
-void vk_rec_begin(VkCommandBuffer cb); /* begins cb, the frame's command buffer from now on */
+void vk_rec_begin(VkCommandBuffer cb, u32 slot); /* begins cb, the command buffer of frame slot slot from now on */
 /* ends and submits cb with those semaphores (s[0] the graphics timeline's) */
 void vk_rec_submit(VkCommandBuffer cb, const VkSemaphoreSubmitInfo* w, u32 nw, const VkSemaphoreSubmitInfo* s,
                    u32 ns);
