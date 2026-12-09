@@ -711,15 +711,11 @@ void mem_query(u64 addr, MemBlock* out) {
     *out = g_blk[blk_index_nl(addr)];
     mem_unlock();
 }
-u64 mem_mapped_run(u64 addr, u64 size) {
+/* Out of line so the cached-run fast path, called about two million times a second, keeps a leaf body: inlined with
+   this code the whole function saved eight registers before it looked at the run it already had */
+__attribute__((noinline)) static u64 mem_mapped_run_miss(u64 addr, u64 size, u32 i) {
     u64 end, lo, lim = addr, run, gen;
-    u32 i;
     int mine = !t_mem_held; /* a crash report's queries come from the thread that holds the lock */
-    if (!size) return 0;
-    i = MEM_RUN_SLOT(addr);
-    if (__atomic_load_n(&g_unmap_gen, __ATOMIC_ACQUIRE) == t_runs.gen && addr >= t_runs.lo[i] &&
-        addr < t_runs.hi[i] && size <= t_runs.hi[i] - addr)
-        return size;
     if (mine) mem_lock();
     gen = __atomic_load_n(&g_unmap_gen, __ATOMIC_RELAXED);
     if (!g_nblk)
@@ -749,6 +745,15 @@ u64 mem_mapped_run(u64 addr, u64 size) {
     }
     if (mine) mem_unlock();
     return run;
+}
+u64 mem_mapped_run(u64 addr, u64 size) {
+    u32 i;
+    if (!size) return 0;
+    i = MEM_RUN_SLOT(addr);
+    if (__atomic_load_n(&g_unmap_gen, __ATOMIC_ACQUIRE) == t_runs.gen && addr >= t_runs.lo[i] &&
+        addr < t_runs.hi[i] && size <= t_runs.hi[i] - addr)
+        return size;
+    return mem_mapped_run_miss(addr, size, i);
 }
 /* the state and permission of mapped memory (the loader's sections, ldr's code views, the memory SVCs) */
 int mem_set_state(u64 addr, u64 size, u32 state, u32 perm) {

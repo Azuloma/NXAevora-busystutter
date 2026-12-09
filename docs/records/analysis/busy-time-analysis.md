@@ -1037,3 +1037,22 @@ samples at 2.90% of the ticks before and 2.29% after, a drop of 0.61 points, the
 80 s run gave 3359 presents against 3361 and medians 23.79 against 23.72, so the cut (about 0.1 ms) is inside the
 frame noise, while the scan's sampled CPU time is gone. `ctest` 293/293 (5 skipped).
 
+## The next blocks, split by pc, and the mapped-run fast path
+
+A fresh 80 s village run on the unit 34 exe with the temporary per-16-byte runtime profile (`PROF_TOP` 400) resolved the
+next top GPU-thread blocks to single source lines. `maxwell3d_method` 1.73 is the method dispatch and is already tight:
+the disassembly shows one `g_m3d_group[m]` load whose byte the compiler reuses for the dirty mask, and the plain path is
+a few compares and a store. `vk_buf_prefetch` 1.61, with 1.25 in its step-1 index-slot load: the constant buffers' step
+0 is issued before the whole vertex path and part of it is evicted before step 1. Moving the constant-buffer step 0 down
+to step 1 (a temporary change) raised that slot load from 41 to 64 samples and left the frame at 41.8 FPS against 42.0,
+so it was reverted; the early prefetch is what keeps about half the slots. `nvn_oplist_next` 1.38 is its header read and
+is on the do-not-retry list. `mem_mapped_run` 1.52 splits as 0.25 at the eight-register prologue, 0.34 in two thread-local
+resolutions, and 0.87 in the fast-path checks, because the slow path was inlined with the cached-run fast path.
+
+The fix outlines the slow path as `mem_mapped_run_miss` and leaves the fast path a leaf that resolves the run cache
+once. The per-pc profile then put `mem_mapped_run` at 1.32, a drop of 0.20 points (about 0.04 ms a frame). Four
+alternating 60 s village runs of the two exes gave steady `frame_ms` medians 22.85 against 22.80 and frames 2618 against
+2632, inside the run noise. The remaining top blocks are each small and mostly random-table bound: `slot_of` 1.04,
+`write_pages_since` 1.25, `gmmu_run` 0.95 plus `gmmu_aliases` 0.79 and `gmmu_translate` 0.73, `desc_set_cached` 0.75,
+and XXH3 about 2.5 in total.
+
