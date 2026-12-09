@@ -277,6 +277,15 @@ static u64 vkr_replay_split_submit(void) {
     vk_unlock();
     return value;
 }
+static u64 g_replay_present_wait; /* the replay tail's value the next present waits on */
+/* a replay's second chunk goes to the GPU as its own submission after the first, so the present can follow it */
+static u64 vkr_replay_tail_submit(u64 split_value) {
+    vk_lock();
+    const u64 value = vk_replay_submit(split_value);
+    vk_unlock();
+    return value;
+}
+static void vkr_replay_present_wait(u64 value) { g_replay_present_wait = value; }
 
 /* ------------------------------------------------------------ presenting */
 /* the frame from memory when no render target holds it (the game drew it on the CPU, or a video frame): staged as it
@@ -802,6 +811,10 @@ static void show(Surf* src, u32 fw, u32 fh, u32 transform, int game) {
     }
     /* Offscreen frames still submit and advance the frame ring. g_last remains available for readback. */
     perf_submit_why(SW_PRESENT);
+    if (g_replay_present_wait) { /* the replay's tail is its own submission: the blit runs after it */
+        vk_submit_wait_after(g_replay_present_wait);
+        g_replay_present_wait = 0;
+    }
     vk_submit(wait, VK_PIPELINE_STAGE_2_CLEAR_BIT, signal);
     if (game) vk_renderdoc_present(g_vk_present);
     vk_frame_next(); /* every show used this frame's slot and acquire semaphore, the menu's own too */
@@ -1074,6 +1087,8 @@ const Renderer vk_renderer = {
     .mem_may_have_changed = vkr_mem_may_have_changed,
     .stream_run = vk_ww_stream,
     .replay_split_submit = vkr_replay_split_submit,
+    .replay_tail_submit = vkr_replay_tail_submit,
+    .replay_present_wait = vkr_replay_present_wait,
     .clear = vkr_clear,
     .draw_texture = vkr_draw_texture,
     .draw = vkr_draw,

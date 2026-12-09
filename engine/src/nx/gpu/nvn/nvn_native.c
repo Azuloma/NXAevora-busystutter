@@ -6931,6 +6931,14 @@ static void frame_replay_lists(const FrameJob* job, NvnReplayStats* stats, uint6
         nvn_replay_list(tail ? &tail_env : &env, list, stats);
     }
     if (tail) {
+        /* the second chunk goes to the GPU as its own submission, after the first and waiting on it; the present then
+           waits on this value, so the order of the two recorder threads cannot put the blit first */
+        if (g_renderer->replay_tail_submit) {
+            const u64 tail_submit = g_renderer->replay_tail_submit(g_parallel_split_submit);
+            if (tail_submit && g_renderer->replay_present_wait) g_renderer->replay_present_wait(tail_submit);
+            LOG_LIMIT(4, "nvn-native: parallel replay tail submitted at %llu\n", (unsigned long long)tail_submit);
+        } else
+            LOG_LIMIT(1, "nvn-native: parallel replay tail has no submit hook\n");
         gpu_channel_copy_commit(job->channel, copy); /* the next frame starts where the second part left the copy */
         gpu_channel_copy_free(copy);
         if (g_nvn_blend_targets) blend_targets_line(job, &tail->blend);

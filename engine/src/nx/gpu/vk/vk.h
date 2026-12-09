@@ -183,6 +183,13 @@ void vk_submit_for_readback(void);
 /* the next submission waits for a timeline semaphore of someone else's (FFmpeg's picture's) at one value and signals
    it at another: whichever submit comes next takes them, so commands recorded from now on never run before the wait */
 void vk_submit_after(VkSemaphore sem, u64 wait, u64 signal);
+/* the next submission (the present's) waits on the graphics timeline at value: the replay's own chunk must finish
+   before the frame is shown (parallel-replay-design.md, unit 44) */
+void vk_submit_wait_after(u64 value);
+/* a replay worker's chunk: submit the commands recorded in the calling thread's bound frame slot as its own value on
+   the graphics timeline, waiting for split_value (0: none), and give the value the present then waits on. The frame
+   lifecycle stays the GPU thread's, so it neither recycles a slot nor lands results */
+u64 vk_replay_submit(u64 split_value);
 void vk_finish(void); /* submits and waits until the GPU has done everything, and lands every result */
 /* a save state's load (Renderer.reset): every surface, buffer and sample counter kept of the old guest memory goes */
 void vk_surf_forget_all(void);

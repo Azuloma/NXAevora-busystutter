@@ -84,6 +84,7 @@ static u64 g_gval;         /* the last submission */
 static u64 g_landed;       /* submissions whose storage results vk_buf_frame_done has landed */
 static u64 g_sub_ns;       /* when the last submission was made */
 static VkSemaphoreSubmitInfo g_after[2]; /* vk_submit_after's wait and signal, for the next submission (semaphore 0: none) */
+static u64 g_after_wait; /* a timeline value the next submission waits on (the replay tail the present must follow) */
 u32 g_vk_epoch, g_vk_present;
 
 /* XXH3 (Yann Collet's xxHash 0.8.3, BSD-2-Clause, cmake/dependencies.cmake): the quality XXH64 gave the hash it
@@ -498,14 +499,15 @@ static void submit(const VkSemaphoreSubmitInfo* xw, const VkSemaphoreSubmitInfo*
     SNX_ZONE(z_submit, "vk submit");
     const int why = __atomic_exchange_n(&g_perf_submit_why, SW_OTHER, __ATOMIC_RELAXED); /* PERF_TIMES: the site */
     vk_render_end();
-    Frame* f = &g_fr[g_cur];
+    Frame* f = &g_fr[vk_frame_slot()]; /* the caller's slot: g_cur on the GPU thread, a worker's bound one */
     VkCommandBuffer cb = vk_cmd(); /* a submit with nothing recorded still has to wait and signal */
     vk_query_flush(cb);            /* the samples-passed counts of the passes ended (query.c) */
-    vk_buf_host_barrier(cb, g_gval + 1);
+    const u64 value = __atomic_add_fetch(&g_gval, 1, __ATOMIC_ACQ_REL); /* a worker and the GPU thread both submit */
+    vk_buf_host_barrier(cb, value);
     /* staging memory may not be host coherent: the host writes are made visible to the GPU here */
     if (f->stage.mem) vmaFlushAllocation(g_vk.vma, f->stage.mem, 0, VK_WHOLE_SIZE);
     if (f->output.mem) vmaFlushAllocation(g_vk.vma, f->output.mem, 0, VK_WHOLE_SIZE);
-    VkSemaphoreSubmitInfo w[2];
+    VkSemaphoreSubmitInfo w[3];
     u32 nw = 0;
     if (g_after[0].semaphore) { /* at most one of the two: vk_submit_after's comes with no other */
         xw = &g_after[0];
@@ -519,27 +521,33 @@ static void submit(const VkSemaphoreSubmitInfo* xw, const VkSemaphoreSubmitInfo*
                                           .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
         g_vk_cs_wait_value = 0;
     }
+    if (g_after_wait) { /* the present shows what the replay's own submission wrote: it runs after that value */
+        w[nw++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                          .semaphore = g_gsem,
+                                          .value = g_after_wait,
+                                          .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        g_after_wait = 0;
+    }
     VkSemaphoreSubmitInfo s[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                    .semaphore = g_gsem,
-                                   .value = g_gval + 1,
+                                   .value = value,
                                    .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT}};
     if (xs) s[1] = *xs;
-    if (g_perf_times) perf_sub_queued(&g_perf, g_gval + 1, why, plat_ns()); /* before the recorder can hand it over */
+    if (g_perf_times) perf_sub_queued(&g_perf, value, why, plat_ns()); /* before the recorder can hand it over */
     /* ended and submitted after its commands, on the recording thread (a submission that fails signals the timeline
        from the host there, so waits for it end) */
     vk_rec_submit(cb, w, nw, s, xs ? 2u : 1u);
     memset(g_after, 0, sizeof g_after);
-    __atomic_store_n(&g_gval, g_gval + 1, __ATOMIC_RELAXED); /* read by the stall report too */
     g_sub_ns = plat_ns();
     f->recording = 0;
     f->icb++;
     SNX_ZONE_VALUE(z_submit, f->icb);
-    f->last = g_gval;
+    f->last = value;
     /* results of submissions the GPU has finished land now, so a later release doesn't find them pending */
     u64 done = 0;
     if (land && VK_OK(vkGetSemaphoreCounterValue(g_vk.dev, g_gsem, &done))) {
         if (g_perf_times) perf_sub_seen(&g_perf, done, plat_ns());
-        land_through(done < g_gval ? done : g_gval);
+        land_through(done < value ? done : value);
     }
     SNX_ZONE_END(z_submit);
 }
@@ -550,6 +558,52 @@ void vk_submit(VkSemaphore wait, VkPipelineStageFlags2 wait_stage, VkSemaphore s
     VkSemaphoreSubmitInfo s = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = signal,
                                .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     submit(wait ? &w : NULL, signal ? &s : NULL, 1);
+}
+/* The next submission waits on the graphics timeline at value before it runs: the present's, so it shows the frame
+   the replay's own submission wrote (parallel-replay-design.md, unit 44). */
+void vk_submit_wait_after(u64 value) { g_after_wait = value; }
+/* A replay worker's submission: the commands recorded since the split in the frame slot the calling thread bound,
+   submitted as its own value on the graphics timeline, waiting for split_value (0: none) and signaling the next value.
+   The frame lifecycle stays the GPU thread's, so this neither recycles a slot nor lands results. It returns the value
+   its completion signals, which the present then waits on. */
+u64 vk_replay_submit(u64 split_value) {
+    SNX_ZONE(z_submit, "vk replay submit");
+    vk_render_end();
+    Frame* f = &g_fr[vk_frame_slot()];
+    VkCommandBuffer cb = vk_cmd();
+    vk_query_flush(cb);
+    const u64 value = __atomic_add_fetch(&g_gval, 1, __ATOMIC_ACQ_REL);
+    vk_buf_host_barrier(cb, value);
+    if (f->stage.mem) vmaFlushAllocation(g_vk.vma, f->stage.mem, 0, VK_WHOLE_SIZE);
+    if (f->output.mem) vmaFlushAllocation(g_vk.vma, f->output.mem, 0, VK_WHOLE_SIZE);
+    VkSemaphoreSubmitInfo w[2];
+    u32 nw = 0;
+    if (split_value) {
+        w[nw++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                          .semaphore = g_gsem,
+                                          .value = split_value,
+                                          .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    }
+    if (g_vk_cs_wait_value) { /* the second chunk's draws read compute results: after that batch */
+        w[nw++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                          .semaphore = g_vk_csem,
+                                          .value = g_vk_cs_wait_value,
+                                          .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        g_vk_cs_wait_value = 0;
+    }
+    const VkSemaphoreSubmitInfo s = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                     .semaphore = g_gsem,
+                                     .value = value,
+                                     .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    if (g_perf_times) perf_sub_queued(&g_perf, value, SW_OTHER, plat_ns());
+    vk_rec_submit(cb, nw ? w : NULL, nw, &s, 1u);
+    if (gpu_on_gpu_thread()) g_sub_ns = plat_ns();
+    f->recording = 0;
+    f->icb++;
+    SNX_ZONE_VALUE(z_submit, f->icb);
+    f->last = value;
+    SNX_ZONE_END(z_submit);
+    return value;
 }
 /* Ownership readback runs while its ranges are marked landing. Flush only an
    open command buffer: starting/recycling a frame or landing completed results

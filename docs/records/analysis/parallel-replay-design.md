@@ -172,3 +172,28 @@ The next unit is still the thread: bind `(g_cur + VK_FRAMES - 1) % VK_FRAMES` an
 replay the second half with the copied channel and host, and submit it after `g_parallel_split_submit` (the value this
 unit returns) and waiting on it. The present blit must then wait on the worker's value, which is the ordering piece
 this unit sets up.
+
+## Unit 44
+
+The submission order the worker needs is now in place and exercised without the thread. `vk_replay_submit`
+(`gpu/vk/cmd.c`) submits the commands recorded since the split in the calling thread's bound frame slot through
+`vk_frame_slot`, waits for the first chunk's split value and signals the next timeline value. It does not recycle a
+slot or land results, because the frame lifecycle stays the GPU thread's. `submit` reserves its timeline value with
+`__atomic_add_fetch` and reads its slot through `vk_frame_slot`, so a worker's recorder thread and the GPU thread can
+both submit. A new `vk_submit_wait_after` adds a timeline wait to the next submission, and
+`Renderer.replay_tail_submit` plus `Renderer.replay_present_wait` (`gpu/renderer.h`, `gpu/vk/renderer.c`) let
+`frame_replay_lists` submit the tail after `g_parallel_split_submit` and make the present wait on the tail's value. The
+present is now ordered after the tail's own value, not only by the order two recorder threads happened to call
+`vkQueueSubmit2`.
+
+The tail still records in the GPU thread's slot and runs on the GPU thread, so this is serial and off by default. The
+next unit is the thread itself: bind the worker's slot and recorder, replay the second half with the copied channel and
+host, and call `vk_replay_submit` there. The open piece then is the worker's frame slot: the other `VK_FRAMES` slot
+holds the previous frame's in-flight work and is not fresh, so that unit must wait for and recycle it at the split, or
+give the second chunk a command pool of its own.
+
+Verified: `ctest` 294/294 (5 skipped). A 75 second village run flag off gave 42.8 to 43.8 FPS and `frame_ms` medians
+22.72 to 23.02, and one flag on 41.7 to 43.6 and medians 22.95 to 23.24, both with `faults=0`, `dropped=0`,
+`missing=0` and `shown=1`, and draws and methods within the per-frame variation. At 1600 presents two serial runs differ
+by 1.02 and two split runs by 1.35, and split against serial by 0.77 to 1.99, inside the split runs' own timing
+variance.
