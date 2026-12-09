@@ -68,7 +68,7 @@ typedef struct {
     } spare[SPARE_LAYOUTS];
 } Frame;
 
-static Frame g_fr[VK_FRAMES];
+static Frame g_fr[VK_SLOTS]; /* the frames in flight and the replay tail's own slot after them */
 static u64 g_dead_bytes; /* every frame's dead_bytes */
 static u32 g_cur;
 /* A replay worker records the other slot: it binds the slot on its own thread. Every other thread follows g_cur */
@@ -76,7 +76,7 @@ static _Thread_local int t_slot = -1;
 /* A replay chunk's first submission waits on the frame's first chunk: the worker's recorder may reach the queue first,
    so the order the split set up is kept by the timeline value, not by the two recorders' call order */
 static _Thread_local u64 t_split_wait;
-static u32 g_cb_begun[VK_FRAMES]; /* command buffers begun in each slot, so a command buffer's state is told from an earlier one's */
+static u32 g_cb_begun[VK_SLOTS]; /* command buffers begun in each slot, so a command buffer's state is told from an earlier one's */
 static u64 g_frame_id;
 /* SNX_ARCEUS_PERF_TIMES (PERF-25): the submission at which each recent frame's slot was reused, its rings with it */
 static struct {
@@ -182,7 +182,7 @@ void vk_cmd_init(void) {
                                      .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
     VkSemaphoreCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &tci};
     VK_OK(vkCreateSemaphore(g_vk.dev, &sci, NULL, &g_gsem));
-    for (int i = 0; i < VK_FRAMES; i++) {
+    for (int i = 0; i < VK_SLOTS; i++) {
         VK_OK(vkCreateCommandPool(g_vk.dev, &pci, NULL, &g_fr[i].pool));
         g_fr[i].fresh = 1;
         g_cb_begun[i] = 1; /* a draw before the slot's first begin still sees a new command buffer */
@@ -309,6 +309,7 @@ static void land_through(u64 value) {
 
 /* the frame's previous use is done, its results landed and what it held freed, before it records again */
 static void frame_recycle(Frame* f) {
+    const u32 slot = (u32)(f - g_fr);
     u64 done = f->last > f->hold ? f->last : f->hold;
     SNX_ZONE(z, "vk frame recycle");
     if (done) {
@@ -317,7 +318,7 @@ static void frame_recycle(Frame* f) {
         f->last = 0;
         f->hold = 0;
     }
-    vk_gpuprof_frame_done((u32)(f - g_fr)); /* its timestamps, read before the slot records again */
+    if (slot < VK_FRAMES) vk_gpuprof_frame_done(slot); /* its timestamps, read before the slot records again */
     vk_temporal_gputime_poll();
     vk_temporal_upscaler_poll(); /* it only notes: nothing may be queued from a recycle */
     dead_free(f);
@@ -339,12 +340,12 @@ static void frame_recycle(Frame* f) {
         f->istage = 0;
     }
     ring_reset(&f->back, NULL);
-    if (g_perf_times && g_frame_id >= VK_FRAMES) { /* the frame this slot held, two before the one it now records */
+    if (slot < VK_FRAMES && g_perf_times && g_frame_id >= VK_FRAMES) { /* the frame this slot held, two before it */
         const u64 old = g_frame_id - VK_FRAMES;
         g_freed[old % 8].frame = old;
         g_freed[old % 8].submit = vk_submit_number();
     }
-    vk_rec_frame_reset((u32)(f - g_fr)); /* the slot's sets made on the recording thread too */
+    vk_rec_frame_reset(slot); /* the slot's sets made on the recording thread too */
     f->icb = 0;
     f->fresh = 0;
 }
@@ -710,6 +711,14 @@ void vk_frame_hold(u64 frame_id) {
 }
 u32 vk_frame_slot(void) { return t_slot < 0 ? g_cur : (u32)t_slot; }
 void vk_frame_slot_bind(u32 slot) { t_slot = (int)slot; }
+void vk_frame_slot_unbind(void) { t_slot = -1; }
+/* The replay tail's own slot: begin binds it and marks its previous use for recycle (the first vk_cmd waits for that
+   use and frees its rings); end follows g_cur again, so the present records in the frame's slot. */
+void vk_replay_slot_begin(void) {
+    g_fr[VK_FRAMES].fresh = 1;
+    t_slot = VK_FRAMES;
+}
+void vk_replay_slot_end(void) { t_slot = -1; }
 int vk_frame_freed(u64 frame, u64* submit) {
     if (g_freed[frame % 8].frame != frame || !g_freed[frame % 8].submit) return 0;
     *submit = g_freed[frame % 8].submit;

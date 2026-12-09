@@ -40,6 +40,9 @@
 #include "nx/gpu/shader/shader.h"
 
 #define VK_FRAMES 2  /* frames in flight */
+/* One slot after the frames in flight holds the replay tail's own command pool, staging rings and descriptor pools, so
+   recycling it at a split cannot touch a frame that is still in flight. */
+#define VK_SLOTS (VK_FRAMES + 1)
 #define VK_SC_MAX 16 /* swapchain images */
 
 typedef struct {
@@ -260,6 +263,11 @@ VkDescriptorSet vk_desc_alloc(VkDescriptorSetLayout layout);
 VkDescriptorPool vk_desc_pool_new(void); /* a pool for 1024 sets of the stage layouts */
 u32 vk_frame_slot(void); /* the frame slot being recorded: the worker's while it has one bound on its thread */
 void vk_frame_slot_bind(u32 slot); /* a replay worker records this slot on its own thread */
+void vk_frame_slot_unbind(void); /* the calling thread follows g_cur again */
+/* The replay tail's own slot (VK_FRAMES): begin binds it and marks its previous use for recycle, end follows g_cur again.
+   It is not a frame in flight, so only a replay chunk records it. */
+void vk_replay_slot_begin(void);
+void vk_replay_slot_end(void);
 /* a descriptor pool's sizes (VK_POOL_TYPES entries) for `sets` sets of the stage layouts (gpu/vk/pipeline.c) */
 #define VK_POOL_TYPES 6 /* descriptor types in a set: uniform, storage buffers, textures, images, texel buffers, dynamic
                            uniform buffers (the constant buffers, gpu/vk/pipeline.c binding_type) */

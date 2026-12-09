@@ -51,7 +51,7 @@ typedef struct {
     /* The command buffer each frame slot records through this recorder. Per slot, not one: the release and guest
        threads share the GPU thread's recorder (vk_lock serializes them) and each may record the slot it works on,
        while the GPU thread records a replay chunk in the other one. */
-    VkCommandBuffer cb[VK_FRAMES];
+    VkCommandBuffer cb[VK_SLOTS]; /* the frames in flight and the replay tail's own slot */
     u8* ring;
     int rec; /* recording on the thread: 1, at once: 0, not decided yet: -1 */
 } Rec;
@@ -131,7 +131,7 @@ void vk_rec_worker_bind(void) {
 
 /* whether cb is a command buffer this recorder is recording for one of the frame slots */
 static int rec_recording(VkCommandBuffer cb) {
-    for (u32 i = 0; i < VK_FRAMES; i++)
+    for (u32 i = 0; i < VK_SLOTS; i++)
         if (t_rec->cb[i] == cb) return 1;
     return 0;
 }
@@ -286,7 +286,7 @@ void vk_rec_submit(VkCommandBuffer cb, const VkSemaphoreSubmitInfo* w, u32 nw, c
     Submit x = {.cb = cb, .nw = nw, .ns = ns, .timeline = s[0].semaphore, .value = s[0].value};
     memcpy(x.w, w, nw * sizeof *w);
     memcpy(x.s, s, ns * sizeof *s);
-    for (u32 i = 0; i < VK_FRAMES; i++)
+    for (u32 i = 0; i < VK_SLOTS; i++)
         if (t_rec->cb[i] == cb) t_rec->cb[i] = VK_NULL_HANDLE;
     if (!rec_enabled(t_rec)) {
         submit_run(&x);
@@ -1055,8 +1055,8 @@ typedef struct {
         u32 n;
     } spare[REC_SPARE_KINDS];
 } RecPools;
-static RecPools g_rpools[VK_FRAMES];
-static u32 g_frame_sets[VK_FRAMES]; /* stand-ins handed out in each slot since its reset (the GPU thread's count) */
+static RecPools g_rpools[VK_SLOTS];
+static u32 g_frame_sets[VK_SLOTS]; /* stand-ins handed out in each slot since its reset (the GPU thread's count) */
 
 static int rec_set_standin(VkDescriptorSet s) { return ((u64)(uintptr_t)s & ~(u64)(REC_SETS - 1)) == REC_STANDIN; }
 static VkDescriptorSet rec_set_real(VkDescriptorSet s) {

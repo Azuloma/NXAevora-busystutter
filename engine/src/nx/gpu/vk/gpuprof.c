@@ -42,7 +42,7 @@ typedef struct {
 } GpKey;
 
 static int g_on = -1;
-static GpSlot* g_slot[VK_FRAMES];
+static GpSlot* g_slot[VK_SLOTS]; /* the frames in flight and the replay tail's own slot */
 static GpKey g_key[GP_KEYS];
 static u64 g_pass_ns, g_span_ns, g_frames, g_lost;
 static u64 g_draws_at_begin;

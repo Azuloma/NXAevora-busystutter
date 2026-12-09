@@ -13,6 +13,7 @@
 
 #define VK_NULL_HANDLE 0
 #define VK_FRAMES 2
+#define VK_SLOTS (VK_FRAMES + 1)
 #define SNX_VKB_END 64
 typedef struct VkCommandBuffer_T* VkCommandBuffer;
 typedef struct VkBuffer_T* VkBuffer;

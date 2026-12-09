@@ -237,3 +237,26 @@ records the other. A stalled run showed the frame's presentation submission wait
 that never completed. The next step is the pool of its own that the open question names, a command pool, rings and
 descriptor pools for the second chunk that are not the previous frame's (or a third slot), not the reuse of the other
 `VK_FRAMES` slot. That is a new subsystem.
+
+## Unit 47
+
+The second chunk starts with a slot of its own, the third slot the open question named. `VK_SLOTS` is `VK_FRAMES + 1`
+(`gpu/vk/vk.h`), and slot `VK_FRAMES` owns a `Frame`: its command pool, staging and output rings, descriptor pools, dead
+list and recorder set pools. Every per-slot array takes `VK_SLOTS`: `g_fr` and `g_cb_begun` (`gpu/vk/cmd.c`), the
+recorder's `Rec.cb` and `RecPools` and the per-slot set count (`gpu/vk/record.c`), the open pass `g_rp_s` and the
+kept-draw state `g_dyn_s` (`gpu/vk/render.c`) and the GPU pass table's query pools (`gpu/vk/gpuprof.c`).
+`frame_recycle` frees and resets a slot the same way for all of them, but it reports only the frames in flight to
+`vk_gpuprof_frame_done` and to PERF-25's `g_freed`, because the tail slot is not a frame. New `vk_replay_slot_begin`
+marks the tail slot fresh and binds it on the calling thread, so the first `vk_cmd` waits for its previous use and
+frees its rings, and `vk_replay_slot_end` (or `vk_frame_slot_unbind`) follows `g_cur` again, so the present records in
+the frame's slot.
+
+Nothing binds the tail slot yet. At the unit 40 script, 75 second village runs gave 3296 frames without
+`SNX_ARCEUS_PARALLEL_REPLAY` and 3295 with it, both `faults=0`, `dropped=0`, `missing=0` and `shown=1`, about 1891
+draws and 5312 methods a frame at 43.6 to 44.1 FPS, `frame_ms` medians 22.52 and 22.63, and `ctest` 294/294 (5
+skipped).
+
+The next unit records the tail in this slot on the GPU thread and unbinds it after its submission, still serial, so the
+picture checks the slot's lifecycle without the thread. Two lifetimes need the check there: the tail's rings can hold
+results a later frame reads, which `vk_frame_hold` protects for a frame slot and must also protect for the tail slot,
+and the present must record in `g_cur` after `vk_replay_slot_end`. The worker thread then only binds the recorder too.
