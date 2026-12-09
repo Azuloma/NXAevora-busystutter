@@ -319,13 +319,44 @@ take and release are user-mode, so the gate's drop for each of about 1000 result
 the lock is. Reverted, and the rebuilt source (`CB7E2029`) gave 1969 frames and 36.3 to 36.8 in one 50 s run, as
 before.
 
+## The scan and the store outside the lock, tried
+
+The default build sets `SNX_ARCEUS_PERF_COMPARE` to 2. That path calls `vk_write_changed_found` with `may_drop` 0, so
+its store is under `vk_lock`, and the gate's drop from `6c9117af` runs only on the `SNX_ARCEUS_PERF_COMPARE=0` path.
+So the "store already runs without the lock under the gate" reading above was that path, not the default one. A quiet
+50 s village with `SNX_ARCEUS_PERF_COMPARE=0` gives 1908 and 1908 frames, 33.9 to 34.8 FPS, against 1977, 1986, 1981
+and 36.8 to 37.3 for the default, so the default path stays.
+
+Tried: the release thread finds a result's changed runs and stores them with the lock free. It unlinks the result,
+lets `vk_lock` go, runs `out_changed_runs` into thread-local runs, takes the lock again, and carries the runs into the
+rebase walk. A gen sends the walk back to a scan when a landing nested in the write's prepare filled the thread's runs
+again. A first build moved the scan only. A second also moved the default path's store, with the rebase before the
+store as the compare-off path already does, so the result's store is under the gate. Both were measured and reverted.
+
+Instrumented 60 s village (`SNX_ARCEUS_PERF_TIMES=1`, `SNX_ARCEUS_GPU_PROFILE=1`, `SNX_ARCEUS_PROFILE=1`). The
+release hold is wall time, so it grows as the lock is given up:
+
+| build | frames | period | release_hold | vk_lock wait | elsewhere | release results |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline | 1990 | 34.461 | 6.539 | 6.313 | 1.6 | 1019.4 |
+| scan free | 1943 | 35.838 | 10.197 | 5.422 | 224.1 | 796.9 |
+| scan and store free | 1952 | 35.868 | 13.551 | 2.335 | 664.9 | 356.1 |
+
+The lock wait falls by about 4 ms and the same landings appear "elsewhere": the GPU thread performs them itself in the
+windows the release thread leaves. The frame does not move. Quiet 50 s runs without instrumentation: baseline 1977,
+1986, 1981 at 36.8 to 37.3 FPS; scan and store free 1958, 1985, 1969 at 36.2 to 37.1. Neutral, and slightly worse.
+
+Reading: the GPU thread's lock wait is inside its 27 ms recording, and the landing work that held the lock is work it
+then does itself. Recording and landing share the CPU, so the frame is limited by their total work, not by the lock.
+The landing is on the GPU thread's critical path through the release dependency, and moving it to the other thread or
+out of the lock only changes which thread pays. The scan and the store are not the lever, and neither is the lock.
+
 ## Next
 
-The lever is still the release thread's locked hold in the GPU thread's recording. Cut the largest locked piece, the
-prepare and the changed-run scan (1.045 ms together). A result is already unlinked from `g_out` and the page index
-before its bytes are compared, so the memcmp and `out_changed_runs` can run while the lock is free (the release
-thread, `vk_can_drop_landing`, as the store does), with the changed runs carried into the rebase walk and the store
-under the lock as now. Keep the rebase walk, `out_pages` and the free in the hold. Then the per-submission staging
-in `vk_buf_host_barrier`, then the buffer change hash only if a byte-accurate record can replace it. Do not work on
-the 333 one-draw passes or the GPU stream: they are within one submission and cost under 1 ms.
+The frame is limited by the total CPU work of the recording and the landing, not by their lock. The landing's store
+and scan are at their own ceilings, and the lock was measured and is not the cost. The next lever is the recording.
+Take a clean profile of the default build's GPU thread, name the largest reducible items, and cut one. The buffer
+change hash is 1.36 ms a frame at about memory speed, so it stays unless a byte-accurate record can replace it. Do not
+work on the lock, the landing's scan or store, the 333 one-draw passes or the GPU stream: all were measured and are not
+the cost.
 
