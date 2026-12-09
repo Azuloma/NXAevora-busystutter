@@ -113,7 +113,7 @@ typedef struct {
 } HelperArgs;
 static uint32_t helper_build(const void* p, uint32_t* out) {
     const HelperArgs* a = p;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     if (a->helper == 5 || a->helper == 7) bind_run(&w, 0x123, 3), bind_word(&w, 1);
     if (a->helper == 6) bind_word(&w, 0x00000001u); /* mode 0: the decoder refuses it */
     switch (a->helper) {

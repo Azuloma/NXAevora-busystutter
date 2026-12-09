@@ -662,13 +662,34 @@ at 41 FPS with `guest_ms` 3.0, `gpu_ms` 20.5 and `frame_ms` median 24.2 (`p99` 2
 the load. The load itself still stutters: 971 texture uploads of 243 MB and 65 render targets made, 9 frames over
 50 ms in that window, the slowest 204 ms.
 
+## The bind word's sink lookup
+
+`bind_word` (`engine/src/nx/gpu/nvn/nvn_params.c`) read the thread-local `nvn_word_sink` for every word of every bind
+packet. On Windows a thread-local pointer is four dependent loads (the TLS index, the TEB, its TLS block and the
+pointer), and a village frame builds more than 100k bind words. The sink is fixed for a whole packet: `nvn_native.c`
+sets `nvn_word_sink` before `replay_bind_send_all` or `nvn_draw_words` and clears it after. The writer of the packet now
+takes it once, in `bind_writer` and the `sink` field of `NvnBindWriter`, and `bind_word`, `bind_header` and `bind_value`
+read `w->sink`.
+
+A per-pc profile of the GPU thread (a temporary `SNX_PROF_PC` option, the village, 40 to 50 s) put `bind_word`'s own
+share at 1.05% of the ticks before and 0.52% after, about 0.13 ms a frame. On one exe pair built in this session with
+`SNX_ARCEUS_PERF_TIMES=1` and `SNX_ARCEUS_PERF_PROBES=1`, `draws_ms` was 8.576, 8.563, 9.179 and 8.902 before and 8.731,
+8.673, 8.587 and 8.640 after, and `start_end` was 27.276, 27.281, 29.296 and 28.388 against 27.837, 27.220, 26.978 and
+27.147, within the run noise. A quiet 60 s village run gave 2490 frames and steady windows of 39.1 to 41.8 FPS. The
+frame is near GPU bound, so the cut shows in the replay's own time and not in frames.
+
+The same per-pc profile closes the old lead. `render_draw`'s own self time is diffuse: its largest inlined parts are the
+index scan (`draw_last_vertex`, already vectorized by SSE2), `fs_key`, `draw_key` and the viewport and scissor setup, and
+none of them dominates. The descriptor cache's hash is small, as the second-hash test already showed. Inlining
+`nvn_oplist_next` was built and measured neutral: `draws_ms` 8.576, 8.563, 9.179 and 8.902 against 8.614, 8.832, 9.032
+and 9.286 for the inlined build, and it was reverted.
+
 ## Next
 
-The recording (`start_end` about 21.7 ms a frame, scaled from the instrumented `27.7` of a 24.2 ms frame) and the GPU
-(`gpu_ms` 20.5) are now close, so a CPU cut buys little frame rate. The remaining CPU cost is diffuse. `render_draw`'s
-own self time (about 1.26 ms) and the per-draw descriptor build (`desc_set_cached` and `stage_set`, about 0.76 ms
-together, 1673 sets made and 901 reused a frame) are the two largest blocks. Do not retry: the staged hash and copy
-fused (neutral), the whole capture's staging pre-copy, the write-record spans, the landing's scan or store, the
-one-draw passes, the replay's method-level same-value skips, hashing the staging copy, advancing the write generation,
-the descriptor cache's second hash, the plain capture's original read, or the same-value skip on texture and storage
-binds.
+The replay's draw send is the largest single block left (`draws_ms` about 8.6 ms a frame, about 90% of it the send and
+not the decode). Cut one redundant step of the send, or take the load's texture upload stutter next. Do not retry: the
+staged hash and copy fused (neutral), the whole capture's staging pre-copy, the write-record spans, the landing's scan or
+store, the one-draw passes, the replay's method-level same-value skips, hashing the staging copy, advancing the write
+generation, the descriptor cache's second hash, the plain capture's original read, the same-value skip on texture and
+storage binds, inlining `nvn_oplist_next` (neutral), or a hand vectorization of `draw_last_vertex` (the compiler already
+does it).

@@ -2213,9 +2213,12 @@ uint32_t nvn_program_disable_methods(uint32_t requested_mask, uint32_t program_m
 typedef struct {
     uint32_t* out;
     uint32_t at;
+    NvnWordSink* sink; /* the thread's nvn_word_sink for the whole packet: reading it per word was three TLS loads */
 } NvnBindWriter;
 
 _Thread_local NvnWordSink* nvn_word_sink;
+/* The writer of one bind packet: the sink is fixed for it, so each word need not read the thread-local again */
+static NvnBindWriter bind_writer(uint32_t* out) { return (NvnBindWriter){out, 0, nvn_word_sink}; }
 static void sink_word(NvnWordSink* k, uint32_t word) {
     uint32_t method, value;
     int last;
@@ -2248,7 +2251,7 @@ static void sink_data(NvnWordSink* k, uint32_t word) {
     k->method(k->ctx, s->subchannel, method, word, s->remaining == 0);
 }
 static void bind_word(NvnBindWriter* w, uint32_t word) {
-    NvnWordSink* k = nvn_word_sink;
+    NvnWordSink* k = w->sink;
     if (!k) {
         w->out[w->at++] = word;
         return;
@@ -2263,7 +2266,7 @@ static void bind_word(NvnBindWriter* w, uint32_t word) {
    (12 bits) and count (13 bits, not 0), the stream as decoding it leaves it, subchannel 0, and no word. 0 otherwise:
    the header word is written, and decoded as every word is */
 static int bind_header(NvnBindWriter* w, uint32_t mode, uint32_t method, uint32_t count) {
-    NvnWordSink* k = nvn_word_sink;
+    NvnWordSink* k = w->sink;
     if (!k || !k->direct || k->failed || k->s.remaining || method > NVN_WORD_METHOD_MASK || !count ||
         count > NVN_WORD_COUNT_MASK)
         return 0;
@@ -2283,7 +2286,7 @@ static void bind_fixed(NvnBindWriter* w, uint32_t method, uint32_t count) {
 }
 
 static void bind_value(NvnBindWriter* w, uint32_t method, uint32_t value) {
-    NvnWordSink* k = nvn_word_sink;
+    NvnWordSink* k = w->sink;
     if (k && k->direct && !k->failed && !k->s.remaining && method <= NVN_WORD_METHOD_MASK) {
         k->s.subchannel = 0; /* an inline header leaves the stream idle, at its subchannel */
         w->at++;
@@ -2322,7 +2325,7 @@ uint32_t nvn_bind_color_words(uint32_t w0, uint32_t* out) {
     if (!out) return 0;
     uint32_t logic = (w0 >> NVN_BIND_COLOR_LOGIC_SHIFT) & NVN_BIND_COLOR_LOGIC_MASK;
     uint32_t alpha = (w0 >> NVN_BIND_COLOR_ALPHA_SHIFT) & NVN_BIND_COLOR_ALPHA_MASK;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     if (logic == NVN_BIND_COLOR_LOGIC_OP) {
         bind_run(&w, NVN_BIND_COLOR_METHOD_LOGIC_OP, 1);
         bind_word(&w, w0);
@@ -2352,7 +2355,7 @@ uint32_t nvn_bind_channel_mask_words(uint32_t w0, uint32_t* out) {
         uint32_t n = (w0 >> (4u * t)) & 0xFu;
         mask[t] = (n & 1u) | (((n >> 1) & 1u) << 4) | (((n >> 2) & 1u) << 8) | (((n >> 3) & 1u) << 12);
     }
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_macro(&w, NVN_BIND_CHANNEL_MASK_METHOD, NVN_BIND_CHANNEL_MASK_COUNT);
     for (uint32_t i = 0; i < NVN_BIND_CHANNEL_MASK_COUNT; i++)
         bind_word(&w, mask[2u * i] | (mask[2u * i + 1u] << 16));
@@ -2373,7 +2376,7 @@ uint32_t nvn_bind_channel_mask_words(uint32_t w0, uint32_t* out) {
 /* The depth test block, then the stencil block when bit 2 is set. */
 uint32_t nvn_bind_depth_stencil_words(uint32_t w0, uint32_t w1, uint32_t* out) {
     if (!out) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     if (w0 & NVN_BIND_DEPTH_TEST_BIT) {
         bind_value(&w, NVN_BIND_DEPTH_METHOD_WRITE, (w0 >> NVN_BIND_DEPTH_WRITE_SHIFT) & 1u);
         bind_value(&w, NVN_BIND_DEPTH_METHOD_TEST, 1);
@@ -2415,7 +2418,7 @@ uint32_t nvn_bind_polygon_words(uint32_t w0, uint32_t* out) {
     uint32_t front = (w0 >> NVN_BIND_POLYGON_FRONT_SHIFT) & 1u;
     uint32_t cull = w0 & NVN_BIND_POLYGON_CULL_MASK;
     uint32_t offset = pm < 2u ? pm : 2u;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_value(&w, NVN_BIND_POLYGON_METHOD_FRONT, NVN_BIND_POLYGON_FRONT_CW | front);
     if (cull) {
         bind_value(&w, NVN_BIND_POLYGON_METHOD_CULL, 1);
@@ -2447,7 +2450,7 @@ uint32_t nvn_bind_blend_words(uint32_t w0, uint32_t w1, uint32_t* out) {
     uint32_t target = w0 & NVN_BIND_BLEND_TARGET_MASK;
     uint32_t flags = ((w0 >> 19) & 1u) | (((w0 >> 18) & 1u) << 1) | (((w0 >> 16) & 1u) << 2) |
                      (((w0 >> 17) & 1u) << 3);
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_value(&w, NVN_BIND_BLEND_METHOD_FLAGS, flags);
     bind_value(&w, NVN_BIND_BLEND_METHOD_ENABLE, 0);
     bind_value(&w, NVN_BIND_BLEND_METHOD_TARGET, 1);
@@ -2484,7 +2487,7 @@ uint32_t nvn_highest_enabled_index(const uint8_t* enabled, uint32_t count) {
 /* 16 attribute words, from the state words below count and the default word above it. */
 uint32_t nvn_bind_vertex_attrib_words(uint32_t count, const uint32_t* s, const uint32_t* fmt, uint32_t* out) {
     if (!out || count > NVN_BIND_VERTEX_ATTRIB_COUNT || (count && (!s || !fmt))) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_run(&w, NVN_BIND_VERTEX_ATTRIB_METHOD, NVN_BIND_VERTEX_ATTRIB_COUNT);
     for (uint32_t i = 0; i < count; i++) {
         if ((s[i] & NVN_BIND_VERTEX_ATTRIB_SET_BIT) == 0)
@@ -2508,7 +2511,7 @@ uint32_t nvn_bind_vertex_attrib_words(uint32_t count, const uint32_t* s, const u
 uint32_t nvn_bind_vertex_stream_words(uint32_t count, const uint32_t* stride, const uint32_t* divisor,
                                       uint32_t* out) {
     if (!out || count > NVN_BIND_VERTEX_STREAM_COUNT || (count && (!stride || !divisor))) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     for (uint32_t i = 0; i < count; i++) {
         bind_value(&w, NVN_BIND_VERTEX_STREAM_METHOD_STRIDE + NVN_BIND_VERTEX_STREAM_STRIDE_STEP * i,
                    (stride[i] & NVN_BIND_VERTEX_STREAM_STRIDE_MASK) | NVN_BIND_VERTEX_STREAM_STRIDE_VALID);
@@ -2544,7 +2547,7 @@ uint32_t nvn_bind_vertex_buffer_words(uint32_t index, uint64_t addr, uint64_t si
         start = NVN_BIND_VERTEX_BUFFER_DISABLED_ADDR;
         limit = NVN_BIND_VERTEX_BUFFER_DISABLED_LIMIT;
     }
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_run(&w, NVN_BIND_VERTEX_BUFFER_METHOD_ADDR + NVN_BIND_VERTEX_BUFFER_ADDR_STEP * index, 2);
     bind_word(&w, (uint32_t)(start >> 32));
     bind_word(&w, (uint32_t)start);
@@ -2573,7 +2576,7 @@ uint32_t nvn_bind_uniform_buffer_words(uint32_t stage, uint32_t slot, uint64_t a
     uint32_t group = bind_uniform_stage_group[stage];
     uint32_t method = NVN_BIND_UNIFORM_METHOD_GROUP + NVN_BIND_UNIFORM_GROUP_STEP * group;
     uint32_t index = ((slot + NVN_BIND_UNIFORM_SLOT_BIAS) & NVN_BIND_UNIFORM_SLOT_MASK) << NVN_BIND_UNIFORM_SLOT_SHIFT;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     if (size == 0) {
         bind_value(&w, method, index);
         return w.at;
@@ -2601,7 +2604,7 @@ uint32_t nvn_bind_storage_buffer_words(uint32_t stage, uint32_t slot, uint64_t a
     if (!out || stage >= NVN_BIND_STAGE_COUNT || slot >= NVN_BIND_STORAGE_SLOT_COUNT) return 0;
     uint32_t param = NVN_BIND_STORAGE_PARAM_SCALE * (bind_storage_stage_base[stage] + slot);
     if (param > NVN_PROGRAM_IMMEDIATE_VALUE_MAX) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_value(&w, NVN_BIND_STORAGE_METHOD_PARAM, param);
     bind_run(&w, NVN_BIND_STORAGE_METHOD_DATA, NVN_BIND_STORAGE_DATA_COUNT);
     bind_word(&w, (uint32_t)addr);
@@ -2618,7 +2621,7 @@ uint32_t nvn_bind_storage_buffers_words(uint32_t stage, uint32_t first, uint32_t
     uint32_t param = NVN_BIND_STORAGE_PARAM_SCALE * (bind_storage_stage_base[stage] + first);
     if (param > NVN_PROGRAM_IMMEDIATE_VALUE_MAX) return 0;
     if (NVN_BIND_STORAGE_PARAM_SCALE * count > NVN_PROGRAM_IMMEDIATE_VALUE_MAX) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_value(&w, NVN_BIND_STORAGE_METHOD_PARAM, param);
     bind_fixed(&w, NVN_BIND_STORAGE_METHOD_DATA, NVN_BIND_STORAGE_PARAM_SCALE * count);
     for (uint32_t i = 0; i < count; i++) {
@@ -2645,7 +2648,7 @@ static const uint32_t bind_texture_stage_map[NVN_BIND_STAGE_COUNT] = {0u, 4u, 3u
    written. */
 uint32_t nvn_bind_texture_words(uint32_t stage, uint32_t slot, uint64_t handle, int descriptor_flag, uint32_t* out) {
     if (!out || stage >= NVN_BIND_STAGE_COUNT || slot >= NVN_BIND_TEXTURE_SLOT_COUNT) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_value(&w, NVN_BIND_TEXTURE_METHOD_PARAM, bind_texture_stage_map[stage]);
     if (descriptor_flag) bind_value(&w, NVN_BIND_TEXTURE_METHOD_DESCRIPTOR, 0);
     bind_run(&w, NVN_BIND_TEXTURE_METHOD_HANDLE, NVN_BIND_TEXTURE_HANDLE_COUNT);
@@ -2661,7 +2664,7 @@ uint32_t nvn_bind_textures_words(uint32_t stage, uint32_t first, uint32_t count,
     if ((uint64_t)first + count > NVN_BIND_TEXTURE_SLOT_COUNT) return 0;
     const uint32_t words = 2u * count + 1u;
     if (words > NVN_PROGRAM_IMMEDIATE_VALUE_MAX) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_value(&w, NVN_BIND_TEXTURE_METHOD_PARAM, bind_texture_stage_map[stage]);
     if (descriptor_flag) bind_value(&w, NVN_BIND_TEXTURE_METHOD_DESCRIPTOR, 0);
     bind_macro_first(&w, NVN_BIND_TEXTURE_METHOD_HANDLE, words,
@@ -2695,7 +2698,7 @@ static const uint32_t report_counter_multi_query[NVN_REPORT_DATA_COUNT] = {
 
 uint32_t nvn_report_counter_words(uint32_t type, uint64_t address, uint32_t* out) {
     if (!out || type > NVN_REPORT_TYPE_MAX) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     if (type == NVN_REPORT_TYPE_MAX) {
         bind_run(&w, NVN_REPORT_METHOD_TIMESTAMP, NVN_REPORT_DATA_COUNT);
         bind_word(&w, (uint32_t)(address >> 32));
@@ -2729,7 +2732,7 @@ uint32_t nvn_report_counter_words(uint32_t type, uint64_t address, uint32_t* out
    not sent: method 0x3E0 has no action in the host model. */
 uint32_t nvn_report_value_words(uint32_t value, uint64_t address, uint32_t* out) {
     if (!out) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_run(&w, NVN_REPORT_METHOD_COUNTER, NVN_REPORT_DATA_COUNT);
     bind_word(&w, (uint32_t)(address >> 32));
     bind_word(&w, (uint32_t)address);
@@ -2750,7 +2753,7 @@ uint32_t nvn_report_value_words(uint32_t value, uint64_t address, uint32_t* out)
 uint32_t nvn_bind_image_words(uint32_t stage, uint32_t first, uint32_t count, const uint64_t* handles,
                               int descriptor_flag, int plural, uint32_t* out) {
     if (!out || !handles || !count || count > NVN_IMAGE_BINDS_MAX || stage >= NVN_BIND_STAGE_COUNT) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     if (plural) {
         bind_value(&w, NVN_BIND_IMAGE_METHOD_PARAM, bind_texture_stage_map[stage]);
         if (descriptor_flag) bind_value(&w, NVN_BIND_IMAGE_METHOD_DESCRIPTOR, 0);
@@ -2804,7 +2807,7 @@ uint32_t nvn_clear_depth_stencil_words(uint32_t depth_bits, uint32_t depth_enabl
     if (!depth && stencil_mask == 0) return 0;
     float depth_value;
     memcpy(&depth_value, &depth_bits, sizeof depth_value);
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     if (zcull_clear && depth) {
         uint32_t flag = 0;
         if (depth_value < 0.5f) flag |= NVN_CLEAR_DEPTH_FLAG_BELOW_HALF;
@@ -2855,7 +2858,7 @@ uint32_t nvn_copy_buffer_words(uint64_t src, uint64_t dst, uint64_t size, uint32
     if (!out) return 0;
     uint64_t chunks = size / NVN_COPY_BUFFER_CHUNK_BYTES + (size % NVN_COPY_BUFFER_CHUNK_BYTES != 0);
     if (chunks * NVN_COPY_BUFFER_WORDS_PER_CHUNK > cap) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     uint64_t done = 0;
     while (done < size) {
         uint64_t bytes = size - done;
@@ -2879,7 +2882,7 @@ uint32_t nvn_clear_buffer_words(uint64_t dst, uint64_t size, uint32_t value, uin
     if (!out) return 0;
     uint32_t words = (uint32_t)(size >> 2);
     if (!words) return 0; /* the library returns before any word */
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     dma_run(&w, NVN_DMA_METHOD_REMAP_CONST, 1);
     bind_word(&w, value);
     dma_run(&w, NVN_DMA_METHOD_REMAP_CONST_FORMAT, 1);
@@ -2916,7 +2919,7 @@ uint32_t nvn_update_uniform_size256(uint32_t size) {
 uint32_t nvn_update_uniform_words(uint64_t address, uint32_t size256, uint32_t offset, const uint32_t* data,
                                   uint32_t words, uint32_t* out) {
     if (!out || (words && !data) || words > NVN_UPDATE_UNIFORM_DATA_WORDS) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_run(&w, NVN_UPDATE_UNIFORM_METHOD_DATA, NVN_UPDATE_UNIFORM_DATA_COUNT);
     bind_word(&w, size256);
     bind_word(&w, (uint32_t)(address >> 32));
@@ -2948,7 +2951,7 @@ static const uint32_t xfb_count_query[NVN_XFB_BUFFER_COUNT] = {0x1D005002u, 0x1D
 
 uint32_t nvn_bind_xfb_words(uint32_t slot, uint64_t addr, uint32_t size, uint32_t* out) {
     if (!out || slot >= NVN_XFB_BUFFER_COUNT) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     uint32_t method = NVN_XFB_METHOD_BUFFER + NVN_XFB_METHOD_BUFFER_STEP * slot;
     if (!addr) {
         bind_value(&w, method, 0);
@@ -2964,7 +2967,7 @@ uint32_t nvn_bind_xfb_words(uint32_t slot, uint64_t addr, uint32_t size, uint32_
 
 uint32_t nvn_xfb_words(uint32_t kind, uint64_t addr, uint32_t* out) {
     if (!out) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     switch (kind) {
     case NVN_XFB_BEGIN:
         bind_macro(&w, NVN_XFB_METHOD_BEGIN_MACRO, 2);
@@ -3013,7 +3016,7 @@ uint32_t nvn_xfb_words(uint32_t kind, uint64_t addr, uint32_t* out) {
 
 uint32_t nvn_patch_size_words(uint32_t patches, uint32_t* out) {
     if (!out) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     /* The library shifts the value without the 13-bit mask, so a value above 0x1FFF changes the mode bits too. */
     bind_word(&w, NVN_PROGRAM_MODE_INLINE | (patches << NVN_PROGRAM_COUNT_SHIFT) | NVN_TESS_METHOD_PATCH_SIZE);
     return w.at;
@@ -3021,7 +3024,7 @@ uint32_t nvn_patch_size_words(uint32_t patches, uint32_t* out) {
 
 uint32_t nvn_inner_tessellation_levels_words(const uint32_t bits[2], uint32_t* out) {
     if (!out || !bits) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_run(&w, NVN_TESS_METHOD_INNER_LEVELS, NVN_TESS_INNER_LEVEL_COUNT);
     for (uint32_t i = 0; i < NVN_TESS_INNER_LEVEL_COUNT; i++) bind_word(&w, bits[i]);
     return w.at;
@@ -3029,7 +3032,7 @@ uint32_t nvn_inner_tessellation_levels_words(const uint32_t bits[2], uint32_t* o
 
 uint32_t nvn_outer_tessellation_levels_words(const uint32_t bits[4], uint32_t* out) {
     if (!out || !bits) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_run(&w, NVN_TESS_METHOD_OUTER_LEVELS, NVN_TESS_OUTER_LEVEL_COUNT);
     for (uint32_t i = 0; i < NVN_TESS_OUTER_LEVEL_COUNT; i++) bind_word(&w, bits[i]);
     return w.at;
@@ -3037,7 +3040,7 @@ uint32_t nvn_outer_tessellation_levels_words(const uint32_t bits[4], uint32_t* o
 
 uint32_t nvn_primitive_restart_words(uint32_t enable, uint32_t index, uint32_t* out) {
     if (!out) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     uint32_t on = (enable & 0xFFu) != 0;
     bind_value(&w, NVN_PRIMITIVE_RESTART_METHOD_ENABLE, on);
     if (on) {
@@ -3049,7 +3052,7 @@ uint32_t nvn_primitive_restart_words(uint32_t enable, uint32_t index, uint32_t* 
 
 uint32_t nvn_render_enable_words(uint32_t enable, uint32_t* out) {
     if (!out) return 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_value(&w, NVN_RENDER_ENABLE_METHOD, (enable & 0xFFu) != 0 ? 1u : 0u);
     return w.at;
 }
@@ -3060,7 +3063,7 @@ uint32_t nvn_render_enable_conditional_words(uint32_t condition, uint64_t sync, 
     if (condition == NVN_RENDER_ENABLE_CONDITION) mode = NVN_RENDER_ENABLE_MODE_PARAMETER;
     else if (condition == NVN_RENDER_ENABLE_SYNC) mode = NVN_RENDER_ENABLE_MODE_SYNC;
     else return 0; /* the library writes nothing for another condition */
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     bind_run(&w, NVN_RENDER_ENABLE_CONDITIONAL_METHOD, NVN_RENDER_ENABLE_CONDITIONAL_WORDS);
     bind_word(&w, (uint32_t)(sync >> 32));
     bind_word(&w, (uint32_t)sync);
@@ -3207,7 +3210,7 @@ uint32_t nvn_draw_words(uint32_t kind, uint32_t mode, uint32_t type, uint32_t co
                         int* uses_constants) {
     if (!out || kind >= (uint32_t)NVN_DRAW_KIND_COUNT || type > NVN_DRAW_TYPE_MAX) return 0;
     if (uses_constants) *uses_constants = 0;
-    NvnBindWriter w = {out, 0};
+    NvnBindWriter w = bind_writer(out);
     uint32_t a_hi = (uint32_t)(address >> 32);
     uint32_t a_lo = (uint32_t)address;
     switch (kind) {
