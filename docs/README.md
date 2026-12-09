@@ -46,6 +46,10 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [jit-analysis.md](records/analysis/jit-analysis.md): why the game reached code that the AOT module lacked.
 - [stutter-analysis.md](records/analysis/stutter-analysis.md): the short stops of the game. Stopped by the user.
 - [crash-analysis.md](records/analysis/crash-analysis.md): the crash of 2026-10-31. The cause is not found.
+- [busy-time-analysis.md](records/analysis/busy-time-analysis.md): the CPU busy time of the steady village and the
+  frame's owner, with the levers tried and the structural option they lead to.
+- [parallel-replay-design.md](records/analysis/parallel-replay-design.md): the design of Option A, replaying a frame
+  job's op stream on more than one thread. A proposal, not coded.
 
 ### archive
 

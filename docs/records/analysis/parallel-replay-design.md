@@ -1,0 +1,105 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright 2026 the NXAevora contributors -->
+
+# Parallel replay: a design for Option A
+
+Subject: how the frame job's replay could run on more than one thread to pass the ~44 FPS plateau. This is the design
+note that unit 38 asked for. It codes nothing. It holds the unit 36 source, the village script and the same save. The
+numbers are from `busy-time-analysis.md`, sections "What sets the frame, on the unit 36 exe" and "The structural
+lever, sized (unit 38)".
+
+## The frame as it is
+
+One GPU thread runs the frame jobs from a queue (`gpu.c`, `run_pass`). A frame job replays the queue's pending command
+lists in order (`nvn_native.c`, `frame_replay_lists`), with one `NvnNativeReplayHost` per job (the bind tables) on
+`job->channel`, the queue's private `GpuChannel` (`q->channel`, opened at `QueueInitialize`). The channel keeps the
+engine's sequential state: the 3D register file `r3d[]`, its dirty groups, the constant-buffer binds `cbind`, the
+macros `mme*`, transform feedback `xfb*` and the inline indices. Each `maxwell3d_method` writes that state, and a draw
+reads it back in `render.c`, which records Vulkan commands through `rec_push` into the recorder ring. A separate
+"Vulkan recorder" thread makes the `vkCmd*` calls in order (`record.c`). A frame ends at `frame_end`, which increments
+the queue's syncpoint (`gpu_stream_incr`), then `frame_show` presents and `vk_frame_next` rotates the two frame slots
+(`VK_FRAMES` 2 in `vk.h`).
+
+The steady village keeps one frame in flight: the frame line shows one fence and one acquire a frame, and the guest
+thread is about two thirds of its time in `nvnSyncWait`, which returns only when the post's syncpoint value is
+incremented at `frame_end`. So a second frame is not posted while the first frame's replay runs. The 22.5 ms frame is
+the GPU thread's ~17 ms replay plus a ~5.5 ms wait for the GPU tail, against 6.2 ms of GPU passes and 1892 draws at
+about 9 µs a draw.
+
+## Where the op stream can break
+
+The stream is sequential at three levels: the ops within a list, the list order within a frame, and the frame order.
+A break for a second thread must be a point where the channel state is known, because a method only means something
+relative to the registers before it. There are two kinds of break.
+
+- A present. It already ends a frame job and increments the syncpoint. But the guest waits on that same increment at
+  `nvnSyncWait`, so in the steady village the next frame's lists are not posted until the replay ends. A split across
+  frames would help only a game that keeps two or more frames in flight, and this one does not.
+- A saved register snapshot. A thread can replay a chunk from a copy of `GpuChannel` (the `r3d[]` file, the bind
+  tables, `cbind`, the macros and the transform-feedback pointers) taken at a chosen op. The chunk then does not need
+  the previous chunk's live thread state. The natural op to split at is a `SetRenderTargets` or a `Barrier`: it ends
+  a render pass, so the chunk starts a pass of its own and the renderer's kept-draw state (`g_dyn`) can be reset
+  without affecting the other chunk.
+
+The fine-grained break is therefore inside a frame, at a pass boundary, not at an arbitrary draw. The draw census says
+the frame groups into a few passes over five targets (three depth-only, one 64x64 color, one 1920x1080 color), so
+there are pass boundaries to use. The 27 sub-slices a frame are readbacks the guest waits on, not free breaks.
+
+## What a worker needs of its own
+
+- A channel register file. One queue has one private channel today. A worker that replays a chunk needs its own copy
+  of `GpuChannel`'s replay state (at least `r3d`, `r3d_dirty`, `r3d_shadow`, `shadow_mode`, `cbind`, `mme*`, `xfb*`,
+  `inline_indices`), taken from the snapshot at the split. The GPU memory mapping table and the puller registers it
+  shares can stay common and read-mostly.
+- A host state. `NvnNativeReplayHost` is already per job. Each worker makes its own, seeded from the snapshot's bind
+  tables so a bind of the same value still reaches the renderer once.
+- A renderer state. `render.c` keeps the current pass, `g_dyn` (keyed by `vk_cb_begun`), the bound sets and the
+  command buffer. A worker needs its own command buffer and a frame slot. With `VK_FRAMES` 2 there is one slot per
+  worker at most. The recorder ring is one ordered ring today, so two workers either record into two command buffers
+  and submit them in order, or the ring becomes multi-producer with a sequencer.
+- A submission order. The timeline semaphore `g_gsem` values must follow the stream order: chunk 1 submits and
+  signals n, chunk 2 submits waiting on n and signals n + 1, and the present waits on the last value. The window
+  image and its acquire semaphore must be ordered the same way.
+
+## Shared state and its ownership
+
+- The GPU memory translation (`nvdrv.c`: `gmmu_l1_index`, `gmmu_aliases`) maps guest addresses to host pages. Every
+  draw's buffer and texture lookup reads it, and the game's mapping calls change it. It is rare to change, so a
+  worker can read a snapshot published at a break, or take a read lock. A per-worker copy is not needed.
+- The buffer cache and the staging rings (`buffer.c`: the own and staged entries, `Frame.stage` and `output`) are per
+  frame slot, so two workers in two slots do not share them. The entry table is global and read-mostly under the
+  existing lock.
+- The page write tracking (`write_pages.c`: `g_wcpu`, `g_wgpu`, `g_wgpu_foreign`) is global and is lock-free today
+  only because one replay thread writes it. Two workers need per-thread stamps, merged at the break, or a lock.
+- The release path (`release.c`, `vk_lock`, the `g_out` results) lands GPU-written bytes in submission order. It is
+  keyed by submission and already gated on `vk_lock`. Out-of-order recording must still land in submission order, so
+  the release order follows the submit order, not the record order.
+- The descriptor and pipeline caches are keyed by content and are safe to share read-mostly under their existing
+  locks.
+
+## Shape of the change
+
+- Stage 1. Split one frame at its pass boundaries into two chunks. Snapshot the channel at each boundary, replay the
+  chunks on two replay threads into two command buffers, and submit them in stream order on the timeline semaphore.
+  Keep one presenter. Measure the `start_end` and `perf:` FPS. This is the experiment that tells whether the replay
+  halves.
+- Stage 2. If the snapshot and the hand-off cost too much, move the split to the frame's own pass sequence from the
+  census (the depth-only targets first) so the boundary is stable and the snapshot is small.
+- Stage 3. Partition the global caches (`gmmu`, `write_pages`) by worker, or add the locks, only where a profile says
+  they cost. The recorder ring becomes ordered multi-producer only if stage 1 shows it is the new bound.
+
+## How to tell it works, and the risk
+
+- The picture. A chunk that starts from a wrong register state draws with the wrong pipeline or buffers. The frame
+  line's `faults=0`, `missing=0` and `dropped=0`, and the existing `--shot` screenshots, are the check. This model
+  cannot read an image, so the picture is the user's check or a numerical one built first.
+- The frame. The target is a recording under 11 ms, so the GPU's 6.2 ms bounds the frame and vsync holds 60 FPS.
+  Measure with the `perf:` FPS lines and `nvn_measure`/`SNX_ARCEUS_PERF_TIMES` `start_end`.
+- The risk is to the picture and to the submission order, not to a crash. A wrong split can be found by comparing
+  the frame's `draws` and `methods` counts against the serial replay.
+
+## Decision
+
+This is a new runtime layer, more than 300 lines, and multi-session. Stage 1 alone is the experiment. Nothing is coded
+until the user approves Option A. If the user accepts the plateau instead (Option C), this note records why the
+~44 FPS frame is the serial replay and not a setting.
