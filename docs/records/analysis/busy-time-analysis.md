@@ -297,14 +297,35 @@ draw. Three quiet 50 s runs gave 1953, 1957 and 1962 frames against 1959 and 198
 steady windows 36.3 to 36.8 against 36.8 to 37.3. The stack is not the lever, and the entry samples are not the stack
 probe. The change was reverted.
 
+## The landing hold, by thread
+
+The clean profile from the same window puts the release thread (then "host thread 10888": `release.c` does not label
+itself for the profiler) at 17.3% busy. Its time is `stores_in_avx2` 7.01% of the ticks, `out_rebase_later` 4.06%,
+then `rix_track` 0.30%, `gmmu_aliases` 0.29%, `vk_buf_frame_land_one` 0.21%, `alias_add` 0.21%, `count_pages` 0.18%
+and `write_pages_stamp` 0.13%. The store is about 40% of the thread and the changed-run scan under the lock about
+23%. The page index and the result's table work are under 1% together. The profiler's kernel share is high on every
+thread (the sampler), so it is not read as lock cost.
+
+`perf-captures` splits the 5.351 ms hold: invalidate 0.036, the prepare and the changed-run scan (`runs`) 1.045, the
+store (`write`) 3.038, pages 0.164, the rebase walk 0.210 and the rest 0.252. The store already runs without the lock
+under the gate. So the locked part is about 2.3 ms, and its largest piece is the prepare and the changed-run scan,
+one full read of the result's bytes plus the word scan that finds its runs.
+
+Tried and rejected this session: dropping `vk_lock` for the store only while another thread waits for it. `vk_lock`'s
+slow path now counted its blocked takes and `vk_can_drop_landing` required one, so an uncontended hold kept the store
+under the lock and only a contending GPU thread made it drop. Three 50 s runs gave 1962, 1975 and 1976 frames, steady
+36.3 to 37.2 FPS, against 1959 and 1984 with 36.8 to 37.3 for the same source. No change. An uncontended SRWLock
+take and release are user-mode, so the gate's drop for each of about 1000 results is not the cost; the work above
+the lock is. Reverted, and the rebuilt source (`CB7E2029`) gave 1969 frames and 36.3 to 36.8 in one 50 s run, as
+before.
+
 ## Next
 
-The lever is still the GPU thread's recording. The largest non-work wait is the 6.3 ms a frame it spends taking
-`vk_lock` while the release thread lands graphics results (`perf-waits` `gpu.lock=54.8/6.840`, held by graphics
-5.30 ms). The masked store already runs under the landing gate without the lock, so what remains is the per-result
-prepare and table work, `vk_result_begin`, `vk_rt_before_write`, the allocation invalidate, `out_pages` and the
-result's free, repeated for about 1000 landings. Candidate levers to measure next, one at a time: cut that per-result locked work or its lock
-take and release count, then the per-submission staging in `vk_buf_host_barrier`, then the buffer change hash only
-if a byte-accurate record can replace it. Do not work on the 333 one-draw passes or the GPU stream: they are within
-one submission and cost under 1 ms.
+The lever is still the release thread's locked hold in the GPU thread's recording. Cut the largest locked piece, the
+prepare and the changed-run scan (1.045 ms together). A result is already unlinked from `g_out` and the page index
+before its bytes are compared, so the memcmp and `out_changed_runs` can run while the lock is free (the release
+thread, `vk_can_drop_landing`, as the store does), with the changed runs carried into the rebase walk and the store
+under the lock as now. Keep the rebase walk, `out_pages` and the free in the hold. Then the per-submission staging
+in `vk_buf_host_barrier`, then the buffer change hash only if a byte-accurate record can replace it. Do not work on
+the 333 one-draw passes or the GPU stream: they are within one submission and cost under 1 ms.
 
