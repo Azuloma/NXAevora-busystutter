@@ -2042,8 +2042,13 @@ static int out_any_meets(u64 gva, u64 len) {
     RangePages q;
     u64 local[16], *rmap = NULL;
     int any = 0;
+    u32 at;
     range_pages(gva, len, &q);
-    for (GfxOut* o = g_out; o && !any; o = o->next) any = out_meets(o, gva, len, &q, &rmap, local);
+    /* The results on the range's pages: every result out_meets can take is among them (src_index), so this stays off
+       the whole of g_out. The village asks this 470 times a frame and none shares a byte. */
+    src_index(&q);
+    for (GfxOut* o = src_first(&at); o && !any; o = src_next(o, &at))
+        any = out_meets(o, gva, len, &q, &rmap, local);
     if (rmap && rmap != local) free(rmap);
     return any;
 }

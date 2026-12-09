@@ -366,12 +366,45 @@ which the order makes impossible. Three 50 s village runs at the same script gav
 windows 36.7 to 37.6 FPS, against 1962, 1973 and 1988 with 36.2 to 37.2 for the same source. The change is recorded in
 `docs/build/runtime-changes.md` (`arceus-pending-unsubmitted-tail`).
 
+## The replay's bind groups and the composition walk
+
+The replay rebuilds a whole bind group before a draw. A PERF-29 per-group extension in a 60 s village with the probes
+put the methods a frame and those that write the value the register already holds:
+
+| group | methods a frame | same |
+| --- | --- | --- |
+| uniform | 52913 | 20108 |
+| vertex stream | 30155 | 29505 |
+| vertex attrib | 25866 | 25257 |
+| texture | 18381 | 6194 |
+| vertex buffer | 16579 | 9076 |
+| polygon | 752 | 643 |
+| blend | 620 | 598 |
+| color, depth stencil, storage | under 200 each | |
+
+So 84k of the 134k bind registers write the held value. Skipping them is not a lever: on one exe the replay's wall
+time with the skip on and off was 10.224 and 10.241 ms a frame, and the sends of a timed draw stayed at 5.9 us. The
+engine already stores nothing for a plain register that holds the value (`maxwell3d_method`'s fast path), so those
+dispatches are free, and the replay's time is the draw it flushes per draw and the state that does change. The bind
+path is closed.
+
+The writable composition did one real O(n) walk. `out_any_meets` (`buffer.c`) asked whether `gfx_overlay` would copy
+anything, and walked every result in `g_out` each time. `perf-inplace` counts 470 calls a frame and none entered the
+overlay, so every call tested all ~1000 results and found no shared byte. PERF-28 already builds an index
+(`src_index`, `g_scand`) of the results on the range's pages, and its comment states that every result `out_meets` or
+`out_meets_range` can take is in it. The walk now goes over that list. `pending == 2` already proved the pages are
+shared, so the index holds the few results on them, not all of `g_out`. Two 60 s probe runs put `compose_w_empty` at
+0.987 to 1.270 ms a frame against 1.301 to 1.509. Quiet 50 s runs gave 1985, 1996 and 1996 frames (36.9 to 37.7 FPS)
+against 1996, 1996 and 1988 (36.7 to 37.6), inside the run noise: 0.3 ms of the GPU thread's work does not move the
+frame.
+
 ## Next
 
-The frame is still limited by the recording's CPU work. The pending-list scan is gone. The replay's bind sends are the
-largest remaining group: the probe put 1892 draws a frame at 9.2 ms of the recording, and 63% of their bind registers
-write the value the register holds. Then the descriptor-set contents hash (`desc_set_cached`, 1.44%) and the
-command-list copy (`nvn_oplist_append`, 1.17%). The buffer change hash is 1.36 ms at about memory speed, so it stays
-unless a byte-accurate record can replace it. Do not work on the lock, the landing's scan or store, the 333 one-draw
-passes or the GPU stream: all were measured and are not the cost.
+The recording is paced by the draws themselves. The pending-list scan and the composition walk are gone, and a draw's
+same-value registers cost nothing. The next costs are `render_draw` (6.12%) and the buffer change hash (XXH3, 5.18%),
+then the descriptor-set contents hash (`desc_set_cached`, 1.44%) and the command-list copy (`nvn_oplist_append`,
+1.17%). The hash was measured at about memory speed and the landing path is at its ceiling, so look inside
+`render_draw`'s per-draw setup, in particular the shader/pipeline reuse rate (`draw_kept`) and the per-draw descriptor
+hash.
+
 
