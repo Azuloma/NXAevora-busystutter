@@ -968,3 +968,36 @@ not, the vertex staging is inherent upload and the busy-time lever moves to `ren
 Closed by this measurement: the command ring as the memcpy's owner (1.0 point against the staging's 2.9), the constant
 buffer staging as the owner (17.4% of the staging), and the writable and patch copies (small). Do not retry further
 dynamic constant buffers, the per-pass and per-draw descriptor split, or the per-family descriptor probe.
+
+## The vertex re-stage is the used bytes, not the window's tail
+
+The question above was whether the rounded window's tail re-stages a vertex stream whose used bytes did not change.
+`render.c` rounds a stream's length up to a power of two, and `exact` names the bytes the draw actually reads, which
+can be shorter. A temporary probe (built, run, reverted) answered it. At a `submit`-reason vertex copy of the rounded
+path (`g_vk_probe_exact` set by `render.c` when the copy takes `len`, not `exact`), it hashed the first `exact` bytes
+and the whole `len` and compared each with the previous copy of the same `(gva, len)` in a 2^17 table. It counted a
+copy as tail-only when the exact hash held and the length hash differed, and as exact-changed when the exact hash
+differed.
+
+The run is the unit 30 source (the probe added, then reverted) over the steady village, 600 presents a window, 70 s
+with `--vk_buffer_stats=1 --fullscreen=1` and the village script:
+
+| rounded vertex re-stage | copies / 600 presents |
+| --- | --- |
+| total compared | 38,932 |
+| tail only (exact same, len changed) | 18 to 19, under 1 MB |
+| exact changed (used bytes) | 36,015 to 36,090, 221 MB |
+| both hashes same | 2,826 to 2,898 |
+
+The used bytes change on nearly every one of these re-stages. The tail changes in 18 of 38,932 copies, under a
+megabyte, so it is not the cause and binding or copying the exact bytes would not remove the staging. These 221 MB are
+only the streams whose `exact` is shorter than `len`. Most of the 1,846.4 MB of vertex staging in the split above is
+streams whose `exact` is 0 or equal to `len`, that is a draw that reads the whole stream to its limit, where there is
+no tail at all. The both-hashes-same copies (2,826 to 2,898, about 7% of the compared ones) are ranges the cache
+dropped and staged again unchanged. They are not the tail and they are a few copies a frame.
+
+So the vertex staging is the game's own per-frame vertex data, copied because the game wrote it, and no binding type
+or copy size removes it. The vertex stream site is closed. The busy-time lever on the GPU thread now moves to the next
+named blocks of its profile, `render_draw` 5.5% and XXH3 2.8%, each with small named pieces. Do not retry the vertex
+stream staging as the memcpy's owner.
+
