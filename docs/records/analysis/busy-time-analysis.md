@@ -442,3 +442,24 @@ xfb copies read the original bytes even when the draw writes all of them, and th
 landing's masked store is 2.2 ms on the release thread. Next: skip the original-bytes read for a capture proven whole,
 or cut a part of the per-draw descriptor work. Do not retry the write-record spans, the lock, the landing's scan or
 store, the one-draw passes or the replay's same-value skips: all were measured.
+
+## The result block, its header alone
+
+The writable result block that a draw binds was made with `calloc`, so the allocator zeroed all of it: the `GfxOut`
+header, the two page lists and the `len` bytes where the caller then reads the original guest bytes. The payload is
+written before it is read: `out_map` fills every page list entry, the atlas page sets its own, and the original bytes
+come from `read_untracked`, `guest_bytes` or the owned path's baseline at the landing. `gfx_out_new`
+(`engine/src/nx/gpu/vk/buffer.c`) now allocates the block and zeroes only the header. With `SNX_ARCEUS_PERF_TIMES=1`
+and `SNX_ARCEUS_PERF_PROBES=1` the `perf-writable` record step fell from 0.385 + 0.363 ms a frame (plain +
+composed_empty) to about 0.27 + 0.23, with the same calls and bytes. Quiet 50 s village runs at the same script gave 2045
+and 2037 frames (steady 38.8-39.1 FPS), inside the 2032-2044 (38.4-39.2) band of the page-hash source and with the cut
+below the half-millisecond that the frames can resolve.
+
+## Next
+
+The recording is still paced by its own CPU work, and the cut so far changes neither the draw count (about 1900) nor
+the result count (about 1020). The remaining items of the draw path are the vertex lookups and the replay's per-draw
+sends, the per-draw descriptor hash (2420 new sets a frame), and the xfb writable copies (900 whole captures, 2.9 MB,
+each reading original bytes that the draw overwrites). The original read is 0.19 ms a frame; skipping it needs a landing
+rule for a proven-whole result that does not read `org`, so it is a separate unit. Do not retry the write-record
+spans, the lock, the landing's scan or store, the one-draw passes or the replay's same-value skips: all were measured.

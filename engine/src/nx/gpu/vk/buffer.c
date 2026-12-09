@@ -311,8 +311,11 @@ static void unlocked_note(int k) {
 static GfxOut* gfx_out_new(u32 npages, u32 len) {
     unlocked_note(VKU_OUT_NEW);
     const u64 a0 = g_perf_probes ? plat_ns() : 0;
-    GfxOut* o = calloc(1, (size_t)out_block(npages, len));
+    /* The block's payload (the page lists and the original bytes) is written by the caller's out_map and its read of
+       guest memory before anything reads it, so only the header needs zeroing: calloc zeroed the whole block first. */
+    GfxOut* o = malloc((size_t)out_block(npages, len));
     if (!o) return NULL;
+    memset(o, 0, sizeof *o);
     if (a0) perf_wait_note(PW_ALLOC, NULL, plat_ns() - a0); /* PERF-34: the block made */
     if (g_perf_probes) perf_mem_alloc(&g_perf_mem, out_block(npages, len) >= 4096 ? PMA_RESULT : PMA_RESULT_SMALL,
                                       out_block(npages, len));
