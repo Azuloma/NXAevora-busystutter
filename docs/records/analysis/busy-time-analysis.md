@@ -723,10 +723,45 @@ session (base `ED16ECB3`, helper `0C6FE65E`), the 60 to 70 s village profile put
 (`wb_bytes` 3.3 MB over `wb_outputs` 1021, under a page a result), so a run walk has little to join, and the
 translation cost is the per-access walk of `gmmu_run` itself, not these loops. Reverted.
 
+## The GPU translation cache, tried
+
+`gmmu_l1_index` (1.87%), `mem_mapped_run` (1.59%) and `gmmu_aliases` (0.93%) were the largest coherent block left, so
+the next unit asked whether the page walk repeats. Temporary counters on this build answered that it does and that the
+walk is still the floor. In the steady village (`--profile=1`, 50 to 60 s) `gmmu_translate` ran 14.7M times per 5 s and
+`gmmu_run` 9.5M, and `mem_mapped_run` 10.1M of which 99.0% took its thread-local run cache. `gmmu_map` ran 0 times per
+5 s and `g_unmap_gen` never moved, so the page table and the guest memory behind it held still.
+
+A per-thread translation cache then answered 95.7% of the `gmmu_translate` calls (14.2M of 14.8M per 5 s). It was built
+to ship: 1024 direct-mapped entries of the GPU page, its guest page and a generation packed from the page table's and
+`mem_unmap_generation`'s counters, the page table's moved twice around `gmmu_map` and `gmmu_unmap`. It measured worse,
+not better. On one exe pair built this session (base `B1955235`, cache `B6C4729B`), the same 60 s village script with
+`--nvn_measure=1`:
+
+- base: 2543 frames, steady 41.3 to 41.9 FPS, `guest_ms` 3.132, `gpu_ms` 20.310, `frame_ms` median 23.820, p99 26.884,
+  GPU thread cpu 70.2% busy 75.2%.
+- cache: 2458 frames, steady 39.1 to 41.1 FPS, `guest_ms` 3.155, `gpu_ms` 21.342, `frame_ms` median 24.658, p99 31.097,
+  GPU thread cpu 74.4% busy 74.9%.
+
+The cache burns about 4 points of process CPU and loses about 3% of the frames. The two page-table loads are L1-cache
+resident and the index is two shifts, while the cache check adds a 24 KB thread-local probe and two generation loads.
+The walk is the floor, and `gmmu_run`'s single walk per range is already the cheaper form of it. Reverted, and address
+translation is not a lever.
+
+## The load's stall is the game's own unpack
+
+The remaining stutter is in the first 25 s, and it is not the runtime's. Fresh profiles of the load (a 42 s run) put a
+1264 ms frame at 12.15 s and many 50 to 200 ms frames from 12 to 21 s. Every one of them logs 0 shaders translated, 0
+pipelines made, 0 render targets made, 0 texture uploads and 0 ms in finishes. In the 10 to 20 s window the GPU thread
+is only 38% busy (wait 62%) and no thread is saturated: `guest 80 main` is 30% busy (game 20.1%) and waits 70%, and
+the next three guest threads are about 24 to 28% busy. At 11.49 s the game opens `ha_area00.gfpak` (68,017.6 KB),
+the 1264 ms frame follows, and the four guest threads then run the game's own parallel unpack (`game` 15 to 20% each).
+The file is mapped by `romfs_map` and its read is a memcpy, so the wall time is the guest's decompression, not the
+read or an upload. The steady village after 25 s has no frame over 50 ms.
+
 ## Next
 
-The shipped replay send is not the lever and the frame is GPU bound. The largest CPU self is `render_draw`, diffuse in
-the earlier per-pc split (the index scan, `fs_key`, the viewport and scissor setup). Re-add the temporary per-pc
-profiler (`SNX_PROF_PC`, `PROF_TOP` raised) and split `render_draw` by line on this build. Or take the address
-translation as one named item (`gmmu_l1_index` 1.87, `mem_mapped_run` 1.59, `gmmu_aliases` 0.93). Do not retry the
-capture page walk by run (neutral). The earlier do-not-retry list stands.
+The frame is GPU bound (`gpu_ms` about 20.3 against a 23.8 ms median) and the CPU self is diffuse, so a further CPU cut
+lowers the busy time but not the frame rate. The largest named CPU blocks left are XXH3's page hash (3.0), `render_draw`
+(about 5 to 6, diffuse), `desc_set_cached` (1.6) and `method_acts` (1.6). If the goal is the 40 FPS itself, the lever is
+GPU work, not CPU, and it needs a decision before a large change. Do not retry a GPU page translation cache (worse), the
+capture page walk by run (neutral), inlining `nvn_oplist_next`, or the earlier do-not-retry list.
