@@ -844,3 +844,36 @@ The recording thread's update work and the descriptor pools' pressure fall with 
 Next: the dynamic offsets for the constant buffers, or a split of a stage's set into the per-pass descriptors (targets and
 textures) and the per-draw ones. Both are multi-session and need the picture check. Do not retry cross-frame descriptor
 set reuse (neutral, the sets differ per draw).
+
+## The dynamic offset, and the device's limit
+
+The constant buffer's offset moves from the set into the bind, as `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC`: the
+descriptor holds the buffer at offset 0 with the shader's range, and `vkCmdBindDescriptorSets`'s `pDynamicOffsets`
+carries the real offset, which Vulkan adds to the descriptor's offset. The effective range is the same as before
+(`[o, o + range)`), so the picture is unchanged by construction. The set cache (`desc_set_cached`) then hashes buffer and
+range alone, and the bind compares the offsets too (`g_dyn.offs`) so a reused set still gets this draw's block.
+
+The first implementation made all 18 constant buffers dynamic. The validation layer refused it: this GPU (RTX 2060
+SUPER, driver 9b4a0000) reports `maxDescriptorSetUniformBuffersDynamic` 15, and a pipeline layout counts the dynamic
+uniform buffers over all its sets. The layout has 5 stage sets, so 18 a set is 90 against a limit of 15
+(`VUID-VkPipelineLayoutCreateInfo-descriptorType-03030`). The driver still ran, but the image is not guaranteed on
+another GPU, so the change cannot cover all 18.
+
+A per-buffer test found which one matters. Making cbuf 0 to 2 dynamic in every stage set (3 a set, 15 over five sets) was
+neutral: 2417 new and 1366 reused sets a frame, the baseline. Making only cbuf 6 dynamic recovered nearly all of the
+all-18 saving: 1634 new and 2154 reused a frame. So the per-draw offset is cbuf 6, the draw's object block, and that is
+what the 811 offset-only sets a frame carried. The mask `VK_CB_DYN_MASK` (`gpu/vk/vk.h`) is bit 6, which is 5 dynamic
+uniform buffers over the five sets, inside the limit. The validation layer is clean with `--vk_validation=1`: no
+03030, 03038, dynamic offset range or unwritten descriptor rule fires.
+
+The result on the village (80 s runs, `--profile=1 --vk_gpu_profile=1 --nvn_measure=1 --fullscreen=1`) is two runs
+whose steady `frame_ms` medians are 23.69 to 23.77 and 23.42 to 23.59 ms against the baseline 24.18 to 24.30. The sets
+written a frame are 1634 and 1614 against 2419, and the reused 2154 and 2175 against 1366. In the GPU thread's
+symbolized profile `desc_set_cached` leaves the top list (1.65% before), the host `memcpy` falls 3.73 to 3.51 and XXH3
+2.68 to 2.49. That is about 2 to 3% of the frame, so the descriptor set was a small lever, not the owner of the busy
+time.
+
+The residual 1634 sets still differ every draw by something other than cbuf 6: the storage buffers and the textures,
+which fill the set's key with their own offsets and views. Those are the next candidate, but storage buffers have the
+same device shape (`maxDescriptorSetStorageBuffersDynamic` 16 over the whole layout), so the split of a stage's set into
+a per-pass set and a per-draw set is the more direct lever.

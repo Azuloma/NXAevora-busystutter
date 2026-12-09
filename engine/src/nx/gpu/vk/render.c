@@ -1868,6 +1868,15 @@ static void dw_buffer(DescWrites* d, VkDescriptorSet set, u32 binding, VkDescrip
                                           .descriptorType = type,
                                           .pBufferInfo = &d->bi[binding]};
 }
+/* a constant buffer's descriptor: the chosen ones hold the buffer at offset 0 and leave the offset to the bind, which
+   dyn carries at the binding's slot */
+static void dw_cb(DescWrites* d, u32 binding, VkBuffer b, u64 off, u64 range, u32* dyn) {
+    if (VK_CB_DYN_MASK >> binding & 1) {
+        dw_buffer(d, VK_NULL_HANDLE, binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, b, 0, range);
+        dyn[vk_cb_dyn_slot(binding)] = (u32)off;
+    } else
+        dw_buffer(d, VK_NULL_HANDLE, binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, b, off, range);
+}
 
 static int is_target(Surf* s, Surf** rt, Surf* zt, u32 n) {
     if (s == zt) return 1;
@@ -2116,14 +2125,15 @@ static VkDescriptorSet desc_set_cached(VkDescriptorSetLayout layout, DescWrites*
 }
 static VkDescriptorSet stage_set_(GpuChannel* ch, int stage, VkSh* s, Surf** rt, Surf* zt, u32 n, int* zt_ro,
                                   u32* fb, u64* scaled, u64* aspect, TexRes* res, const VkDrawStorage* draw,
-                                  DrawImages* images, u64 base_fs);
+                                  DrawImages* images, u64 base_fs, u32* dyn);
 /* scaled: a bit for each texture slot bound to a scaled render target; aspect: the same for the slots at the
    target's aspect ratio (scaled_coords in spirv_translate.c) */
 static VkDescriptorSet stage_set(GpuChannel* ch, int stage, VkSh* s, Surf** rt, Surf* zt, u32 n, int* zt_ro, u32* fb,
                                  u64* scaled, u64* aspect, TexRes* res, const VkDrawStorage* draw,
-                                 DrawImages* images, u64 base_fs) {
+                                 DrawImages* images, u64 base_fs, u32* dyn) {
     SNX_ZONE(z, "stage set");
-    VkDescriptorSet set = stage_set_(ch, stage, s, rt, zt, n, zt_ro, fb, scaled, aspect, res, draw, images, base_fs);
+    VkDescriptorSet set =
+        stage_set_(ch, stage, s, rt, zt, n, zt_ro, fb, scaled, aspect, res, draw, images, base_fs, dyn);
     SNX_ZONE_END(z);
     return set;
 }
@@ -2149,12 +2159,14 @@ static Surf* pass_guest_source(Surf* t) {
 }
 static VkDescriptorSet stage_set_(GpuChannel* ch, int stage, VkSh* s, Surf** rt, Surf* zt, u32 n, int* zt_ro,
                                   u32* fb, u64* scaled, u64* aspect, TexRes* res, const VkDrawStorage* draw,
-                                  DrawImages* images, u64 base_fs) {
+                                  DrawImages* images, u64 base_fs, u32* dyn) {
     u32* r = ch->r3d;
     VkDescriptorSetLayout layout = g_vk_dslayout[s->indexed][shader_vk_set(stage)];
     VkDescriptorSet set = VK_NULL_HANDLE; /* the writes take it once their contents are known (desc_set_cached) */
     DescWrites d;
     d.n = 0;
+    /* the bind needs an offset for every dynamic slot in layout order, written or not */
+    for (int i = 0; i < VK_CB_DYNAMIC; i++) dyn[i] = 0;
     for (int i = 0; i < 18; i++) {
         if (!(s->si.cbuf_mask & (1u << i))) continue;
         u32 sz = cb_range(ch, stage, s, i);
@@ -2170,7 +2182,8 @@ static VkDescriptorSet stage_set_(GpuChannel* ch, int stage, VkSh* s, Surf** rt,
         /* the lit draw's fog bank with its alpha removed, so that the pass rebuilds the game fog itself */
         if (stage == 4 && i == 3 && vk_vfog_on() && vfog_lit_program(base_fs))
             vfog_bank_mute_block(ch->cbind[stage][i], ch->cbind_size[stage][i], sz, &b, &o);
-        dw_buffer(&d, set, SNX_VKB_CB + i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, b, o, sz);
+        /* the set holds the buffer from offset 0 with the shader's range; o travels with the bind */
+        dw_cb(&d, SNX_VKB_CB + i, b, o, sz, dyn);
     }
     for (int i = 0; i < s->si.ngbuf && i < 16; i++) {
         const VkDrawGbuf* gb = &draw->b[stage ? 1 : 0][i];
@@ -2400,6 +2413,7 @@ static struct {
     VkPipeline pipe;
     VkPipelineLayout layout; /* the one sets were bound through: another may disturb them */
     VkDescriptorSet sets[5];
+    u32 offs[5][VK_CB_DYNAMIC]; /* the dynamic constant buffer offsets bound with each set */
     u32 fb, cull, front, topo, restart, discard, bias_on, dt, dw, dcmp, dbounds, st;
     VkViewport vp[GUEST_VIEWPORTS];
     VkRect2D sc[GUEST_VIEWPORTS];
@@ -3577,7 +3591,9 @@ retry:
                                         stages[st]->hash);
     }
     g_scene_shift = vk_temporal_enabled() ? vk_temporal_mip_bias(zt) : 0.0f;
-    VkDescriptorSet vset = stage_set(ch, 0, vs, rt, zt, n, &zt_ro, NULL, NULL, NULL, NULL, &storage, &images, 0);
+    u32 vdyn[VK_CB_DYNAMIC] = {0}, fdyn[VK_CB_DYNAMIC] = {0}, bdyn[3][VK_CB_DYNAMIC] = {{0}};
+    VkDescriptorSet vset =
+        stage_set(ch, 0, vs, rt, zt, n, &zt_ro, NULL, NULL, NULL, NULL, &storage, &images, 0, vdyn);
     /* SNX_ARCEUS_PASS_GUEST: a reduced pass reads the scaled color targets it samples through guest-size copies */
     if (fs && g_pass_guest && pass_guest_on(g_vk_scale) > 0) {
         u32 tw[8] = {0}, th[8] = {0};
@@ -3589,7 +3605,7 @@ retry:
     }
     VkDescriptorSet fset =
         fs ? stage_set(ch, 4, fs, rt, zt, n, &zt_ro, &fb, &scaled, &aspect, fres, &storage, &images,
-                       sh.fs0 ? sh.fs0->hash : 0)
+                       sh.fs0 ? sh.fs0->hash : 0, fdyn)
            : VK_NULL_HANDLE;
     if (g_pg_draw && g_pg_textures) pass_guest_served(fs->hash, g_pg_textures);
     g_pg_draw = 0;
@@ -3606,7 +3622,8 @@ retry:
             bset_ok = 0;
             break;
         }
-        bset[b] = stage_set(ch, b + 1, between[b], rt, zt, n, &zt_ro, NULL, NULL, NULL, NULL, &storage, NULL, 0);
+        bset[b] = stage_set(ch, b + 1, between[b], rt, zt, n, &zt_ro, NULL, NULL, NULL, NULL, &storage, NULL, 0,
+                            bdyn[b]);
         if (!bset[b]) bset_ok = 0;
     }
     g_scene_shift = 0.0f; /* the draw's textures are bound */
@@ -3896,15 +3913,31 @@ retry:
         memset(g_dyn.sets, 0, sizeof g_dyn.sets);
         g_dyn.layout = layout;
     }
-    if (fresh || g_dyn.sets[0] != vset || (fs && g_dyn.sets[1] != fset)) {
+    /* the constant buffers are dynamic: a draw of the same buffers and ranges shares the set, but its own offsets
+       (a new object's block) go through the bind, so the offsets are part of what a rebind compares */
+    int sets01 = fresh || g_dyn.sets[0] != vset || (fs && g_dyn.sets[1] != fset);
+    if (!sets01) {
+        sets01 = memcmp(g_dyn.offs[0], vdyn, sizeof vdyn) != 0;
+        if (fs) sets01 |= memcmp(g_dyn.offs[1], fdyn, sizeof fdyn) != 0;
+    }
+    if (sets01) {
         g_dyn.sets[0] = vset;
         g_dyn.sets[1] = fs ? fset : VK_NULL_HANDLE;
-        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, fs ? 2 : 1, sets, 0, NULL);
+        memcpy(g_dyn.offs[0], vdyn, sizeof vdyn);
+        u32 dyn[2 * VK_CB_DYNAMIC];
+        memcpy(dyn, vdyn, sizeof vdyn);
+        if (fs) memcpy(dyn + VK_CB_DYNAMIC, fdyn, sizeof fdyn);
+        memcpy(g_dyn.offs[1], fdyn, sizeof fdyn);
+        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, fs ? 2 : 1, sets,
+                                  fs ? 2 * VK_CB_DYNAMIC : VK_CB_DYNAMIC, dyn);
     }
     for (b = 0; b < 3; b++)
-        if (bset[b] && (fresh || g_dyn.sets[2 + b] != bset[b])) {
+        if (bset[b] && (fresh || g_dyn.sets[2 + b] != bset[b] ||
+                        memcmp(g_dyn.offs[2 + b], bdyn[b], sizeof bdyn[b]))) {
             g_dyn.sets[2 + b] = bset[b];
-            rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, (u32)b + 2, 1, &bset[b], 0, NULL);
+            memcpy(g_dyn.offs[2 + b], bdyn[b], sizeof bdyn[b]);
+            rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, (u32)b + 2, 1, &bset[b],
+                                      VK_CB_DYNAMIC, bdyn[b]);
         }
     if (k->nbind)
         rec_CmdBindVertexBuffers2(cb, 0, k->nbind, vbuf, voff, vsize, g_vk.has_dynamic_stride ? pl->stride : NULL);
@@ -4194,10 +4227,9 @@ retry:
             const int fset_index = shader_vk_set(ST_FS), vset_index = shader_vk_set(ST_VS);
             DescWrites sv, sf;
             sv.n = sf.n = 0;
-            dw_buffer(&sv, VK_NULL_HANDLE, SNX_VKB_CB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, skin.block, skin.offset,
-                      skin.size);
-            dw_buffer(&sf, VK_NULL_HANDLE, SNX_VKB_CB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, skin.block, skin.offset,
-                      skin.size);
+            u32 sdyn[VK_CB_DYNAMIC] = {0};
+            dw_cb(&sv, SNX_VKB_CB, skin.block, skin.offset, skin.size, sdyn);
+            dw_cb(&sf, SNX_VKB_CB, skin.block, skin.offset, skin.size, sdyn);
             sf.ii[0] = (VkDescriptorImageInfo){skin.sampler, skin.depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             sf.w[sf.n++] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                                   .dstBinding = SNX_VKB_TEX,
@@ -4220,9 +4252,9 @@ retry:
                 const VkDeviceSize before_offset = skin.before_offset, before_size = skin.before_size, stride = 12;
                 rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, spipe);
                 rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, (u32)vset_index, 1, &sets2[0],
-                                          0, NULL);
+                                          VK_CB_DYNAMIC, sdyn);
                 rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, (u32)fset_index, 1, &sets2[1],
-                                          0, NULL);
+                                          VK_CB_DYNAMIC, sdyn);
                 rec_CmdBindVertexBuffers2(cb, k->nbind, 1, &skin.before, &before_offset, &before_size,
                                           g_vk.has_dynamic_stride ? &stride : NULL);
                 if (g_vk.has_feedback_dynamic) rec_CmdSetAttachmentFeedbackLoopEnableEXT(cb, VK_IMAGE_ASPECT_NONE);
@@ -4267,8 +4299,8 @@ retry:
             const int fset_index = shader_vk_set(ST_FS);
             DescWrites od;
             od.n = 0;
-            dw_buffer(&od, VK_NULL_HANDLE, SNX_VKB_CB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, object.block, object.offset,
-                      object.size);
+            u32 odyn[VK_CB_DYNAMIC] = {0};
+            dw_cb(&od, SNX_VKB_CB, object.block, object.offset, object.size, odyn);
             VkDescriptorSet oset =
                 opipe ? desc_set_cached(g_vk_dslayout[(k->arrays >> fset_index) & 1][fset_index], &od)
                       : VK_NULL_HANDLE;
@@ -4286,8 +4318,8 @@ retry:
                                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
                 if (vk_temporal_object_begin(cb, &oz, zt->f.stencil)) {
                     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, opipe);
-                    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, (u32)fset_index, 1, &oset, 0,
-                                              NULL);
+                    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, (u32)fset_index, 1, &oset,
+                                              VK_CB_DYNAMIC, odyn);
                     if (g_vk.has_feedback_dynamic) rec_CmdSetAttachmentFeedbackLoopEnableEXT(cb, VK_IMAGE_ASPECT_NONE);
                     rec_CmdSetDepthTestEnable(cb, 1);
                     rec_CmdSetDepthWriteEnable(cb, 0);

@@ -1101,6 +1101,7 @@ rebind:
     VkBuffer bufimg_buf[8] = {0};
     u64 bufimg_off[8] = {0};
     u32 nw = 0;
+    u32 cbdyn[VK_CB_DYNAMIC] = {0}; /* the dynamic constant buffer offsets, SNX_VKB_CB + i */
     for (int i = 0; i < 8; i++)
         if (p->si.cbuf_mask & (1u << i)) {
             /* only the bytes the shader reads (robust buffer access keeps reads past them in bounds, of undefined
@@ -1126,13 +1127,16 @@ rebind:
             }
             memcpy(dst, g_cb[i], n);
             memset(dst + n, 0, range - n);
-            bi[nw] = (VkDescriptorBufferInfo){cbuf, o, range};
+            int dyn = VK_CB_DYN_MASK >> i & 1;
+            bi[nw] = (VkDescriptorBufferInfo){cbuf, dyn ? 0 : o, range};
             w[nw] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                            .dstSet = set,
                                            .dstBinding = SNX_VKB_CB + i,
                                            .descriptorCount = 1,
-                                           .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                           .descriptorType = dyn ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
+                                                                 : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                            .pBufferInfo = &bi[nw]};
+            if (dyn) cbdyn[vk_cb_dyn_slot(SNX_VKB_CB + i)] = (u32)o;
             nw++;
         }
     u64 so[16];
@@ -1461,7 +1465,7 @@ rebind:
         rec_CmdPipelineBarrier2(cb, &cdi);
     }
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->p);
-    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vk_playout, 0, 1, &set, 0, NULL);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vk_playout, 0, 1, &set, VK_CB_DYNAMIC, cbdyn);
     rec_CmdDispatch(cb, gx, gy, gz);
     if (resident) {
         vk_all_barrier(cb); /* its writes before what reads them next */

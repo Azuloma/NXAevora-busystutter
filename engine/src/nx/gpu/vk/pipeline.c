@@ -217,16 +217,20 @@ static VkDescriptorType binding_type(u32 i) {
     if (i == SNX_VKB_TEXARRAY || i == SNX_VKB_TEXDEPTH) return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     if (i == SNX_VKB_TEXFUNCS || i == SNX_VKB_TEXMAP) return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     if (i >= SNX_VKB_IMGBUF) return VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
-    return i < SNX_VKB_SSBO  ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-           : i < SNX_VKB_TEX ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
-           : i < SNX_VKB_IMG ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-           : i < SNX_VKB_RS  ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                             : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    /* the chosen constant buffers carry their per-draw offset in the bind (pDynamicOffsets): the set holds the buffer
+       and range alone, so its contents are shared by every draw of a pass that reads the same buffer and range */
+    return i < 32 && (VK_CB_DYN_MASK >> i & 1) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
+           : i < SNX_VKB_SSBO               ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+           : i < SNX_VKB_TEX                ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+           : i < SNX_VKB_IMG                ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+           : i < SNX_VKB_RS                 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                            : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 }
 void vk_pool_sizes(VkDescriptorPoolSize* sz, u32 sets) {
     static const VkDescriptorType ty[VK_POOL_TYPES] = {
         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER};
+        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC};
     int k;
     for (k = 0; k < VK_POOL_TYPES; k++) {
         u32 n = 0;
@@ -320,18 +324,21 @@ void vk_pipeline_init(void) {
         VkDescriptorPoolSize n[VK_POOL_TYPES];
         vk_pool_sizes(n, 1);
         const VkPhysicalDeviceLimits* l = &g_vk.props.limits;
-        if (n[0].descriptorCount > l->maxPerStageDescriptorUniformBuffers ||
+        u32 ub = n[0].descriptorCount + n[5].descriptorCount; /* static and dynamic uniform buffers */
+        if (ub > l->maxPerStageDescriptorUniformBuffers ||
             n[1].descriptorCount > l->maxPerStageDescriptorStorageBuffers ||
             n[2].descriptorCount > l->maxPerStageDescriptorSamplers ||
             n[2].descriptorCount > l->maxPerStageDescriptorSampledImages ||
             n[3].descriptorCount > l->maxPerStageDescriptorStorageImages ||
-            n[0].descriptorCount + n[1].descriptorCount + n[2].descriptorCount + n[3].descriptorCount + 8 >
-                l->maxPerStageResources)
+            ub + n[1].descriptorCount + n[2].descriptorCount + n[3].descriptorCount + 8 > l->maxPerStageResources)
             WARN("vulkan: a stage's descriptor set (%u uniform and %u storage buffers, %u textures, %u images) is "
                  "past this GPU's per-stage limits (%u, %u, %u, %u): pipelines may fail\n",
-                 n[0].descriptorCount, n[1].descriptorCount, n[2].descriptorCount, n[3].descriptorCount,
+                 ub, n[1].descriptorCount, n[2].descriptorCount, n[3].descriptorCount,
                  l->maxPerStageDescriptorUniformBuffers, l->maxPerStageDescriptorStorageBuffers,
                  l->maxPerStageDescriptorSamplers, l->maxPerStageDescriptorStorageImages);
+        if ((u32)VK_CB_DYNAMIC * (u32)g_vk_stage_sets > l->maxDescriptorSetUniformBuffersDynamic)
+            WARN("vulkan: %u dynamic constant buffers over %d stage sets are past this GPU's limit of %u\n",
+                 VK_CB_DYNAMIC, g_vk_stage_sets, l->maxDescriptorSetUniformBuffersDynamic);
     }
     g_vk_playout = vk_playout(0);
     if (!g_vk_playout) fatal("vulkan: cannot create shader pipeline layout");

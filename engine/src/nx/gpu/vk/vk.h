@@ -250,7 +250,19 @@ VkDescriptorSet vk_desc_alloc(VkDescriptorSetLayout layout);
 VkDescriptorPool vk_desc_pool_new(void); /* a pool for 1024 sets of the stage layouts */
 u32 vk_frame_slot(void);                 /* the frame slot being recorded */
 /* a descriptor pool's sizes (VK_POOL_TYPES entries) for `sets` sets of the stage layouts (gpu/vk/pipeline.c) */
-#define VK_POOL_TYPES 5 /* descriptor types in a set: uniform, storage buffers, textures, images, texel buffers */
+#define VK_POOL_TYPES 6 /* descriptor types in a set: uniform, storage buffers, textures, images, texel buffers, dynamic
+                           uniform buffers (the constant buffers, gpu/vk/pipeline.c binding_type) */
+/* The constant buffers whose per-draw offset travels through the bind (pDynamicOffsets) rather than the set. This GPU
+   (NVIDIA) allows 15 dynamic uniform buffers in a pipeline layout over all its sets, so no more than three with five
+   stage sets: the set layouts share one binding_type, and the aggregate is what the device checks. The bit of a constant
+   buffer sets its binding: cbuf 6 holds the draw's object block, the per-object constant buffer. */
+#define VK_CB_DYN_MASK 0x00000040u /* cbuf 6 */
+#define VK_CB_DYNAMIC 1            /* the bits of VK_CB_DYN_MASK */
+_Static_assert(__builtin_popcount(VK_CB_DYN_MASK) == VK_CB_DYNAMIC, "VK_CB_DYNAMIC counts the mask's bits");
+/* a constant buffer's dynamic offset slot in a bind: the chosen bindings in layout order */
+static inline u32 vk_cb_dyn_slot(u32 binding) {
+    return (u32)__builtin_popcount(VK_CB_DYN_MASK & ((1u << binding) - 1));
+}
 void vk_pool_sizes(VkDescriptorPoolSize* sz, u32 sets);
 extern u32 g_vk_buffer_image_slots; /* storage texel buffer bindings in the compute set, from SNX_VKB_IMGBUF */
 /* the staging alignment that suits every use: uniform, storage, vertex and index buffers */
