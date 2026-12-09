@@ -260,3 +260,28 @@ The next unit records the tail in this slot on the GPU thread and unbinds it aft
 picture checks the slot's lifecycle without the thread. Two lifetimes need the check there: the tail's rings can hold
 results a later frame reads, which `vk_frame_hold` protects for a frame slot and must also protect for the tail slot,
 and the present must record in `g_cur` after `vk_replay_slot_end`. The worker thread then only binds the recorder too.
+
+## Unit 48
+
+The tail slot's lifetime is defined before anything records in it, and the bind attempt that found the limit is
+recorded here rather than landed. Two rules now hold for the tail slot. `vk_frame_hold` sets the tail slot's `hold`
+besides the previous frame's, because this frame can read the tail's output too and the next tail must not recycle it
+under the reader. And `frame_recycle` waits for every submission already reserved (`g_gval`) when the slot is the tail
+slot, because the tail records after this frame's split and after the frame before ended with its present, so either
+can still read its rings past the tail's own last submission. Nothing binds the slot yet, so both rules are dormant
+and the game is unchanged.
+
+The bind was tried and reverted. With `vkr_replay_tail_begin` calling `vk_replay_slot_begin` and
+`vkr_replay_tail_submit` calling `vk_replay_slot_end`, the game hangs at the first complex village frame (about present
+650, just after the 246 ms load frame with 406 texture uploads). A graphics submission is handed to `vkQueueSubmit2` and
+never completes while carrying no semaphore wait, the release thread waits for the next timeline value, the game thread
+holds `vk_lock` waiting for that release's gate, and so the GPU thread blocks on `vk_lock`. Some runs instead lose the
+device to a TDR at the same frame. The failure moves between the tail slot and a frame slot from run to run. Ruled out
+as causes: leaving the tail's output ring unreset (same hang), the tail-slot hold, the late recycle, the validation
+layer (it reported no invalid command, only benign SPIR-V and fragment-output notices), and the recorder thread (it
+reaches the top of its loop with its ring drained). The difference from units 43 to 47, which recorded the same
+commands in the frame slot, is the tail slot's own command pool, rings, descriptor pools and recorder set pools.
+
+Verified as it stands: `ctest` 294/294 (5 skipped) and 75 second village runs of 3318 frames without
+`SNX_ARCEUS_PARALLEL_REPLAY` and 3310 with it, both `faults=0`, `dropped=0`, `missing=0`, `shown=1`, about 1,138,000
+draws over 600 presents, 44.5 and 43.9 FPS, `frame_ms` medians 22.20 and 22.43.

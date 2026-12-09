@@ -311,6 +311,13 @@ static void land_through(u64 value) {
 static void frame_recycle(Frame* f) {
     const u32 slot = (u32)(f - g_fr);
     u64 done = f->last > f->hold ? f->last : f->hold;
+    /* The tail slot records after this frame's split, which is submitted before it begins, and the frame before it
+       ended with its present: either may still read its rings, and both are submitted past the tail's own last
+       submission. Wait for everything already submitted, not only the tail's value (unit 48). */
+    if (slot >= VK_FRAMES) {
+        const u64 submitted = __atomic_load_n(&g_gval, __ATOMIC_RELAXED);
+        if (submitted > done) done = submitted;
+    }
     SNX_ZONE(z, "vk frame recycle");
     if (done) {
         timeline_wait(done, PT_TL_RECYCLE);
@@ -708,6 +715,10 @@ u64 vk_frame_id(void) { return g_frame_id; }
 void vk_frame_hold(u64 frame_id) {
     if (frame_id + 1 != g_frame_id) return; /* this frame's own rings, or an older frame's, landed when reused */
     g_fr[(g_cur + VK_FRAMES - 1) % VK_FRAMES].hold = vk_submit_number();
+    /* the replay tail writes its output in its own slot, and this frame may read it as well: hold that slot too, so
+       the next tail does not recycle it under the reader (unit 48). It is only set when a reader exists, so this does
+       not delay a tail whose results nobody kept */
+    g_fr[VK_FRAMES].hold = vk_submit_number();
 }
 u32 vk_frame_slot(void) { return t_slot < 0 ? g_cur : (u32)t_slot; }
 void vk_frame_slot_bind(u32 slot) { t_slot = (int)slot; }
