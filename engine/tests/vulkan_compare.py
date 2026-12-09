@@ -147,6 +147,7 @@ static int written_since_gva(u64 gva, u64 len, u32 since) {
 static u64 vk_frame_id(void) { return 1; }
 static u64 vk_submit_number(void) { return 1; }
 static u64 gpu_mem_generation(void) { return 1; }
+static int gpu_mem_dirty_since(u64 since, u64 a, u64 sz) { (void)since, (void)a, (void)sz; return 0; }
 static u32 vk_ww_now(void) { return 1; }
 static void out_pages(void* o, int d) { (void)o, (void)d; }
 /* GPU addresses are guest addresses, but for the pages check_src unmaps */
@@ -742,7 +743,8 @@ def main():
     body += function(writeback, "static int in_guest(")
     body += between(writeback, "typedef struct {\n    u64 addr;", "static void landing_put(")
     for sig in ("static void landing_put(", "static void landing_note(", "static int write_changed(",
-                "void vk_write_changed(", "int vk_write_changed_found(", "void vk_write_changed_landing("):
+                "void vk_write_changed(", "int vk_write_changed_found(", "void vk_write_changed_landing(",
+                "void vk_write_changed_whole("):
         body += function(writeback, sig)
     body += between(buffer, "typedef struct {\n    const GfxOut* e;", "/* the changed bytes of e's")
     for sig in ("static void out_span_page(", "static void out_spans(", "static int pages_meet(",
@@ -767,6 +769,7 @@ def main():
     body += "static void land_count_frame(u64 frame) { (void)frame; }\nstatic void land_copy(void) {}\n"
     body += "static void frame_probe_begin(u64 frame) { (void)frame; }\n"
     body += "static void frame_probe_end(u64 frame) { (void)frame; }\n"
+    body += function(buffer, "static u64 whole_clean_pages(")
     body += function(buffer, "int vk_buf_frame_land_one(")
     body += function(buffer, "void vk_buf_frame_done(")
     body += "#undef malloc\n#undef realloc\n" + TESTS

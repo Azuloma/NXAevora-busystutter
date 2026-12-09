@@ -252,6 +252,8 @@ typedef struct GfxOut {
     /* earlier pending results were copied into buf on the GPU when it was made (gfx_overlay, atlas_fill): org holds
        guest memory without them until each lands (out_rebase) */
     int composed;
+    /* a proven-whole capture: its draw writes every byte, so org was not read and only the landing needs the bytes */
+    int whole;
     u32 wseen; /* the write tracking clock before org was read (vk_ww_now): copyable_span skips comparing pages since */
     /* SNX_ARCEUS_PERF_COMPARE=2 (PERF-28 3): a composed result's places in the walk's index (walk_add), its order
        among the results and the stamp of the last landing that found it there */
@@ -550,6 +552,12 @@ static void chg_put(void* ctx, u32 from, u32 n) {
 /* e's changed runs into g_chg: 0 when none, or with no memory for them (every byte is a candidate then, one run) */
 static u32 out_changed_runs(const GfxOut* e) {
     u32 k = 0;
+    if (e->whole) { /* no original bytes: every byte the draw wrote is a change for the later composed results */
+        g_chg_for = NULL;
+        g_chg_gen++;
+        g_chg[0] = (ChgRun){0, e->size};
+        return g_nchg = 1;
+    }
     if (g_chg_for == e) { /* found by e's write, from the same bytes: nothing changed e's since (PERF-28 1b) */
         g_chg_for = NULL;
         if (g_chg_lost) g_chg[0] = (ChgRun){0, e->size}, g_nchg = 1;
@@ -586,6 +594,7 @@ static u32 out_changed_runs(const GfxOut* e) {
 typedef struct {
     const GfxOut* e;
     GfxOut* o;
+    int whole; /* e has no original bytes: all of its span is a change */
 } Rebase;
 /* the changed bytes of e's [from, from + n) into o's original bytes at at. Eight bytes at a time: a result is mostly
    the bytes it read, and a byte loop here was 84% of the release thread's time in one game */
@@ -593,6 +602,10 @@ static void rebase_bytes(const Rebase* r, u64 at, u64 from, u64 n) {
     const u8 *res = r->e->ptr + from, *org = r->e->org + from;
     u8* dst = r->o->org + at;
     u64 k = 0;
+    if (r->whole) { /* every byte is a candidate, and the original bytes are not there to compare */
+        memcpy(dst, res, n);
+        return;
+    }
     for (; k + 8 <= n; k += 8) {
         u64 a, b, d, m;
         memcpy(&a, res + k, 8);
@@ -626,7 +639,7 @@ static void rebase_span(void* user, u64 at, u64 from, u64 n) {
     }
 }
 static void out_rebase(const GfxOut* e, GfxOut* o) {
-    Rebase r = {e, o};
+    Rebase r = {e, o, e->whole};
     out_spans(e, o->addr, o->size, o->vmap, rebase_span, &r);
 }
 static GfxOut** g_wcand;
@@ -800,6 +813,21 @@ static void frame_probe_end(u64 frame) {
     }
     g_probe_frame = 0;
 }
+/* a proven-whole result's pages that still hold their original bytes: neither the CPU nor the front end wrote them
+   since the capture. Asked at the landing, after the prepare's flushes may have landed results over them */
+static u64 whole_clean_pages(void* ctx) {
+    const GfxOut* o = ctx;
+    const u64 base = o->addr & ~4095ull, end = o->addr + o->size;
+    u64 clean = 0;
+    for (u32 i = 0; i < o->npages; i++) {
+        const u64 pa = base + (u64)i * 4096 < o->addr ? o->addr : base + (u64)i * 4096;
+        const u64 pb = base + (u64)(i + 1) * 4096 > end ? end : base + (u64)(i + 1) * 4096;
+        if (pa >= pb) continue;
+        if (written_since_gva(pa, pb - pa, o->wseen) == 0 && !gpu_mem_dirty_since(o->gw0, pa, pb - pa))
+            clean |= 1ull << i;
+    }
+    return clean;
+}
 static VmaAllocation g_inv_mem; /* the allocation of the last invalidation, and the frame it served */
 static u64 g_inv_frame;
 /* Lands one result of frame: 1 when one did, 0 when none is left. Under vk_lock; every list is
@@ -846,7 +874,11 @@ int vk_buf_frame_land_one(u64 frame) {
         const u32 gen = ++g_chg_gen; /* every filling of g_chg counts, a nested one of this kind too */
         g_nchg = 0;
         g_chg_lost = 0;
-        if (vk_write_changed_found(o->addr, o->ptr, o->org, o->size, chg_put, NULL) && g_chg_gen == gen)
+        if (o->whole) {
+            g_chg[0] = (ChgRun){0, o->size};
+            g_nchg = 1;
+            g_chg_for = o;
+        } else if (vk_write_changed_found(o->addr, o->ptr, o->org, o->size, chg_put, NULL) && g_chg_gen == gen)
             g_chg_for = o;
         if (t) cap_step(&t, ns, PCL_WRITE);
         out_pages(o, -1);
@@ -862,7 +894,10 @@ int vk_buf_frame_land_one(u64 frame) {
            nested flushes, before the store may drop vk_lock, so a result that lands meanwhile reads the rebased org */
         RebaseJob rj = {o, 0, 0, 0, t ? walk : NULL};
         const u64 rb0 = t ? plat_ns() : 0;
-        vk_write_changed_landing(o->addr, o->ptr, o->org, o->size, land_rebase, &rj);
+        if (o->whole)
+            vk_write_changed_whole(o->addr, o->ptr, o->size, whole_clean_pages, o, land_rebase, &rj);
+        else
+            vk_write_changed_landing(o->addr, o->ptr, o->org, o->size, land_rebase, &rj);
         if (t) {
             ns[PCL_RUNS] += rj.runs_t - rb0;
             ns[PCL_WALK] += rj.walk_ns;
@@ -1184,6 +1219,7 @@ static int out_copyable(const GfxOut* o, u64 lo, u64 hi) {
     const u8* host = gmem_host(lo, hi - lo);
     if (o->frame_id + 1 < vk_frame_id() || !host) return 0;
     if (vk_written_since(host, hi - lo, o->wseen) == 0) return 1;
+    if (o->whole) return 0;    /* no original bytes to compare the guest's against */
     if (o->initial) return 0; /* the baseline is still being produced by the GPU */
     host = gmem_ptr_untracked(lo, hi - lo);
     return host && !memcmp(host, o->org + (lo - o->addr), hi - lo);
@@ -1206,6 +1242,10 @@ static void copyable_span(void* user, u64 at, u64 from, u64 n) {
         return;
     }
     if (vk_written_since(host, n, c->o->wseen) == 0) return;
+    if (c->o->whole) {
+        c->ok = 0;
+        return;
+    }
     if (c->o->initial) {
         c->ok = 0;
         return;
@@ -2094,7 +2134,7 @@ static void cap_note(u64 gva, u32 len) {
     (void)gpu_mem_written_ask(gen[1], 0, gva, len, &outside, &kinds);
     perf_caps_add(&g_perf_caps, frame, gva, len, kinds & (1u << PSK_GPU | 1u << PSK_PUBLISH));
 }
-int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off) {
+static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whole) {
     GfxOut* o;
     unlocked_note(VKU_COPY_WRITABLE);
     out_wrote(); /* every way out that hands a buffer is a write (SNX_ARCEUS_PERF_INPLACE=3), the zero one too */
@@ -2114,15 +2154,22 @@ int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off) {
     u64 wr_t = g_perf_times ? plat_ns() : 0, st[PWS_N] = {0}; /* PERF-20: the steps' times */
     if (!pending) gmem_need(gva, len);
     int owned = !pending && range_owned(gva, len);
+    /* A proven-whole capture writes every byte, so the original bytes are only ever read by a landing. When write
+       tracking can prove the CPU left the range alone, the landing stores the result whole and needs no snapshot */
+    if (whole && (owned || pending || g_ww <= 0 || ((gva & 0xFFF) + (u64)len + 0xFFF) >> 12 > 64)) whole = 0;
     if (owned) (void)written_since_gva(gva, len, 0); /* establish the CPU-write baseline before the GPU copy */
     wr_step(&wr_t, st, PWS_SETUP);
     o = gfx_out_new((u32)(((gva & 0xFFF) + len + 0xFFF) >> 12), len);
     if (!o) return 0;
+    if (whole) {
+        o->whole = 1;
+        o->gw0 = gpu_mem_generation(); /* the front end's writes before the capture are original bytes */
+    }
     wr_step(&wr_t, st, PWS_RECORD);
     if (pending == 2) { /* guest memory's bytes, with the earlier results copied over them below (out_rebase) */
         read_untracked(gva, o->org, len);
         o->composed = 1;
-    } else if (!owned) {
+    } else if (!owned && !whole) {
         const u8* src = guest_bytes(gva, len);
         if (!src) {
             free(o);
@@ -2146,6 +2193,15 @@ int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off) {
             free(o);
             return 0;
         }
+    } else if (whole) {
+        /* the staging is handed to the draw, so it still gets the guest's bytes in case the draw reads the buffer.
+           The landing keeps its own rule and never reads them */
+        const u8* src = guest_bytes(gva, len);
+        if (!src) {
+            free(o);
+            return 0;
+        }
+        memcpy(o->ptr, src, len);
     } else
         memcpy(o->ptr, o->org, len);
     wr_step(&wr_t, st, PWS_COPY);
@@ -2185,6 +2241,12 @@ int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off) {
                          st, len);
     }
     return 1;
+}
+int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off) {
+    return buf_copy_writable(gva, len, buf, off, 0);
+}
+int vk_buf_copy_writable_whole(u64 gva, u32 len, VkBuffer* buf, u64* off) {
+    return buf_copy_writable(gva, len, buf, off, 1);
 }
 
 typedef struct {

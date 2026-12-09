@@ -492,10 +492,41 @@ with the first hash alone 1.15/1.44 and 1.33/1.70 (2.59 and 3.02 together). The 
 is mostly building the `DescWrites`, resolving the textures and `vk_rec_new_set`; the hash is roughly 0.15 ms over
 about 2970 calls a frame, so halving it saves about 0.06 ms. It is not a lever, so the second hash stays.
 
+## A proven-whole capture's landing
+
+A transform feedback capture whose draw writes every byte of its binding was still reading guest memory into the
+result's snapshot `org`, then copying that snapshot into the staging buffer, and its landing compared every byte of
+the result with the snapshot to find what to store. `perf-captures` shows the scale: 996 captures and 3.25 MB a
+frame, and `perf-writable` puts the plain path's original step at 0.21 ms, its staging copy at 0.05 and the landing's
+store step at 2.79 ms with its changed-run step at 0.97.
+
+The draw already proves the whole write. `xfb_whole` uses the rule PERF-20 already counted: no geometry or
+tessellation stage, a buffer not resumed from its counter, a guest topology drawn as itself with no restart, and at
+least the binding's size captured (`v * stride >= size`). The capture now goes through
+`vk_buf_copy_writable_whole`, which sets `GfxOut.whole`, reads guest memory once into the staging instead of into
+`org` and then into the staging, and leaves `org` unset. The landing needs no original bytes for such a result.
+`whole_clean_pages` asks the CPU write tracking (`written_since_gva`) and the front-end write record
+(`gpu_mem_dirty_since`) for each 4 KB page after the prepare's flushes, and `vk_write_changed_whole` stores each page
+the guest still holds whole, under the same landing gate and the same lock drop, and leaves the pages the CPU or the
+front end wrote. It never overwrites a byte the guest wrote, so it is conservative where the byte rule was exact, but
+the probe counts only about 130 KB a frame those pages cover. A later composed result is rebased from the whole
+result's whole span, which is equivalent to its changed runs because an unchanged byte equals the original.
+
+On one exe pair in the village, `SNX_ARCEUS_PERF_TIMES=1` and `SNX_ARCEUS_PERF_PROBES=1`, the landing's store step
+fell from 2.785 to 1.607 ms a frame and its changed-run step from 0.974 to 0.346, and `perf-land`'s landing loop fell
+from 4.660 to 2.808 ms. The plain path's original and staging steps together fell from about 0.26 to 0.22 ms. Quiet
+60 s runs at the same script gave 40.9-41.5 and 39.7-40.3 FPS (frames 2546 and 2488) against 38.6-39.1, 38.2-38.6
+and 38.1-38.9 (2423, 2418 and 2423) for a build of the same source without it. The largest gain is the release
+thread's landing, which the guest waits for at its sync point.
+
 ## Next
 
-The descriptor sets are not a lever through the hash, so the next lead is the transform feedback writable copies
-(about 3.1 ms: 996 whole captures, 2.9 MB) and the xfb original read (0.19 ms), which still needs a landing rule for
-a proven-whole result that does not read `org`. Do not retry: the write-record spans, the lock, the landing's scan or
-store, the one-draw passes, the replay's same-value skips, hashing the staging copy, advancing the write generation
-on a clean fast-path check, or cutting the descriptor cache's second hash. All were measured.
+The plain captures now skip their original read and land whole, but the composed captures (456 in the last window,
+1.7 MB) still read guest memory into `org` (0.21 ms), copy it into the staging (0.13 ms) and enter `gfx_overlay`
+(0.30 ms). A draw that writes every byte does not need the composition, but the landing's page test cannot tell an
+earlier result's landing from a foreign front-end write, so the whole store would skip those pages. Next: a composed
+whole capture that skips the composition and its original read, with the landing told which front-end writes are the
+frame's own earlier results. Or `render_draw`'s per-draw setup. Do not retry: the write-record spans, the lock, the
+landing's scan or store, the one-draw passes, the replay's same-value skips, hashing the staging copy, advancing the
+write generation on a clean fast-path check, cutting the descriptor cache's second hash, or the plain capture's
+original read. All were measured.

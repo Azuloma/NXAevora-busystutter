@@ -58,6 +58,8 @@ typedef struct GfxOut {
     u64 pages[1], vmap[1];
     u32 npages;
     int in_out;
+    int whole;
+    u64 gw0;
     struct GfxOut* next;
 } GfxOut;
 typedef struct {
@@ -142,6 +144,8 @@ static int vk_buf_copy(u64 a, u64 n, VkBuffer* b, u64* off) { return (void)a, (v
 static void gmem_need(u64 a, u64 n) { (void)a, (void)n; }
 static int range_owned(u64 a, u64 n) { return (void)a, (void)n, 0; }
 static int written_since_gva(u64 a, u64 n, u32 s) { return (void)a, (void)n, (void)s, 0; }
+static int g_ww = 1;
+static u64 gpu_mem_generation(void) { return 0; }
 static GfxOut* gfx_out_new(u32 pages, u32 len) { /* one allocation, as buffer.c's: free(o) frees it all */
     (void)pages;
     GfxOut* o = calloc(1, sizeof *o + len);
@@ -402,7 +406,8 @@ def main():
     code = HEAD
     code += between(buffer, "static u64 g_out_write_work;", "void vk_buf_writable_commit(void) {")
     for sig in ["void vk_buf_writable_abort(void) {", "void vk_buf_writable_commit(void) {", "static void src_walked(", "static void wr_step(", "static int out_any_meets(",
-                "static int gfx_gpu_src(u64 gva", "int vk_buf_copy_writable(u64 gva",
+                "static int gfx_gpu_src(u64 gva", "static int buf_copy_writable(u64 gva",
+                "int vk_buf_copy_writable(u64 gva",
                 "static int draw_output_page(", "int vk_buf_draw_prepare(VkDrawStorage* draw) {"]:
         code += function(buffer, sig)
     code += BODY

@@ -814,6 +814,9 @@ int vk_buf_get_strict(u64 gva, u64 len, VkBuffer* buf, u64* off); /* no delayed 
 /* a copy of len bytes made now (data that changes within a frame), or of zeros when gva is 0 */
 int vk_buf_copy(u64 gva, u64 len, VkBuffer* buf, u64* off);
 int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off);
+/* the same, for a binding whose draw writes every byte of [gva, gva + len) (a proven-whole transform feedback
+   capture): the original bytes are not read, and the landing stores the result whole where no CPU write touched it */
+int vk_buf_copy_writable_whole(u64 gva, u32 len, VkBuffer* buf, u64* off);
 typedef struct {
     u64 addr;
     u32 size;
@@ -933,6 +936,11 @@ int vk_can_drop_landing(void); /* the release thread, on the GPU thread it can't
    later results), and the AVX2 block store may run without vk_lock under the landing gate (buffer.c's graphics
    landing) */
 void vk_write_changed_landing(u64 addr, const u8* res, const u8* org, u32 size, void (*pre_store)(void*), void* ctx);
+/* A result whose draw wrote every byte of its range: no original bytes were read, so no byte is compared. clean is
+   asked after the prepare's flushes, and each 4 KB page whose bit it sets lands whole (the guest still held its
+   original bytes there), the others left as the guest wrote them. pre_store runs as in vk_write_changed_landing */
+void vk_write_changed_whole(u64 addr, const u8* res, u32 size, u64 (*clean)(void* ctx), void* clean_ctx,
+                            void (*pre_store)(void*), void* ctx);
 /* 1 if [host, host+len) was written since the write-tracking clock read `since`, 0 if not, -1 when write tracking
    can't tell (no host pointer, or not available): then check the contents */
 int vk_written_since(const u8* host, u64 len, u32 since);

@@ -138,3 +138,44 @@ int vk_write_changed_found(u64 addr, const u8* res, const u8* org, u32 size, voi
 void vk_write_changed_landing(u64 addr, const u8* res, const u8* org, u32 size, void (*pre_store)(void*), void* ctx) {
     (void)write_changed(addr, res, org, size, NULL, NULL, 1, pre_store, ctx);
 }
+/* A proven-whole result: the draw wrote every byte of [addr, addr + size), so no original byte is compared. clean
+   answers after the prepare's flushes, with bit i set when the guest still held its original bytes on the result's
+   page i (4 KB from addr's page), where the whole result lands. The other pages keep what the guest wrote there. */
+void vk_write_changed_whole(u64 addr, const u8* res, u32 size, u64 (*clean)(void* ctx), void* clean_ctx,
+                            void (*pre_store)(void*), void* ctx) {
+    if (!size) return;
+    if (in_guest(res, size)) fatal("vulkan: a whole storage result compared in guest memory");
+    vk_land_gate_wait(addr, size); /* another thread stores a landing over these bytes: it writes without vk_lock */
+    vk_result_begin();
+    vk_rt_before_write(addr, size);
+    u8* dst = gmem_ptr(addr, size);
+    const u64 clean_mask = clean ? clean(clean_ctx) : 0;
+    if (pre_store) pre_store(ctx);
+    const u64 base = addr & ~4095ull, end = (u64)addr + size;
+    u64 written = 0;
+    const int drop = dst && vk_can_drop_landing();
+    if (drop) {
+        vk_land_gate_begin(addr, size);
+        vk_unlock();
+    }
+    for (u32 i = 0; i < 64 && base + (u64)i * 4096 < end; i++) {
+        if (!(clean_mask >> i & 1)) continue;
+        const u64 pa = base + (u64)i * 4096 < addr ? addr : base + (u64)i * 4096;
+        const u64 pb = base + (u64)(i + 1) * 4096 > end ? end : base + (u64)(i + 1) * 4096;
+        const u64 at = pa - addr, n = pb - pa;
+        if (dst)
+            memcpy(dst + at, res + at, n);
+        else
+            gmem_write(addr + at, res + at, n);
+        written += n;
+    }
+    if (drop) {
+        vk_land_gate_end();
+        vk_lock();
+    }
+    if (written) {
+        if (g_perf_times) perf_count(&g_perf, PC_WC_BYTES, written);
+        gpu_mem_written_shader(addr, size);
+    }
+    vk_result_end();
+}

@@ -136,6 +136,8 @@ The AVX2 block pass compares 32 bytes at a time and stores straight into the gue
 
 The AVX2 run pass compares 32 bytes at a time. It builds a 32-bit mask of the bytes that land, and it finds the runs from that mask with bit scans, putting each run with a copy. It writes the same bytes in the same sequence as the word compares. A 32-byte block with no changed byte closes any open run at its start, and the pass does not read the current guest bytes of that block. The bytes after the last whole 32-byte block go to the word compares.
 
+A proven-whole transform feedback capture has no original bytes to compare: the draw writes every byte of its binding. `vk_buf_copy_writable_whole` (`engine/src/nx/gpu/vk/buffer.c`) then reads guest memory once into the staging and sets `GfxOut.whole`. Its landing, `vk_write_changed_whole` (`engine/src/nx/gpu/vk/writeback.c`), asks the CPU write tracking and the front-end write record for each 4 KB page after the prepare flushes, stores the pages the guest still holds whole, and leaves the others as the guest or the front end wrote them. A later composed result takes the whole result's span as changed.
+
 ### Coverage, diagnostics and tests
 
 `tools/nvn_coverage.py` writes `docs/records/graphics/nvn-coverage.md`. It reads the `nvn:` and `nvn-used:` lines of a trace log, or the `sdk` module name table and `nvn-calls.md`, and the `native_procs` table. `--check` writes nothing and exits 1 when the file would change.

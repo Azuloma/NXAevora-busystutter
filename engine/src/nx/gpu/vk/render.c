@@ -116,22 +116,31 @@ void vk_perf_wpage(u64 page) {
 void vk_perf_writable(int path, const u64* ns, u64 bytes) {
     if (g_perf_times && perf_here()) perf_copy_writable(&g_perf_cp, path, ns, bytes);
 }
-/* PERF-20: whether a transform feedback binding of size bytes at stride, from its start, is all written by this
-   draw's capture: none of a geometry or tessellation stage, a buffer not resumed from its counter, and a guest
-   topology drawn as itself (not line loops, quads, quad strips or polygons) with no restart in an indexed strip */
+/* the primitive class of a guest topology drawn as itself, or PXP_OTHER */
+static int xfb_prim(u32 topology, int restart) {
+    switch (topology) {
+        case 0: return PXP_POINTS;
+        case 1: return PXP_LINES;
+        case 3: return restart ? PXP_OTHER : PXP_LINE_STRIP;
+        case 4: return PXP_TRIANGLES;
+        case 5: return restart ? PXP_OTHER : PXP_TRIANGLE_STRIP;
+        case 6: return restart ? PXP_OTHER : PXP_TRIANGLE_FAN;
+        default: return PXP_OTHER;
+    }
+}
+/* Whether a transform feedback binding of size bytes at stride, from its start, is all written by this draw's
+   capture: none of a geometry or tessellation stage, a buffer not resumed from its counter, and a guest topology
+   drawn as itself (not line loops, quads, quad strips or polygons) with no restart in an indexed strip */
+static int xfb_whole(int staged, int resumed, u32 topology, int restart, u64 count, u64 instances, u64 stride,
+                     u64 size) {
+    if (staged || resumed || !stride) return 0;
+    const u64 v = perf_xfb_vertices(xfb_prim(topology, restart), count, instances);
+    return v != ~0ull && v * stride >= size;
+}
+/* PERF-20: the same classification, counted */
 static void perf_xfb(int staged, int resumed, u32 topology, int restart, u64 count, u64 instances, u64 stride,
                      u64 size) {
-    int prim = PXP_OTHER;
-    switch (topology) {
-        case 0: prim = PXP_POINTS; break;
-        case 1: prim = PXP_LINES; break;
-        case 3: prim = restart ? PXP_OTHER : PXP_LINE_STRIP; break;
-        case 4: prim = PXP_TRIANGLES; break;
-        case 5: prim = restart ? PXP_OTHER : PXP_TRIANGLE_STRIP; break;
-        case 6: prim = restart ? PXP_OTHER : PXP_TRIANGLE_FAN; break;
-        default: break;
-    }
-    const u64 v = perf_xfb_vertices(prim, count, instances);
+    const u64 v = perf_xfb_vertices(xfb_prim(topology, restart), count, instances);
     const u64 captured = v == ~0ull || !stride ? 0 : v * stride;
     const int cls = staged ? PXF_STAGE : resumed ? PXF_RESUME : v == ~0ull || !stride ? PXF_TOPOLOGY
                     : captured >= size ? PXF_WHOLE : PXF_SHORT;
@@ -3741,11 +3750,15 @@ retry:
         i32 size = (i32)t[3];
         u64 a = (((u64)(t[1] & 0xFF) << 32) | t[2]) + t[4];
         if (!t[0] || size <= 0 || (!r[0x1C1 + 4 * i] && !r[0x1C2 + 4 * i])) continue;
+        const int resumed_i = (ch->xfb_started & ~ch->xfb_reload) >> i & 1;
         if (g_perf_times && perf_here()) /* PERF-20: TRANSFORM_FEEDBACK_CONTROL's stride (0x1C2 + 4 * i) */
-            perf_xfb(gs || tes, (ch->xfb_started & ~ch->xfb_reload) >> i & 1, topology, indexed && r[0x591], count,
-                     instances, r[0x1C2 + 4 * i], (u64)size);
+            perf_xfb(gs || tes, resumed_i, topology, indexed && r[0x591], count, instances, r[0x1C2 + 4 * i],
+                     (u64)size);
         perf_bind(PBK_XFB, 0);
-        const int got = vk_buf_copy_writable(a, (u32)size, &xbuf[i], &xoff[i]);
+        const int whole = xfb_whole(gs || tes, resumed_i, topology, indexed && r[0x591], count, instances,
+                                    r[0x1C2 + 4 * i], (u64)size);
+        const int got = whole ? vk_buf_copy_writable_whole(a, (u32)size, &xbuf[i], &xoff[i])
+                              : vk_buf_copy_writable(a, (u32)size, &xbuf[i], &xoff[i]);
         perf_bind(PBK_OTHER, 0);
         if (!got) {
             draw_images_discard(&images);
