@@ -286,3 +286,57 @@ About 10 frames a minute take 50 to 85 ms (a frame is 33 ms at the game's swap i
 - The display runs at 179 Hz, so a 60 Hz vsync does not round the frame time.
 
 So the runtime's timers are not the cause. The frames come in multiples of 16.7 ms: the game misses one vsync event and takes the next. Which guest wait makes it miss is not known. The next step would be a snapshot of the guest threads in a slow frame (`diagnostics/0004-hitch-dump.patch` with a setting of about 40 ms). The investigation was stopped here by the user's decision.
+
+## The 50 to 85 ms frames on the unit 50 build (2026-12-10)
+
+The reading above is from the 29 FPS build of 2026-11-01. This section measures the same question on the current build,
+`main` at unit 50 (`1a7a307f`), at the village save and the unit 40 script. It finds where the slow frames are and which
+part of the frame they are, and it closes the open question of the older reading for this build.
+
+The measure was a temporary log-only probe in `nvn_native.c` (`SNX_ARCEUS_FRAME_STUTTER=1`, not committed). It stamps
+the present post on the game's thread, the start and the end of the frame's replay on the GPU thread (`frame_run`
+entered to `frame_end`), the present, the game's return from `nvnSyncWait`, its acquire and its pace sleep, and the 60
+Hz tick of the front end. It logs a line when a present is posted more than 33 ms after the one before, with those parts
+apart, the replay's own steps (`frame_begin`, `frame_replay_lists`, `frame_end`) and the frame's draws and methods. The
+runs also turned on `SNX_ARCEUS_FRAME_LOG=1`, and the renderer's own line for a frame over 50 ms says the shaders,
+pipelines, render targets, texture uploads and finishes in it.
+
+### The steady village is clean
+
+A 180 s run at the village script gave 8056 presents, about 44.7 FPS. The probe logged 47 present intervals over 33 ms,
+all of them between 2.38 s and 19.24 s, the title and the area load. After 19.24 s, 161 s of steady village, it logged
+none. A 100 s run and a 110 s run that also walked the player agree: the slow frames are in the load, not in the steady
+village. The reading of 2026-11-01 at about 10 slow frames a minute does not reproduce on this build, which runs at
+about 44 FPS in the same village.
+
+### The slow part is the GPU thread's replay
+
+For every slow frame the probe's parts add up to the interval. The post to the replay's start is about 0.01 ms, the
+`frame_begin` about 0.003 ms, the present about 0.1 ms and the game's return from the sync wait 0 to 5 ms. The replay
+(`frame_replay_lists`) is the rest. So a slow frame is the GPU thread recording the frame's commands, not the queue, the
+present, the display tick or the game's wake.
+
+Two kinds of slow frame are in the load.
+
+- The asset burst. At 15.0 s one frame took 101 to 105 ms. Its replay was about 78 ms, and the renderer's line for it
+  says 406 texture uploads (163665 KB, about 160 MB). One run also logs 49 pipelines in that frame, another has them
+  already made. The first complex frame of the run, at 2.7 s, is of the same kind and is CPU bound: 123 ms of replay,
+  109 ms of the GPU thread's own CPU, for 17 draws. This is the runtime bringing in the area's textures and pipelines as
+  the game streams them.
+- The scene that is being populated. From 16 to 19.2 s the frames are 33 to 63 ms, and their replay is 30 to 52 ms for
+  1450 to 1745 draws. The renderer's line for them says 0 texture uploads, 0 pipelines and 0 to 5 ms in finishes, so
+  the replay is the draw path itself. It costs about 2 to 3 times the steady frame's about 9 to 11 microseconds a draw
+  while the game's four unpack and streaming threads run (the 10 to 20 s profile has guest 82, 83, 84 and the main
+  thread's game share at about 20 to 32 percent each).
+
+The 1.26 s stop at 11.05 s is the game's own load loop, as the earlier section found. Its replay is 0.6 ms, it has no
+upload and no sync wait, and its pieces are the game's 16 ms poll sleeps.
+
+### What the frames say
+
+The 50 to 85 ms frames on the current build are the area load and the streaming into it, not the steady village. The
+runtime's part is the GPU thread's replay of the newly streamed scene, with a one-time texture and pipeline burst in the
+worst frame, and the streaming and unpack threads of the game run beside it. The steady village is a clean about 22.8 ms
+frame (about 44 FPS) and no interval over 33 ms in 161 s. It is not a runtime timer, a vsync miss or the present. A fix
+would move the texture and pipeline work of the load off the recording thread or spread it over the frames before the
+area shows, which is a new runtime layer and a decision for the user.
