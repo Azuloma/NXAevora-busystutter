@@ -693,3 +693,40 @@ store, the one-draw passes, the replay's method-level same-value skips, hashing 
 generation, the descriptor cache's second hash, the plain capture's original read, the same-value skip on texture and
 storage binds, inlining `nvn_oplist_next` (neutral), or a hand vectorization of `draw_last_vertex` (the compiler already
 does it).
+
+## The shipped send and the probe's send
+
+The replay's builders have sent their methods straight to the 3D engine since the FPS play set:
+`SNX_ARCEUS_PERF_REPLAY` defaults to 3 (`perf_level` in `perf_times.h`, `main.c`), so `bind_word` writes no word stream
+when a sink is set and `bind_header`/`bind_value` take the direct forms. The PERF-29 probe turns the sink off for the
+one draw in 16 that it times (`replay_host_draw_sent` takes the sink only when `!g_replay_timed`), so its
+`ms=all/send/decode` split (0.0068, 0.0053, 0.0005 s a timed draw) times the fallback encode-then-decode, not the
+shipped send. `draws_ms` is the shipped path (`PRP_PLAIN_NS`, the untimed draws). The correction matters: "about 90% of
+it the send and not the decode" describes a path the game does not take, so the earlier Next above is not the lever.
+
+A fresh rebuild of the committed source (`fdcd7416`, exe `ED16ECB3`), 60 to 70 s in the village with `--profile=1`,
+puts the GPU thread busy 75.0% of the wall and waiting 25.0%. The shipped replay's own shares are small:
+`replay_host_draw_sent` 1.02, `bind_word` 0.81, `maxwell3d_method` 0.70, `replay_sink_method` 0.68, `replay_list_at` 0.99
+and `method_acts` 1.20 (which also runs the game's own macros). `nvn_word_stream_next` 0.77 is the game's recorded method
+streams, not the draw send. The top self is `render_draw` 5.21, XXH3's long loop 2.65, `gmmu_l1_index` 1.87,
+`desc_set_cached` 1.67, `mem_mapped_run` 1.59, `nvn_oplist_next` 1.59, `stage_set` 1.40, `write_pages_since` 1.38,
+`buf_get` 1.25, `vk_buf_prefetch` 1.18 and `tex_from_tic` 1.09. The frame is GPU bound (`gpu_ms` about 20.5 against a
+24.2 ms median), so a cut here lowers the CPU busy time, not the frame rate.
+
+## The capture page walk by run, tried
+
+`range_pages` (`buffer.c`) translated each GPU page of a buffer range with `gmmu_translate`, one table walk a page.
+`gmmu_run` follows the PTE's run hint, so mapping a run's pages should take one walk. A helper filled each linear run's
+pages (consecutive guest pages) and stepped over an unmapped page. It measured neutral. On one exe pair built in this
+session (base `ED16ECB3`, helper `0C6FE65E`), the 60 to 70 s village profile put `mem_mapped_run` at 1.59% before and
+2.04% after, `gmmu_l1_index` at 1.87% and 1.85%, and `buf_get` at 1.25% and 1.06%. The village's ranges are short
+(`wb_bytes` 3.3 MB over `wb_outputs` 1021, under a page a result), so a run walk has little to join, and the
+translation cost is the per-access walk of `gmmu_run` itself, not these loops. Reverted.
+
+## Next
+
+The shipped replay send is not the lever and the frame is GPU bound. The largest CPU self is `render_draw`, diffuse in
+the earlier per-pc split (the index scan, `fs_key`, the viewport and scissor setup). Re-add the temporary per-pc
+profiler (`SNX_PROF_PC`, `PROF_TOP` raised) and split `render_draw` by line on this build. Or take the address
+translation as one named item (`gmmu_l1_index` 1.87, `mem_mapped_run` 1.59, `gmmu_aliases` 0.93). Do not retry the
+capture page walk by run (neutral). The earlier do-not-retry list stands.
