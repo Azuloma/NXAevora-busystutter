@@ -3757,7 +3757,26 @@ retry:
         perf_bind(PBK_XFB, 0);
         const int whole = xfb_whole(gs || tes, resumed_i, topology, indexed && r[0x591], count, instances,
                                     r[0x1C2 + 4 * i], (u64)size);
-        const int got = whole ? vk_buf_copy_writable_whole(a, (u32)size, &xbuf[i], &xoff[i])
+        /* A whole capture's draw writes every byte of [a, a + size), so its staging needs the guest's bytes only when
+           the same draw also reads the range: a vertex stream, the index buffer, a storage buffer or a constant. */
+        int preload = 0;
+        if (whole) {
+            const u64 lo = a, hi = a + (u64)size;
+            for (u32 q = 0; q < nvq && !preload; q++)
+                preload = vq[q].gva < hi && lo < vq[q].gva + vq[q].len;
+            if (!preload && indexed && indexed != 3 && iend >= ia) preload = ia < hi && lo <= iend;
+            for (int s = 0; s < 2 && !preload; s++)
+                for (int j = 0; j < storage.n[s] && !preload; j++) {
+                    const VkDrawGbuf* gb = &storage.b[s][j];
+                    preload = gb->addr && gb->addr < hi && lo < gb->addr + gb->size;
+                }
+            for (int st = 0; st < 5 && !preload; st++)
+                for (int j = 0; j < 18 && !preload; j++)
+                    preload = ch->cbind[st][j] && ch->cbind[st][j] < hi &&
+                              lo < ch->cbind[st][j] + ch->cbind_size[st][j];
+            if (preload) LOG_LIMIT(1, "vulkan: a whole transform feedback capture is read by its own draw\n");
+        }
+        const int got = whole ? vk_buf_copy_writable_whole(a, (u32)size, &xbuf[i], &xoff[i], preload)
                               : vk_buf_copy_writable(a, (u32)size, &xbuf[i], &xoff[i]);
         perf_bind(PBK_OTHER, 0);
         if (!got) {

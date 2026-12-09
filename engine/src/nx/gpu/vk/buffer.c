@@ -2135,7 +2135,7 @@ static void cap_note(u64 gva, u32 len) {
     (void)gpu_mem_written_ask(gen[1], 0, gva, len, &outside, &kinds);
     perf_caps_add(&g_perf_caps, frame, gva, len, kinds & (1u << PSK_GPU | 1u << PSK_PUBLISH));
 }
-static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whole) {
+static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whole, int preload) {
     GfxOut* o;
     unlocked_note(VKU_COPY_WRITABLE);
     out_wrote(); /* every way out that hands a buffer is a write (SNX_ARCEUS_PERF_INPLACE=3), the zero one too */
@@ -2195,10 +2195,9 @@ static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whol
             free(o);
             return 0;
         }
-    } else if (whole && pending != 2) {
-        /* the staging is handed to the draw, so it still gets the guest's bytes in case the draw reads the buffer.
-           A composed whole capture reads none: its draw writes every byte of it. The landing keeps its own rule and
-           never reads them */
+    } else if (whole && pending != 2 && preload) {
+        /* only when the same draw also reads the range: the draw writes every other byte of it, and a composited
+           whole capture reads none, for the landing keeps its own rule and never reads them */
         const u8* src = guest_bytes(gva, len);
         if (!src) {
             free(o);
@@ -2246,10 +2245,10 @@ static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whol
     return 1;
 }
 int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off) {
-    return buf_copy_writable(gva, len, buf, off, 0);
+    return buf_copy_writable(gva, len, buf, off, 0, 1);
 }
-int vk_buf_copy_writable_whole(u64 gva, u32 len, VkBuffer* buf, u64* off) {
-    return buf_copy_writable(gva, len, buf, off, 1);
+int vk_buf_copy_writable_whole(u64 gva, u32 len, VkBuffer* buf, u64* off, int preload) {
+    return buf_copy_writable(gva, len, buf, off, 1, preload);
 }
 
 typedef struct {

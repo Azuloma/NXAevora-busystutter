@@ -576,3 +576,25 @@ try the whole capture's staging copy, which the XFB binding never reads because 
 part of `render_draw`'s per-draw work. Do not retry: the write-record spans, the landing's scan or store, the
 one-draw passes, the replay's same-value skips, hashing the staging copy, advancing the write generation on a clean
 fast-path check, cutting the descriptor cache's second hash, or the plain capture's original read. All were measured.
+
+## The whole capture's staging copy
+
+A proven-whole transform feedback capture writes every byte of its binding on the GPU, yet `buf_copy_writable` still
+copied the guest's bytes into the write-combined staging for each capture with no pending result (`whole && pending
+!= 2`). In the village that was the plain path's 1.5 MB and 0.214 ms a frame. The staging is the capture's target and
+the draw never reads it: the capture is the draw's last binding, a storage read of the same range is recorded before
+it and the capture reuses that binding's buffer, and the vertex, index and constant reads are copied into their own
+staging before the capture. `render_draw` now checks the capture's range against the draw's vertex streams, index
+buffer, storage bindings and constant bindings, and asks for the copy only when one meets it, logging one line if that
+ever happens. In the village none met it.
+
+Measurement, one exe pair built in this session that differs only here, `SNX_ARCEUS_PERF_TIMES=1` and
+`SNX_ARCEUS_PERF_PROBES=1`, 90 s at the village script: the plain path's copy step fell from 0.214 to 0.015 ms a frame
+and `start_end` from 28.78 to 28.19 ms, while the 996 whole captures, 3.25 MB and the composed path were unchanged.
+Quiet 60 s runs gave 2556, 2554 and 2562 frames with steady windows 41.7-41.8 FPS against 2567, 2524 and 2582 with
+41.1-42.2. The cut is under 0.5 ms, so the frame rate is within the run noise and the probe step is the decisive
+number.
+
+The recording is still the frame's limit (`start_end` about 28 ms for about 1657 draws). Next: cut a part of
+`render_draw`'s per-draw setup (the vertex lookups, the descriptor sets, the replay's per-draw sends). Do not retry the
+whole capture's staging pre-copy now, and the earlier list stands.

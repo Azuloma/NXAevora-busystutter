@@ -815,8 +815,9 @@ int vk_buf_get_strict(u64 gva, u64 len, VkBuffer* buf, u64* off); /* no delayed 
 int vk_buf_copy(u64 gva, u64 len, VkBuffer* buf, u64* off);
 int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off);
 /* the same, for a binding whose draw writes every byte of [gva, gva + len) (a proven-whole transform feedback
-   capture): the original bytes are not read, and the landing stores the result whole where no CPU write touched it */
-int vk_buf_copy_writable_whole(u64 gva, u32 len, VkBuffer* buf, u64* off);
+   capture): the original bytes are not read, and the landing stores the result whole where no CPU write touched it.
+   preload: the same draw also reads the range through another binding, so staging needs the guest's bytes */
+int vk_buf_copy_writable_whole(u64 gva, u32 len, VkBuffer* buf, u64* off, int preload);
 typedef struct {
     u64 addr;
     u32 size;
