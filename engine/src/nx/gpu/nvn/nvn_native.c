@@ -5295,6 +5295,13 @@ static int replay_host_bind_buffer(void* ctx, const NvnOpBindBuffer* op) {
     default:
         return 0;
     }
+    /* a vertex or uniform buffer bound again at the same range and size writes the registers it already wrote */
+    if (op->kind == NVN_BIND_VERTEX || op->kind == NVN_BIND_UNIFORM) {
+        const uint8_t bound = (uint8_t)nvn_bind_buffer_active((NvnBindKind)op->kind, op->addr, op->size);
+        const uint8_t plural = (uint8_t)(op->plural != 0);
+        if (entry->addr == op->addr && entry->size == op->size && entry->bound == bound && entry->plural == plural)
+            return 1;
+    }
     entry->addr = op->addr;
     entry->size = op->size;
     entry->bound = (uint8_t)nvn_bind_buffer_active((NvnBindKind)op->kind, op->addr, op->size);
@@ -5826,12 +5833,16 @@ static int replay_host_bind_program(void* ctx, const NvnOpBindProgram* op) {
 static int replay_host_bind_vertex_attrib(void* ctx, const NvnOpBindVertexAttrib* op) {
     NvnNativeReplayHost* host = ctx;
     if (op->count > NVN_VERTEX_ATTRIB_MAX) return 0;
+    int changed = 0;
     for (uint32_t i = 0; i < NVN_VERTEX_ATTRIB_MAX; i++) {
         uint32_t w = i < op->count ? op->w[i] : 0;
+        uint8_t enabled = (uint8_t)((w >> 6) & 1u);
+        if (host->vertex_attrib[i].w != w || host->vertex_attrib[i].enabled != enabled) changed = 1;
         host->vertex_attrib[i].w = w;
-        host->vertex_attrib[i].enabled = (uint8_t)((w >> 6) & 1u);
+        host->vertex_attrib[i].enabled = enabled;
     }
-    host->vertex_attrib_dirty = NVN_BIND_DIRTY;
+    /* a bind of the array already bound rebuilds no words: every register it writes holds its value */
+    if (changed) host->vertex_attrib_dirty = NVN_BIND_DIRTY;
     host->vattrib_binds++;
     return 1;
 }
@@ -5839,12 +5850,20 @@ static int replay_host_bind_vertex_attrib(void* ctx, const NvnOpBindVertexAttrib
 static int replay_host_bind_vertex_stream(void* ctx, const NvnOpBindVertexStream* op) {
     NvnNativeReplayHost* host = ctx;
     if (op->count > NVN_VERTEX_STREAM_MAX) return 0;
+    int changed = 0;
     for (uint32_t i = 0; i < NVN_VERTEX_STREAM_MAX; i++) {
-        host->vertex_stream[i].stride = i < op->count ? op->stride[i] & 0xFFFu : 0;
-        host->vertex_stream[i].divisor = i < op->count ? op->divisor[i] : 0;
-        host->vertex_stream[i].enabled = (uint8_t)(i < op->count);
+        uint32_t stride = i < op->count ? op->stride[i] & 0xFFFu : 0;
+        uint32_t divisor = i < op->count ? op->divisor[i] : 0;
+        uint8_t enabled = (uint8_t)(i < op->count);
+        if (host->vertex_stream[i].stride != stride || host->vertex_stream[i].divisor != divisor ||
+            host->vertex_stream[i].enabled != enabled)
+            changed = 1;
+        host->vertex_stream[i].stride = stride;
+        host->vertex_stream[i].divisor = divisor;
+        host->vertex_stream[i].enabled = enabled;
     }
-    host->vertex_stream_dirty = NVN_BIND_DIRTY;
+    /* a bind of the array already bound rebuilds no words: every register it writes holds its value */
+    if (changed) host->vertex_stream_dirty = NVN_BIND_DIRTY;
     host->vstream_binds++;
     return 1;
 }
@@ -6805,9 +6824,19 @@ static void blend_targets_line(const FrameJob* job, const NvnBlendSlots* blend) 
     memset(binds, 0, sizeof binds);
     replaced = 0;
 }
+/* A frame job's host starts empty while the engine keeps the bind registers of the frame before. A bind of the
+   empty value must still be sent once, so the fields the same-value skip compares start as values no bind names. */
+static void replay_host_begin(NvnNativeReplayHost* host) {
+    for (uint32_t s = 0; s < NVN_BIND_STAGE_COMPUTE; s++)
+        for (uint32_t i = 0; i < NVN_UNIFORM_SLOT_MAX; i++) host->uniform[s][i].bound = 0xFF;
+    for (uint32_t i = 0; i < NVN_VERTEX_SLOT_MAX; i++) host->vertex[i].bound = 0xFF;
+    for (uint32_t i = 0; i < NVN_VERTEX_ATTRIB_MAX; i++) host->vertex_attrib[i].enabled = 0xFF;
+    for (uint32_t i = 0; i < NVN_VERTEX_STREAM_MAX; i++) host->vertex_stream[i].enabled = 0xFF;
+}
 static void frame_replay_lists(const FrameJob* job, NvnReplayStats* stats, uint64_t* dispatches,
                                uint32_t* dispatch_refusals) {
     NvnNativeReplayHost host = {job->channel, NVN_REPLAY_CLIP_LIMIT};
+    replay_host_begin(&host);
     NvnReplayEnv env;
     nvn_native_replay_env(&host, job->window_origin_flip, &env);
     for (uint32_t i = 0; i < job->frame.handle_count; i++) {
@@ -6836,6 +6865,7 @@ int nvn_native_selftest_replay(GpuChannel* ch, uint64_t handle, int window_origi
     }
     host->channel = ch;
     host->clip_limit = NVN_REPLAY_CLIP_LIMIT;
+    replay_host_begin(host);
     NvnReplayEnv env;
     nvn_native_replay_env(host, window_origin_flip, &env);
     pm_lock(&lists_lock);

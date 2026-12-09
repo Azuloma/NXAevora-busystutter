@@ -598,3 +598,34 @@ number.
 The recording is still the frame's limit (`start_end` about 28 ms for about 1657 draws). Next: cut a part of
 `render_draw`'s per-draw setup (the vertex lookups, the descriptor sets, the replay's per-draw sends). Do not retry the
 whole capture's staging pre-copy now, and the earlier list stands.
+
+## The replay's repeated binds
+
+A frame job's `NvnNativeReplayHost` is made empty for each frame while the engine channel keeps the bind registers of
+the frame before. The replay marked every bind packet dirty, so it rebuilt and decoded the whole group at the next draw
+even when the game re-bound the value the registers already held. The game does that: before this unit `perf-p29`
+counted 48.4 of 76.9 bind registers a draw as writing the held value, and by group the vertex stream was 29,505 of
+30,155 and the vertex attrib 25,257 of 25,866. The earlier same-value skip tested the dispatch after the decode and was
+neutral because `maxwell3d_method` already stores nothing for a held value. The build and the decode were the cost.
+
+`replay_host_begin` seeds the fields the skip compares with values no bind names, because the empty host must still send
+an empty bind once against the engine's older registers. `replay_host_bind_vertex_attrib` and
+`replay_host_bind_vertex_stream` mark their group dirty only when the array changes, and `replay_host_bind_buffer` does
+the same for `NVN_BIND_VERTEX` and `NVN_BIND_UNIFORM` by the entry's range, size and flags. An unchanged bind writes
+only registers that already hold these values, so no words are built and none are decoded. Storage and texture binds
+still send every time, because their words run MME macros whose effect is not a plain register store.
+
+In the village with `SNX_ARCEUS_PERF_TIMES=1` and `SNX_ARCEUS_PERF_PROBES=1` a timed draw's words fell from 102.3 to
+63.0 and its 3D register methods from 85.5 to 49.7, `draws_ms` from 9.3 to 8.8 ms and `start_end` from 28.0 to 27.7 ms
+a frame. Quiet 60 s runs at the same script gave 2593, 2633 and 2628 frames (steady 43.0-43.9 FPS) against 2567, 2524
+and 2582 (41.1-42.2) for the committed source. The cut is about 0.5 ms a frame. The replay's remaining sends are each
+draw's own words and the state that changes.
+
+## Next
+
+The recording is still the frame's limit (`start_end` about 27.7 ms for about 1893 draws). The bind groups are now
+delta state, so the next costs are `render_draw`'s per-draw setup, the buffer change hash (XXH3) and the descriptor
+sets. Do not retry: the whole capture's staging pre-copy, the write-record spans, the landing's scan or store, the
+one-draw passes, the replay's method-level same-value skips, hashing the staging copy, advancing the write generation,
+the descriptor cache's second hash, the plain capture's original read, or the same-value skip on texture and storage
+binds (their words are MME macros).
