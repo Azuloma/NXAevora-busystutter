@@ -455,11 +455,35 @@ composed_empty) to about 0.27 + 0.23, with the same calls and bytes. Quiet 50 s 
 and 2037 frames (steady 38.8-39.1 FPS), inside the 2032-2044 (38.4-39.2) band of the page-hash source and with the cut
 below the half-millisecond that the frames can resolve.
 
+## The draw path's vertex lookups, split
+
+A temporary probe (not committed) timed the vertex block of `render_draw` on this exe, 600-present windows at 38 FPS.
+In 1894 draws with about 1200 vertex bindings, `draw_last_vertex` was 0.65 to 0.86 ms a frame, the two prefetch passes
+0.20 to 0.22, and the buffer lookup loop 3.73 to 3.90. The rest of the earlier section split stands: keys about 1.9,
+sets 3.1, xfb 3.1, rec 1.2. So the lookups, not the last-vertex scan or the prefetch, are the vertex block's cost.
+
+Two mechanisms were tried and measured against that split, and reverted:
+
+- Advance an entry's GPU write generation when a lookup finds its range clean, so every later lookup early-outs
+  instead of rescanning the range's pages. Neutral: the lookup loop went 3.73 to 3.88 ms, because most vertex lookups
+  are staged ranges on the slow path, not clean own buffers on the fast path.
+- Hash the staging copy after the copy, so the guest source is read once and the hash reads cache-hot bytes. Bad: the
+  staging ring is uncached write-combined memory, and hashing it took 13 to 14 ms in the lookup loop and dropped the
+  run to 1884 presents against about 2400. The guest source is cached memory, so two reads of it (the hash and the
+  copy) cost far less than one read of the staging ring. The current order is kept.
+
+The slow path is at its own ceiling. The staged path (about 1700 ranges, 3.8 MB) hashes the cached guest source and
+copies it to the write-combined staging ring (about 0.95 ms); the copy must happen, and the hash cannot read the
+staging ring instead. The own-buffer path hashes about 16 MB of pages the write record marked (about 1.0 ms, at memory
+speed), and its 1160 GPU-side checks all answer "no stamped byte in the range", the same answer the byte-record attempt
+already measured neutral (the CPU-page branch then hashes). `draw_last_vertex` and the prefetch are not the cost.
+
 ## Next
 
-The recording is still paced by its own CPU work, and the cut so far changes neither the draw count (about 1900) nor
-the result count (about 1020). The remaining items of the draw path are the vertex lookups and the replay's per-draw
-sends, the per-draw descriptor hash (2420 new sets a frame), and the xfb writable copies (900 whole captures, 2.9 MB,
-each reading original bytes that the draw overwrites). The original read is 0.19 ms a frame; skipping it needs a landing
-rule for a proven-whole result that does not read `org`, so it is a separate unit. Do not retry the write-record
-spans, the lock, the landing's scan or store, the one-draw passes or the replay's same-value skips: all were measured.
+The buffer lookups are at their measured ceiling, so the next lever is the per-draw descriptor sets (about 3.1 ms:
+`fset` 1.8, `vset` 1.3, 2130 new sets a frame) or the transform feedback writable copies (about 3.1 ms: 996 whole
+captures, 2.9 MB). The descriptor cache hashes two independent 64-bit values per write while storing the full first
+one, so the second guards only a 50-bit remainder and its removal is a small, safe cut. The xfb original read is
+0.19 ms a frame and still needs a landing rule for a proven-whole result that does not read `org`. Do not retry: the
+write-record spans, the lock, the landing's scan or store, the one-draw passes, the replay's same-value skips, hashing
+the staging copy, or advancing the write generation on a clean fast-path check. All were measured.
