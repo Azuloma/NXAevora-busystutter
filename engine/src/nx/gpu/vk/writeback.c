@@ -146,7 +146,9 @@ void vk_write_changed_landing(u64 addr, const u8* res, const u8* org, u32 size, 
 }
 /* A proven-whole result: the draw wrote every byte of [addr, addr + size), so no original byte is compared. clean
    answers after the prepare's flushes, with bit i set when the guest still held its original bytes on the result's
-   page i (4 KB from addr's page), where the whole result lands. The other pages keep what the guest wrote there. */
+   page i (4 KB from addr's page), where the whole result lands. The other pages keep what the guest wrote there.
+   The store keeps vk_lock: a whole result is one copy of its pages, and dropping the lock for each one made the
+   release thread wait for the GPU thread's next draw section after it, longer than the copy. */
 void vk_write_changed_whole(u64 addr, const u8* res, u32 size, u64 (*clean)(void* ctx), void* clean_ctx,
                             void (*pre_store)(void*), void* ctx) {
     if (!size) return;
@@ -159,11 +161,6 @@ void vk_write_changed_whole(u64 addr, const u8* res, u32 size, u64 (*clean)(void
     if (pre_store) pre_store(ctx);
     const u64 base = addr & ~4095ull, end = (u64)addr + size;
     u64 written = 0;
-    const int drop = dst && vk_can_drop_landing();
-    if (drop) {
-        vk_land_gate_begin(addr, size);
-        vk_unlock();
-    }
     for (u32 i = 0; i < 64 && base + (u64)i * 4096 < end; i++) {
         if (!(clean_mask >> i & 1)) continue;
         const u64 pa = base + (u64)i * 4096 < addr ? addr : base + (u64)i * 4096;
@@ -174,10 +171,6 @@ void vk_write_changed_whole(u64 addr, const u8* res, u32 size, u64 (*clean)(void
         else
             gmem_write(addr + at, res + at, n);
         written += n;
-    }
-    if (drop) {
-        vk_land_gate_end();
-        vk_lock();
     }
     if (written) {
         if (g_perf_times) perf_count(&g_perf, PC_WC_BYTES, written);

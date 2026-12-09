@@ -548,12 +548,31 @@ source with the store fix alone 39.3-39.5 and 37.2-38.6 (2461 and 2392), and thi
 2544). The store fix alone is slower than the skip. The composed cut recovers more than the store costs and beats
 the committed source.
 
+## The whole store's lock
+
+The whole landing dropped `vk_lock` for its store, as the masked block pass does (`vk_can_drop_landing`). For the
+masked pass the drop pays: the store computes a changed byte at a time and the GPU thread can record while it runs.
+A proved-whole result's store is one copy of its pages, though, and it is short. Temporary timers inside
+`vk_write_changed_whole` (not committed, `SNX_ARCEUS_PERF_TIMES=1`, 1500-present village probe) split its 4.58 ms a
+frame: gate 0.028, prepare 0.095, the clean-page test 0.083, `vk_unlock` 0.140, the copy 0.864 for 2.9 MB, and the
+re-take of `vk_lock` **3.995 ms**. Over about 913 results a frame the release thread waited for the GPU thread to
+give the lock back after each one, about 4.4 us a time, and the GPU thread had taken it in the window the drop
+opened. The copy is not the cost, the re-take is.
+
+The whole store now keeps `vk_lock`. On the probe the release thread's contended takes fell from 150.7 calls and
+5.223 ms a frame to 17.0 and 1.524, the GPU thread's own rose from 169.6 and 5.329 to 58.0 and 6.576, and the release
+thread's hold from 7.864 to 4.610 ms, so a net 2.4 ms of lock wait a frame went. The frame rate follows weakly,
+because the release thread's wait overlapped the GPU thread's recording: one exe pair built in this session that
+differs only in this line gave 2536, 2526 and 2565 presents against 2567, 2561 and 2568, and steady windows of 41.38,
+40.96 and 41.78 against 42.16, 42.00 and 41.82 FPS. The whole store's own cost is now about 1.1 ms a frame, close to
+the copy's floor.
+
 ## Next
 
-The whole path now stores in every mode and a composed whole capture costs almost nothing to record. The landing's
-store, however, writes whole clean pages (2.8 MB a frame) and is slower than the old compare's changed bytes. Next:
-cut what the whole store writes, for example the pages a later composed result will store over, or return to the
-changed-run landing with a way to ignore an older result's landed bytes. Or cut `render_draw`'s per-draw setup. Do
-not retry: the write-record spans, the lock, the landing's scan or store, the one-draw passes, the replay's
-same-value skips, hashing the staging copy, advancing the write generation on a clean fast-path check, cutting the
-descriptor cache's second hash, or the plain capture's original read. All were measured.
+A whole landing is now a cheap copy under a lock it keeps, so the landing is not the lever. The recording is still
+the frame's limit (`start_end` about 28 ms for about 1657 draws): the draw path's per-draw setup, the vertex lookups
+(about 3.9 ms) and the transform feedback staging copy (2.9 MB a frame into the write-combined ring) remain. Next:
+try the whole capture's staging copy, which the XFB binding never reads because the draw only captures into it, or a
+part of `render_draw`'s per-draw work. Do not retry: the write-record spans, the landing's scan or store, the
+one-draw passes, the replay's same-value skips, hashing the staging copy, advancing the write generation on a clean
+fast-path check, cutting the descriptor cache's second hash, or the plain capture's original read. All were measured.
