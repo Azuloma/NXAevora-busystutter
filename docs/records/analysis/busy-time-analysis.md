@@ -629,3 +629,46 @@ sets. Do not retry: the whole capture's staging pre-copy, the write-record spans
 one-draw passes, the replay's method-level same-value skips, hashing the staging copy, advancing the write generation,
 the descriptor cache's second hash, the plain capture's original read, or the same-value skip on texture and storage
 binds (their words are MME macros).
+
+## The staged range, hashed and copied in one pass
+
+The page-hash unit (`208bf2ac`) made the own path and the staged path fold one hash per 4 KB page, so an entry's hash
+compares like with like when it moves between them. That replaced the staged path's old `vk_hash_copy` (one XXH3 over
+the whole range, then `memcpy`) with `hash_pages` followed by a separate `memcpy`. The two became a hash pass and a
+copy pass over the same source, where the code comment still describes data "copied as it is hashed and read once".
+The obvious cut was to restore the single pass while keeping the page-folded hash, copying each page right after the
+XXH3 that read it so the copy reads the page out of cache.
+
+A helper `hash_pages_copy` did that: for each page, `p = vk_hash(src + o, n)` then `memcpy(dst + o, src + o, n)`,
+folded exactly as `hash_pages` folds a page with no clean bits. It measured neutral. On one pair of 90 s village
+probes with `SNX_ARCEUS_PERF_TIMES=1 SNX_ARCEUS_PERF_PROBES=1` (base `3AF40DB6`, the fused build in this session) the
+staged path's hash + copy step was `0.927` against `0.921` ms a frame for `3814.3` against `3813.0` KB, `start_end`
+`27.668` against `27.674` ms, `draws_ms` `8.654` against `8.644`. The hash-caller line even read `0.292` against
+`0.314` ms for the staged site. The source is cached guest memory and the second read is cache-hot, so the separate
+copy pass does not read it out of memory again. The two-pass form stays and the helper is not committed. This is the
+same answer the earlier rejected "hash the staging copy after the copy" gave for a different reason: the cost is not
+the source read.
+
+## The GPU thread on the current exe, by function
+
+A fresh `--profile=1` window (40 to 50 s, the village script, no `PERF_TIMES`) on the exe built from `3ef81caa`
+shows where the recording's CPU goes now that the bind groups are delta state. The GPU thread is busy `75.6%` of
+wall (`runtime 59.9%`, `host 15.7%`, `wait 24.4%`). At about `0.24` ms a frame for one percentage point, the top
+self-time functions are `render_draw` 5.30, XXH3's long loop 2.77 plus its multiply 0.33, `desc_set_cached` 1.68,
+`stage_set` 1.51, `buf_get` 1.38, `method_acts` 1.37, `nvn_oplist_next` 1.26, `vk_buf_prefetch` 1.07 plus 0.25,
+`write_pages_since` 1.07, `bind_word` 1.06, `nvn_list_publish` 0.95, `tex_from_tic` 0.95, `pend_hit` 0.91,
+`maxwell3d_method` 0.89 and `nvn_word_stream_next` 0.89. The exe with `--nvn_measure=1` in the same village settles
+at 41 FPS with `guest_ms` 3.0, `gpu_ms` 20.5 and `frame_ms` median 24.2 (`p99` 28.3), and no frame over 50 ms after
+the load. The load itself still stutters: 971 texture uploads of 243 MB and 65 render targets made, 9 frames over
+50 ms in that window, the slowest 204 ms.
+
+## Next
+
+The recording (`start_end` about 21.7 ms a frame, scaled from the instrumented `27.7` of a 24.2 ms frame) and the GPU
+(`gpu_ms` 20.5) are now close, so a CPU cut buys little frame rate. The remaining CPU cost is diffuse. `render_draw`'s
+own self time (about 1.26 ms) and the per-draw descriptor build (`desc_set_cached` and `stage_set`, about 0.76 ms
+together, 1673 sets made and 901 reused a frame) are the two largest blocks. Do not retry: the staged hash and copy
+fused (neutral), the whole capture's staging pre-copy, the write-record spans, the landing's scan or store, the
+one-draw passes, the replay's method-level same-value skips, hashing the staging copy, advancing the write generation,
+the descriptor cache's second hash, the plain capture's original read, or the same-value skip on texture and storage
+binds.
