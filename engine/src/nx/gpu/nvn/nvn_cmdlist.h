@@ -86,7 +86,11 @@ typedef enum {
 typedef struct { uint32_t which, face, value, reserved; } NvnOpStencil;
 typedef struct { uint32_t color[4]; } NvnOpBlendColor; /* the float bits as the game gave them */
 typedef struct { uint32_t bits, reserved; } NvnOpAlphaRef;
-typedef struct { uint64_t handle; } NvnOpCall;
+struct NvnOpList;
+/* A CALL op keeps the target's list pointer beside its handle. The record takes a reference on the target before the op
+   is appended, and the target stays referenced until the parent list is freed, so the pointer is valid for the list's
+   whole life and the replay and scan need no store lookup. It is NULL for an op that was not recorded by the runtime. */
+typedef struct { uint64_t handle; const struct NvnOpList* target; } NvnOpCall;
 /* plural: 1 when the bind came from BindTextures and keeps the library's mode 5 packet form. */
 typedef struct { uint32_t stage, slot; uint64_t handle; uint32_t plural; } NvnOpBindTexture;
 typedef struct { uint32_t kind, stage, slot, plural; uint64_t addr, size; } NvnOpBindBuffer;
@@ -206,7 +210,7 @@ _Static_assert(4u * NVN_UPDATE_UNIFORM_DATA_WORDS <= NVN_OP_MAX_PAYLOAD - sizeof
 _Static_assert(sizeof(NvnOpBindProgram) <= NVN_OP_MAX_PAYLOAD, "NvnOpBindProgram fits an op payload");
 
 typedef struct { uint32_t code, bytes; } NvnOpHeader; /* bytes: the payload size, a multiple of NVN_OP_ALIGN */
-typedef struct {
+typedef struct NvnOpList {
     uint8_t* data;
     size_t used, cap;
     uint32_t ops;
@@ -248,6 +252,8 @@ uint64_t nvn_list_publish(NvnListStore* store, NvnOpList* list);
 const NvnOpList* nvn_list_find(const NvnListStore* store, uint64_t handle);
 /* 1 and one more reference for a live handle, else 0. */
 int nvn_list_ref(NvnListStore* store, uint64_t handle);
+/* As nvn_list_ref, and *list is the target's list on success. A CALL op keeps it, so a replay needs no lookup. */
+int nvn_list_ref_get(NvnListStore* store, uint64_t handle, const NvnOpList** list);
 /* One reference less. The last one frees the list and gives up the references of its CALL ops. A handle that is not
    live is ignored. */
 void nvn_list_unref(NvnListStore* store, uint64_t handle);

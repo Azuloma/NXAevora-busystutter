@@ -317,7 +317,7 @@ static void test_growth(void) {
 static uint64_t publish_call(NvnListStore* s, const uint64_t* targets, unsigned count) {
     NvnOpList l = {0};
     for (unsigned i = 0; i < count; i++) {
-        NvnOpCall call = {targets[i]};
+        NvnOpCall call = {targets[i], NULL};
         CHECK(nvn_list_ref(s, targets[i]));
         CHECK(nvn_oplist_append(&l, NVN_OP_CALL, &call, sizeof call));
     }
@@ -440,7 +440,7 @@ static void test_oplist_copy(void) {
     CHECK(inner_handle && nvn_list_live(&s) == 1);
     CHECK(nvn_oplist_append(&src, NVN_OP_CLEAR_COLOR, &color, sizeof color));
     CHECK(nvn_list_ref(&s, inner_handle)); /* as CallCommands does for the CALL it records */
-    NvnOpCall call = {inner_handle};
+    NvnOpCall call = {inner_handle, NULL};
     CHECK(nvn_oplist_append(&src, NVN_OP_CALL, &call, sizeof call));
     CHECK(nvn_oplist_append(&src, NVN_OP_BARRIER, &barrier, sizeof barrier));
     uint64_t src_handle = nvn_list_publish(&s, &src);

@@ -4579,12 +4579,12 @@ static void h_command_buffer_call_commands(CPU* c, u64 entry) {
             command_dropped(cb, name, "unreadable handle array", c->x[2]);
         else
             for (u32 i = 0; i < count; i++) {
-                NvnOpCall op = {gr64(c->x[2] + (u64)i * 8)};
+                NvnOpCall op = {gr64(c->x[2] + (u64)i * 8), NULL};
                 if (!cb->recording) {
                     command_record(cb, c->x[0], name, NVN_OP_CALL, &op, sizeof op);
                 } else {
                     pm_lock(&lists_lock);
-                    const int live = nvn_list_ref(&lists, op.handle);
+                    const int live = nvn_list_ref_get(&lists, op.handle, &op.target);
                     pm_unlock(&lists_lock);
                     if (!live)
                         command_dropped(cb, name, "handle is not a live list", op.handle);
@@ -7261,7 +7261,7 @@ static void queue_scan_op(u64 queue_addr, QueueRec* q, const char* name, uint64_
                       (unsigned long long)op->handle, NVN_CALL_DEPTH_MAX);
             return; /* the next op, as the walk's continue */
         }
-        const NvnOpList* target = nvn_list_find(&lists, op->handle);
+        const NvnOpList* target = op->target ? op->target : nvn_list_find(&lists, op->handle);
         if (!target) {
             LOG_LIMIT(QUEUE_LOG_LIMIT, "nvn-native: %s queue=%llx list=%llx call=%llx is not a live list\n", name,
                       (unsigned long long)queue_addr, (unsigned long long)list_handle,

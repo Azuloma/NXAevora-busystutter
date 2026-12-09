@@ -63,7 +63,7 @@ static int append_random(NvnOpList* l, const uint64_t* calls, uint32_t ncalls) {
         return nvn_oplist_append(l, NVN_OP_WAIT_SYNC, &op, sizeof op);
     }
     if (r == 2) {
-        NvnOpCall op = {ncalls ? calls[rnd() % ncalls] : rnd()};
+        NvnOpCall op = {ncalls ? calls[rnd() % ncalls] : rnd(), NULL};
         return nvn_oplist_append(l, NVN_OP_CALL, &op, sizeof op);
     }
     uint8_t payload[64];
@@ -105,7 +105,7 @@ static void test_lost(void) {
     CHECK(l.nmarks == 16 && l.marks_cap == 16 && l.cap >= l.used + 64); /* full marks, room in the data */
     const size_t used = l.used;
     fail_realloc = 1;
-    CHECK(nvn_oplist_append(&l, NVN_OP_CALL, &(NvnOpCall){7}, sizeof(NvnOpCall)));
+    CHECK(nvn_oplist_append(&l, NVN_OP_CALL, &(NvnOpCall){7, NULL}, sizeof(NvnOpCall)));
     CHECK(!fail_realloc && l.ops == 18 && l.used > used && l.marks_lost && !nvn_oplist_marked(&l));
     fail_realloc = 1; /* lost: the next marked op tries no growth */
     CHECK(nvn_oplist_append(&l, NVN_OP_WAIT_SYNC, &(NvnOpWaitSync){0}, sizeof(NvnOpWaitSync)));

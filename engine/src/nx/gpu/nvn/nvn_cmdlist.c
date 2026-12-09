@@ -150,6 +150,14 @@ int nvn_list_ref(NvnListStore* s, uint64_t handle) {
     return 1;
 }
 
+int nvn_list_ref_get(NvnListStore* s, uint64_t handle, const NvnOpList** list) {
+    NvnListSlot* slot = slot_of(s, handle);
+    if (!slot || slot->refs == UINT32_MAX) return 0;
+    slot->refs++;
+    *list = &slot->list;
+    return 1;
+}
+
 static int free_slot_remember(NvnListStore* s, uint32_t index) {
     if (s->free_count == s->free_cap) {
         uint32_t cap = s->free_cap ? s->free_cap * 2 : STORE_MIN_CAPACITY;

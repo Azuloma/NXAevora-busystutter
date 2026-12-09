@@ -1056,3 +1056,29 @@ alternating 60 s village runs of the two exes gave steady `frame_ms` medians 22.
 `write_pages_since` 1.25, `gmmu_run` 0.95 plus `gmmu_aliases` 0.79 and `gmmu_translate` 0.73, `desc_set_cached` 0.75,
 and XXH3 about 2.5 in total.
 
+
+## The per-CALL-op lookup, and what the reference model already guaranteed
+
+The next GPU-thread block after unit 35 was `slot_of` (1.04% in the unit 34 profile, 0.94% on the unit 35
+exe), one call per CALL op. A 1024-entry direct-mapped lookup cache in `NvnListStore` keyed by handle was
+tried first and reverted: the village keeps about 9279 lists live, so the cache held only 18.5% of the
+lookups and did not move `slot_of`.
+
+The lookup was redundant. `nvnCommandBufferCallCommands` takes one reference on the target before it records
+a CALL op, and `nvn_list_unref` gives that reference up only when the parent list is freed, so the target's
+slot and its `NvnOpList` stay put for the parent's whole life. `NvnOpCall` now stores the target's
+`NvnOpList*` beside its handle. The record fills it with `nvn_list_ref_get` (the same slot lookup that
+`nvn_list_ref` already did), and the submit scan and the replay use it. The replay also stops taking
+`lists_lock` per CALL op on the GPU thread. A hand-built op (host tests) leaves it NULL and falls back to
+`nvn_list_find`.
+
+A temporary per-16-byte profile of the GPU thread put `slot_of` at 0.94% of the ticks before and 0.06% after,
+a drop of 0.88 points. The GPU thread's total CPU time did not move (two alternating profiled 70 s runs: cpu
+70.5% against 70.3%, busy 74.7% against 76.0%), so the saved instruction time was hidden behind the thread's
+25% wait and the frame stays GPU and present bound. Four alternating 60 s village runs gave steady `frame_ms`
+medians 22.53 to 22.61 and 22.42 to 22.74 (base) against 22.23 to 22.31 and 23.67 to 23.71 (the second
+change run had a 20 ms GPU pass, a machine outlier), and a clean 80 s run of the final exe gave 3548 presents
+and medians 22.32 to 22.40. `ctest` 293/293 (5 skipped).
+
+The lesson for the next block: a per-pc sample names where the thread is, not what bounds it. Removing a hot
+line moves its samples and leaves the frame alone when the thread waits.

@@ -1345,7 +1345,7 @@ static void test_call_live(void) {
     NvnOpList top = {0};
     NvnReplayStats st = {0};
     NvnOpBarrier barrier = {0x1u, 0u};
-    NvnOpCall call = {0x100u};
+    NvnOpCall call = {0x100u, NULL};
     CHECK(nvn_oplist_append(&target, NVN_OP_BARRIER, &barrier, sizeof barrier));
     CHECK(nvn_oplist_append(&top, NVN_OP_CALL, &call, sizeof call));
     mock_add_list(&k, 0x100u, &target);
@@ -1361,7 +1361,7 @@ static void test_call_dead(void) {
     NvnReplayEnv env = make_env(&k);
     NvnOpList l = {0};
     NvnReplayStats st = {0};
-    NvnOpCall call = {0xDEADu};
+    NvnOpCall call = {0xDEADu, NULL};
     CHECK(nvn_oplist_append(&l, NVN_OP_CALL, &call, sizeof call));
     nvn_replay_list(&env, &l, &st);
     CHECK(st.faults == 1 && k.fault_count == 1 && k.last_fault_value == 0xDEADu);
@@ -1380,7 +1380,7 @@ static void test_call_depth(void) {
     for (int i = 0; i < CHAIN; i++) handles[i] = 0xA0u + (uint64_t)i;
     CHECK(nvn_oplist_append(&chain[CHAIN - 1], NVN_OP_BARRIER, &barrier, sizeof barrier));
     for (int i = CHAIN - 2; i >= 0; i--) {
-        NvnOpCall call = {handles[i + 1]};
+        NvnOpCall call = {handles[i + 1], NULL};
         CHECK(nvn_oplist_append(&chain[i], NVN_OP_CALL, &call, sizeof call));
     }
     for (int i = 0; i < CHAIN; i++) mock_add_list(&k, handles[i], &chain[i]);

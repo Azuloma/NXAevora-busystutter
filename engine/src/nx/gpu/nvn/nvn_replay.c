@@ -419,7 +419,7 @@ static int replay_gpu_op(const NvnReplayEnv* env, NvnReplayStats* stats, NvnOpCo
 static void replay_list_at(const NvnReplayEnv* env, const NvnOpList* list, NvnReplayStats* stats, uint32_t depth);
 
 static int replay_call(const NvnReplayEnv* env, NvnReplayStats* stats, const NvnOpCall* op, uint32_t depth) {
-    const NvnOpList* target = env->find_list(env->ctx, op->handle);
+    const NvnOpList* target = op->target ? op->target : env->find_list(env->ctx, op->handle);
     if (!target) {
         replay_fault(env, stats, "call dead", op->handle);
         return 0;
