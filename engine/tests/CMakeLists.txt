@@ -819,6 +819,10 @@ add_executable(snx-test-nvn-replay nvn/nvn_replay.c "${PROJECT_SOURCE_DIR}/src/n
 snx_test_target(snx-test-nvn-replay 11)
 add_test(NAME nvn_replay COMMAND snx-test-nvn-replay)
 
+add_executable(snx-test-gpu-channel-copy gpu_channel_copy.c "${PROJECT_SOURCE_DIR}/src/nx/gpu/channel_copy.c")
+snx_test_target(snx-test-gpu-channel-copy 11)
+add_test(NAME gpu_channel_copy COMMAND snx-test-gpu-channel-copy)
+
 add_executable(snx-test-nvn-rt nvn/nvn_rt.c "${PROJECT_SOURCE_DIR}/src/nx/gpu/nvn/nvn_rt.c" "${PROJECT_SOURCE_DIR}/src/nx/gpu/nvn/nvn_params.c")
 snx_test_target(snx-test-nvn-rt 11)
 if(NOT WIN32)

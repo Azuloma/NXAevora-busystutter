@@ -5,6 +5,7 @@
    handler stops the game unless nvn_native_missing=0. The hook order and the trace are in nvn-design.md, 2-3 and
    2-6. */
 #include "nx/gpu/nvn/nvn_native.h"
+#include "nx/gpu/channel_copy.h"
 #include "nx/gpu/nvn/nvn_cmdlist.h"
 #include "nx/gpu/nvn/nvn_frame.h"
 #include "nx/gpu/nvn/nvn_dirty.h"
@@ -6833,12 +6834,56 @@ static void replay_host_begin(NvnNativeReplayHost* host) {
     for (uint32_t i = 0; i < NVN_VERTEX_ATTRIB_MAX; i++) host->vertex_attrib[i].enabled = 0xFF;
     for (uint32_t i = 0; i < NVN_VERTEX_STREAM_MAX; i++) host->vertex_stream[i].enabled = 0xFF;
 }
+/* SNX_ARCEUS_PARALLEL_REPLAY=1: the frame replay splits at a pass boundary, the second part on a copy of the channel
+   taken there (the parallel replay's stage 1, serial here). Read once. */
+static int g_parallel_replay = -1;
+static int parallel_replay_on(void) {
+    if (g_parallel_replay < 0) {
+        const char* v = getenv("SNX_ARCEUS_PARALLEL_REPLAY");
+        g_parallel_replay = v && *v && *v != '0';
+        if (g_parallel_replay) LOG("nvn-native: the frame replay splits at a pass boundary\n");
+    }
+    return g_parallel_replay;
+}
+/* A pass boundary to split a frame's replay before: a SetRenderTargets at or after half the frame's lists, else the
+   first in any list. 1 and its list and op offsets, or 0. */
+static int frame_find_split(const FrameJob* job, uint32_t* list_index, size_t* op_pos) {
+    const uint32_t n = job->frame.handle_count;
+    for (uint32_t part = 0; part < 2 && n; part++) {
+        const uint32_t first = part ? 0 : n / 2u, last = part ? n / 2u : n;
+        for (uint32_t i = first; i < last; i++) {
+            pm_lock(&lists_lock);
+            const NvnOpList* list = nvn_list_find(&lists, job->frame.handles[i]);
+            pm_unlock(&lists_lock);
+            if (!list) continue;
+            size_t pos = 0;
+            while (pos < list->used) {
+                const size_t op = pos;
+                NvnOpHeader header;
+                const void* payload;
+                if (!nvn_oplist_next(list, &pos, &header, &payload)) break;
+                if (header.code == NVN_OP_SET_RENDER_TARGETS) {
+                    *list_index = i;
+                    *op_pos = op;
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
 static void frame_replay_lists(const FrameJob* job, NvnReplayStats* stats, uint64_t* dispatches,
                                uint32_t* dispatch_refusals) {
     NvnNativeReplayHost host = {job->channel, NVN_REPLAY_CLIP_LIMIT};
     replay_host_begin(&host);
     NvnReplayEnv env;
     nvn_native_replay_env(&host, job->window_origin_flip, &env);
+    uint32_t split_list = 0;
+    size_t split_op = 0;
+    const int split = parallel_replay_on() && frame_find_split(job, &split_list, &split_op);
+    GpuChannelCopy* copy = NULL;
+    NvnNativeReplayHost* tail = NULL;
+    NvnReplayEnv tail_env;
     for (uint32_t i = 0; i < job->frame.handle_count; i++) {
         pm_lock(&lists_lock);
         const NvnOpList* list = nvn_list_find(&lists, job->frame.handles[i]);
@@ -6849,11 +6894,36 @@ static void frame_replay_lists(const FrameJob* job, NvnReplayStats* stats, uint6
                       (unsigned long long)job->frame.handles[i]);
             continue;
         }
-        nvn_replay_list(&env, list, stats);
+        if (split && i == split_list && !tail) {
+            nvn_replay_list_span(&env, list, stats, 0, split_op);
+            copy = gpu_channel_copy_make(job->channel);
+            tail = copy ? (NvnNativeReplayHost*)malloc(sizeof *tail) : NULL;
+            if (tail) {
+                *tail = host; /* the bind state the first part left, as the worker's own host would be seeded */
+                tail->channel = gpu_channel_copy_state(copy);
+                nvn_native_replay_env(tail, job->window_origin_flip, &tail_env);
+                nvn_replay_list_span(&tail_env, list, stats, split_op, list->used);
+                continue;
+            }
+            gpu_channel_copy_free(copy);
+            copy = NULL;
+            nvn_replay_list_span(&env, list, stats, split_op, list->used); /* no memory: the serial tail */
+            continue;
+        }
+        nvn_replay_list(tail ? &tail_env : &env, list, stats);
     }
-    if (g_nvn_blend_targets) blend_targets_line(job, &host.blend);
-    if (dispatches) *dispatches = host.dispatches;
-    if (dispatch_refusals) *dispatch_refusals = host.dispatch_refusals;
+    if (tail) {
+        gpu_channel_copy_commit(job->channel, copy); /* the next frame starts where the second part left the copy */
+        gpu_channel_copy_free(copy);
+        if (g_nvn_blend_targets) blend_targets_line(job, &tail->blend);
+        if (dispatches) *dispatches = tail->dispatches;
+        if (dispatch_refusals) *dispatch_refusals = tail->dispatch_refusals;
+        free(tail);
+    } else {
+        if (g_nvn_blend_targets) blend_targets_line(job, &host.blend);
+        if (dispatches) *dispatches = host.dispatches;
+        if (dispatch_refusals) *dispatch_refusals = host.dispatch_refusals;
+    }
 }
 /* The selftest replays one command list on its private channel. The host state is large, so it lives on the heap for
    this one call. GPU thread only. */

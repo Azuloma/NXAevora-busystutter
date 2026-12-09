@@ -742,13 +742,23 @@ static void replay_op(const NvnReplayEnv* env, NvnReplayStats* stats, const NvnO
     if (ok) stats->replayed[header->code]++;
 }
 
-static void replay_list_at(const NvnReplayEnv* env, const NvnOpList* list, NvnReplayStats* stats, uint32_t depth) {
-    size_t pos = 0;
+static void replay_list_span_at(const NvnReplayEnv* env, const NvnOpList* list, NvnReplayStats* stats, uint32_t depth,
+                                size_t begin, size_t end) {
+    size_t pos = begin;
     NvnOpHeader header;
     const void* payload;
-    while (nvn_oplist_next(list, &pos, &header, &payload)) replay_op(env, stats, &header, payload, depth);
+    while (pos < end && nvn_oplist_next(list, &pos, &header, &payload)) replay_op(env, stats, &header, payload, depth);
+}
+
+static void replay_list_at(const NvnReplayEnv* env, const NvnOpList* list, NvnReplayStats* stats, uint32_t depth) {
+    replay_list_span_at(env, list, stats, depth, 0, list->used);
 }
 
 void nvn_replay_list(const NvnReplayEnv* env, const NvnOpList* list, NvnReplayStats* stats) {
     replay_list_at(env, list, stats, 0);
+}
+
+void nvn_replay_list_span(const NvnReplayEnv* env, const NvnOpList* list, NvnReplayStats* stats, size_t begin,
+                          size_t end) {
+    replay_list_span_at(env, list, stats, 0, begin, end);
 }

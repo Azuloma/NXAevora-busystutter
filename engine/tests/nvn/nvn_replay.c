@@ -1733,7 +1733,49 @@ static void test_u3_copy_buffer_texture_bad_payload(void) {
     nvn_oplist_free(&l);
 }
 
+/* One list replayed whole and in two spans that meet at an op: the same methods, faults and statistics. The second
+   span is what a replay thread would run from a channel snapshot taken at that op. */
+static void test_split_span(void) {
+    Mock a = {0}, b = {0};
+    a.render_targets_ok = b.render_targets_ok = 1;
+    a.draw_ok = b.draw_ok = 1;
+    NvnReplayEnv ea = make_env(&a), eb = make_env(&b);
+    NvnOpList l = {0};
+    NvnOpRenderTargets rt = {0};
+    NvnOpViewport vp = {0, 0.0f, 0.0f, 640.0f, 480.0f};
+    NvnOpDraw d = {0};
+    d.mode = 4;
+    d.count = 3;
+    d.instances = 1;
+    NvnOpBarrier bar = {0x1, 0};
+    NvnOpScissor sc = {0, 0, 0, 640, 480};
+    NvnOpClearColor cc = {0, 0xF, {0x3F800000u, 0, 0, 0}};
+    CHECK(nvn_oplist_append(&l, NVN_OP_SET_RENDER_TARGETS, &rt, sizeof rt));
+    CHECK(nvn_oplist_append(&l, NVN_OP_SET_VIEWPORT, &vp, sizeof vp));
+    CHECK(nvn_oplist_append(&l, NVN_OP_DRAW, &d, sizeof d));
+    const size_t split = l.used;
+    CHECK(nvn_oplist_append(&l, NVN_OP_BARRIER, &bar, sizeof bar));
+    CHECK(nvn_oplist_append(&l, NVN_OP_SET_SCISSOR, &sc, sizeof sc));
+    CHECK(nvn_oplist_append(&l, NVN_OP_CLEAR_COLOR, &cc, sizeof cc));
+    NvnReplayStats sa = {0}, sb = {0};
+    nvn_replay_list(&ea, &l, &sa);
+    nvn_replay_list_span(&eb, &l, &sb, 0, split);
+    nvn_replay_list_span(&eb, &l, &sb, split, l.used);
+    CHECK(a.write_count == b.write_count);
+    CHECK(a.puller_count == b.puller_count);
+    CHECK(a.render_target_calls == b.render_target_calls);
+    CHECK(a.draw_calls == b.draw_calls);
+    CHECK(a.fault_count == b.fault_count);
+    CHECK(memcmp(a.writes, b.writes, (size_t)a.write_count * sizeof *a.writes) == 0);
+    CHECK(memcmp(a.pullers, b.pullers, (size_t)a.puller_count * sizeof *a.pullers) == 0);
+    CHECK(memcmp(sa.replayed, sb.replayed, sizeof sa.replayed) == 0);
+    CHECK(memcmp(sa.barrier_bits, sb.barrier_bits, sizeof sa.barrier_bits) == 0);
+    CHECK(sa.methods == sb.methods && sa.faults == sb.faults);
+    nvn_oplist_free(&l);
+}
+
 int main(void) {
+    test_split_span();
     test_viewport();
     test_viewport_flip();
     test_viewport_fractional();

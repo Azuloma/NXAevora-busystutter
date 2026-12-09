@@ -3,6 +3,7 @@
 #ifndef SNX_NVN_REPLAY_H
 #define SNX_NVN_REPLAY_H
 #include "nx/gpu/nvn/nvn_cmdlist.h"
+#include <stddef.h>
 #include <stdint.h>
 
 /* The replay of a command list (nvn-design.md, "3c Host design decisions", decision 6). The module walks the ops
@@ -58,5 +59,11 @@ typedef struct {
 
 /* Replays the ops of list in order. Never stops early: a fault skips the op. stats is added to, not cleared. */
 void nvn_replay_list(const NvnReplayEnv* env, const NvnOpList* list, NvnReplayStats* stats);
+/* Replays the ops of list in [begin, end). begin and end are op starts, as nvn_oplist_next leaves them (a byte offset
+   into list->data), and end is list->used for the whole tail: a caller can split a list's replay at an op and replay
+   the second part from a channel snapshot. An end past list->used is the list's end. The same faults and stats as
+   nvn_replay_list. */
+void nvn_replay_list_span(const NvnReplayEnv* env, const NvnOpList* list, NvnReplayStats* stats, size_t begin,
+                          size_t end);
 
 #endif

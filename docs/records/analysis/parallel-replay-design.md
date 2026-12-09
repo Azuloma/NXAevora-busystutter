@@ -4,7 +4,8 @@
 # Parallel replay: a design for Option A
 
 Subject: how the frame job's replay could run on more than one thread to pass the ~44 FPS plateau. This is the design
-note that unit 38 asked for. It codes nothing. It holds the unit 36 source, the village script and the same save. The
+note that unit 38 asked for. It coded nothing when written; unit 40 added the split and the channel copy it names
+(section "Stage 1, step 1, landed in unit 40"). It holds the unit 36 source, the village script and the same save. The
 numbers are from `busy-time-analysis.md`, sections "What sets the frame, on the unit 36 exe" and "The structural
 lever, sized (unit 38)".
 
@@ -100,6 +101,24 @@ there are pass boundaries to use. The 27 sub-slices a frame are readbacks the gu
 
 ## Decision
 
-This is a new runtime layer, more than 300 lines, and multi-session. Stage 1 alone is the experiment. Nothing is coded
-until the user approves Option A. If the user accepts the plateau instead (Option C), this note records why the
-~44 FPS frame is the serial replay and not a setting.
+This is a new runtime layer, more than 300 lines, and multi-session. Stage 1 alone is the experiment. If the user
+accepts the plateau instead (Option C), this note records why the ~44 FPS frame is the serial replay and not a
+setting. The user approved Option A on 2026-12-10.
+
+## Stage 1, step 1, landed in unit 40
+
+`nvn_replay_list_span` (`gpu/nvn/nvn_replay.c`) replays the ops of one list in `[begin, end)`, so a list can end at an
+op and be picked up at that op. `frame_replay_lists` (`gpu/nvn/nvn_native.c`) finds the first `SetRenderTargets` at or
+after half the frame's lists, replays up to it, takes a deep copy of the `GpuChannel` (new
+`gpu/channel_copy.{c,h}`, the whole register state and the two heap buffers), copies the replay host, and replays the
+rest on the copy. The copy is committed back to the queue's channel at the end, so the next frame starts where a serial
+replay would leave it. This is still on one thread and off by default; `SNX_ARCEUS_PARALLEL_REPLAY=1` turns it on. It
+exists to prove the split point and the two pieces the worker will need, the channel copy and a host of its own, on
+the game's real command streams. In the village at the same script, 75 s runs gave the same frame rate and the same
+draws with the flag on as off, `faults=0`, `dropped=0`, `missing=0`, and a picture difference under the run noise.
+Tests: `gpu_channel_copy` and the split span case of `nvn_replay`.
+
+Step 2 is the thread: replay the second part on a worker with its own command buffer and its own renderer state, submit
+the two buffers in stream order on the timeline semaphore, and measure `start_end` and the `perf:` FPS. The renderer's
+pass state (`g_rp`), the kept-draw state (`g_dyn`) and the per-slot command buffer and staging are globals today, so
+that step must make them per worker before two replays can run at once.
