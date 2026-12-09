@@ -351,12 +351,27 @@ then does itself. Recording and landing share the CPU, so the frame is limited b
 The landing is on the GPU thread's critical path through the release dependency, and moving it to the other thread or
 out of the lock only changes which thread pays. The scan and the store are not the lever, and neither is the lock.
 
+## The pending-result tail
+
+The release gate asks `vk_buf_pending_unsubmitted` whether a storage result is still in the commands recorded since the
+last submission (`release.c`, the `r->gate` choice). The function walked `g_out` from the oldest pending result and
+returned on the one whose `frame` was the current submission. Results join `g_out` through `vk_buf_writable_commit` in
+the order the draw or dispatch made them, and their `frame` is the submission at creation, so the frames along the list
+do not decrease and a current-submission result, when one exists, is the tail. Every payload release, 1329 a frame in
+the probe, walked the whole list. The clean GPU-thread profile put the function at 1.46% of the ticks, about 0.5 ms a
+frame.
+
+It now reads `g_out_tail->frame` and falls back to the walk only when the tail is newer than the current submission,
+which the order makes impossible. Three 50 s village runs at the same script gave 1996, 1996 and 1988 frames with steady
+windows 36.7 to 37.6 FPS, against 1962, 1973 and 1988 with 36.2 to 37.2 for the same source. The change is recorded in
+`docs/build/runtime-changes.md` (`arceus-pending-unsubmitted-tail`).
+
 ## Next
 
-The frame is limited by the total CPU work of the recording and the landing, not by their lock. The landing's store
-and scan are at their own ceilings, and the lock was measured and is not the cost. The next lever is the recording.
-Take a clean profile of the default build's GPU thread, name the largest reducible items, and cut one. The buffer
-change hash is 1.36 ms a frame at about memory speed, so it stays unless a byte-accurate record can replace it. Do not
-work on the lock, the landing's scan or store, the 333 one-draw passes or the GPU stream: all were measured and are not
-the cost.
+The frame is still limited by the recording's CPU work. The pending-list scan is gone. The replay's bind sends are the
+largest remaining group: the probe put 1892 draws a frame at 9.2 ms of the recording, and 63% of their bind registers
+write the value the register holds. Then the descriptor-set contents hash (`desc_set_cached`, 1.44%) and the
+command-list copy (`nvn_oplist_append`, 1.17%). The buffer change hash is 1.36 ms at about memory speed, so it stays
+unless a byte-accurate record can replace it. Do not work on the lock, the landing's scan or store, the 333 one-draw
+passes or the GPU stream: all were measured and are not the cost.
 

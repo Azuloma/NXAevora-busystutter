@@ -1062,8 +1062,13 @@ u64 vk_buf_adds(void) { return g_out_pages.adds; }
 int vk_buf_pages_hit(u64 gva, u64 len) { return len && pend_hit(&g_out_pages, gva, len); } /* PERF-37 */
 int vk_buf_pending_unsubmitted(void) {
     unlocked_note(VKU_UNSUBMITTED);
+    /* Results join g_out in the order their submissions were recorded, so the current submission's, if any, is the
+       tail. Every release scanned the list from the oldest one instead. */
+    const u64 sub = vk_submit_number();
+    if (!g_out_tail || g_out_tail->frame < sub) return 0;
+    if (g_out_tail->frame == sub) return 1;
     for (GfxOut* o = g_out; o; o = o->next)
-        if (o->frame == vk_submit_number()) return 1;
+        if (o->frame == sub) return 1;
     return 0;
 }
 int vk_buf_pending(u64 gva, u64 len) {
