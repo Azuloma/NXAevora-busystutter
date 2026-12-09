@@ -268,15 +268,43 @@ logical pass of six `64x64` `R16_SFLOAT` targets with 333 draws, and each draw c
 Vulkan forbids inside a render pass, so `vk_render_end` ends the pass after each capture (`render.c`, the transform
 feedback path). Those 333 restarts are within one submission and cost the `0.70 ms` of within-submission barriers.
 
+## The recording's phases
+
+A 60 s village with `SNX_ARCEUS_PERF_TIMES=1`, `SNX_ARCEUS_GPU_PROFILE=1` and `SNX_ARCEUS_PROFILE=1` (which cost
+about 6 FPS between them) puts the steady window at `start_end=31.789 ms`, `period=34.892`, `end_post=3.105`,
+`idle=2.888`, `sync_wait=21.392`, `release_hold=6.585` and `[vk_lock, which another thread holds]=6.308`. Its
+`wb_outputs=1021.0` and `wb_bytes=3347372.0`. So of the 31.8 ms the GPU thread spends from a post to its syncpoint
+increment, 6.6 ms run on the release thread under `vk_lock` and 6.3 ms are the GPU thread waiting for that lock. The
+frame is still paced by the recording, and the lock wait is the largest single wait in it.
+
+`perf-p29` names the `vk_hash` callers. Two `buf_get` sites in `buffer.c` do nearly all of it. The own-buffer hash
+(`buffer.c:2961`) is 1998.6 calls and 15751 KB a frame for 0.990 ms, and the staged hash-and-copy
+(`buffer.c:2959`) is 1678.4 calls and 3810 KB for 0.292 ms. Together about 21.6 MB hashed in 1.36 ms a frame, at
+about 16 GB/s, which is the dispatcher's AVX2 loop on this CPU. `perf-own` says the own case is 1973 `own_same`
+calls (15745 KB, a 1.205 ms hash step) and that most of them stay own, so the hash is finding them unchanged. A
+cheaper change detector would still have to read the bytes, and skipping the hash would restage unchanged buffers,
+so this is not a cheap cut. The hash is the largest single function in the clean profile (5.2 to 5.5% of the ticks),
+and the draw path is the largest group (about 15%, spread over `render_draw`, `desc_set_cached`, `bind_word`,
+`method_acts`, `r3d_pending_flush`, `stage_set` and the replay's send path).
+
+## The stack, ruled out
+
+The clean profile's second function was `render_draw` at 3.7%, sampled at its first instruction, and the function's
+frame was 64 KB. Two transient `DescWrites` (25560 bytes each) in its temporal and skinned object branches made it
+that large, and `stage_set`'s own `DescWrites` made its frame 38 KB, three calls a draw. Moving them to a
+thread-local cut `render_draw` to 15 KB and `stage_set` to 13 KB, which removed the 16-page stack probe from every
+draw. Three quiet 50 s runs gave 1953, 1957 and 1962 frames against 1959 and 1984 for the rebuilt baseline, and the
+steady windows 36.3 to 36.8 against 36.8 to 37.3. The stack is not the lever, and the entry samples are not the stack
+probe. The change was reverted.
+
 ## Next
 
-The lever is the GPU thread's recording, not the GPU command stream. The top of the `profile.txt` is spread
-(`XXH3_scrambleAcc_sse2` 5.3%, `render_draw` 4.5%, then `method_acts`, `bind_word`, `desc_set_cached`,
-`mem_mapped_run`, `unlocked_note`, `write_pages_since`, `buf_get`, each 1 to 2%), so a cut must be measured on the
-GPU thread's busy share, not guessed. The cross-submission copy gaps point at the per-submission storage-result
-staging (`vk_buf_host_barrier`) and the `6.1 ms` the GPU thread waits for the release thread's lock
-(`perf-times` `[vk_lock, which another thread holds]=6.090`). Candidate levers to measure next, one at a time: the
-release thread's remaining `vk_lock` hold (the prepare and post-store table work), the per-draw replay and buffer
-lookup (`buf_get`, `XXH3`, `mem_mapped_run`), and the 1 ms submission slice now that the frame is known to be CPU
-paced. Do not work on the 333 one-draw passes or the GPU stream: they are within one submission and cost under 1 ms.
+The lever is still the GPU thread's recording. The largest non-work wait is the 6.3 ms a frame it spends taking
+`vk_lock` while the release thread lands graphics results (`perf-waits` `gpu.lock=54.8/6.840`, held by graphics
+5.30 ms). The masked store already runs under the landing gate without the lock, so what remains is the per-result
+prepare and table work, `vk_result_begin`, `vk_rt_before_write`, the allocation invalidate, `out_pages` and the
+result's free, repeated for about 1000 landings. Candidate levers to measure next, one at a time: cut that per-result locked work or its lock
+take and release count, then the per-submission staging in `vk_buf_host_barrier`, then the buffer change hash only
+if a byte-accurate record can replace it. Do not work on the 333 one-draw passes or the GPU stream: they are within
+one submission and cost under 1 ms.
 
