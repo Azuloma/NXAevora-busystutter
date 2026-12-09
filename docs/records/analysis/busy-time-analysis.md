@@ -795,3 +795,52 @@ diffuse CPU work the earlier units could not turn into frames, so reaching 60 FP
 effort. Do not retry the GPU page translation cache (worse), the capture page walk by run (neutral), inlining
 `nvn_oplist_next`, or the earlier do-not-retry list. The load hitch (the 1264 ms frame at 12.15 s) remains the game's own
 unpack and has no runtime fix.
+
+## The descriptor set, written every draw
+
+The CPU path is the lever, so the large effort starts with what the recording rebuilds each draw. A fresh 80 s village run
+on the shipped exe (`B1955235`, clean source, rebuilt clean as `DD9EB3E4` in this session) with `--profile=1
+--vk_gpu_profile=1 --nvn_measure=1 --fullscreen=1` and the village script gave 3228 presents and steady `frame_ms` medians
+of 24.18 to 24.30 ms. The periodic `vulkan:` line (every 600 presents) counts per frame: 1892 draws, 2419 descriptor sets
+written new, 1366 reused and 1033 draws that kept the last one's shaders and pipeline (55%).
+
+The symbolized GPU thread (`llvm-addr2line` on `0x140000000 + offset`, window 70 to 80 s) tops out at `render_draw` 5.91,
+the host `ntdll` `memcpy` 3.73, XXH3 2.68, `desc_set_cached` 1.65, `mem_mapped_run` 1.59, `stage_set` 1.57, `buf_get`
+1.37, `method_acts` 1.25, `nvn_oplist_next` 1.25, `replay_host_draw_sent` 1.09, `write_pages_since` 1.09, `replay_list_at`
+1.05, `tex_from_tic` 0.97, `replay_sink_method` 0.93, `gmmu_aliases` 0.93, `vk_buf_prefetch` 0.93 and `pend_hit` 0.91.
+The thread's host time is 16.9%, of which `ntdll` is 11.1% (3.73% of it the `memcpy`, the rest sync and heap) and
+`ucrtbase` 4.8% (`malloc`/`free`). The descriptor writes go through `rec_push` into the ring, so new sets cost the memcpy
+and the allocation on the way to the recording thread.
+
+### Cross-frame descriptor set reuse, tried
+
+A set lives in its frame slot's descriptor pool, which resets when the slot comes round again two frames on, so a set made
+in one frame is still alive through the next. The content cache was extended to answer a request from the frame before's
+slot too (accept `frame - entry.frame < VK_FRAMES`) so a set whose writes repeat across frames is reused instead of made
+again. It measured neutral. On one exe pair built in this session (base `B1955235`, the cross-frame build `69A1133E`), the
+same run gave 2414 new and 1376 reused per frame against 2419 and 1366 for the base, so no request was answered across
+frames, and the steady `frame_ms` medians were 24.18 to 24.23 against 24.20 to 24.30. The sets do not repeat from frame to
+frame. Reverted.
+
+### What the sets differ by
+
+There are 2414 sets written a frame for 1892 draws, and each bakes the per-object inputs into the set: a constant
+buffer's buffer and offset (`cb_get`), the storage buffers and the textures. The within-frame reuse (1366, 36%) is the
+shared state, the targets, some textures and a draw of one object in more than one pass. No set repeats across a frame, so
+at least one write differs every draw. The standing candidate is the per-object constant buffer offset: the NVN model
+places each object's constants at a new offset in a pool, so the vertex and fragment sets change every draw even when the
+pipeline and the textures do not, and the whole `desc_set_cached` hash (1.65%) and the write marshalling are paid each
+draw. A probe that counts sets differing only by a uniform buffer offset would confirm it.
+
+The lever is that offset. A `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC` binding writes the buffer at offset 0 with the
+shader's range, and the per-draw offset goes through `vkCmdBindDescriptorSets`'s `pDynamicOffsets`. The set then depends on
+the buffer and the range alone, so every draw of a pass that uses the same constant buffer shares one set, and the ~2414
+written sets and their marshalling fall. Two things make it more than a swap of the type. The runtime substitutes offsets
+for its own blocks (the temporal camera block, the grade look block, the fog bank mute block), so the true offset must
+travel with the binding, and every dynamic binding slot needs an offset in layout order for every draw, written or not. A
+wrong offset is a wrong picture and not a crash, so the change needs a check of the picture, not only of the frame count.
+The recording thread's update work and the descriptor pools' pressure fall with it.
+
+Next: the dynamic offsets for the constant buffers, or a split of a stage's set into the per-pass descriptors (targets and
+textures) and the per-draw ones. Both are multi-session and need the picture check. Do not retry cross-frame descriptor
+set reuse (neutral, the sets differ per draw).
