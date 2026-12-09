@@ -310,14 +310,10 @@ static void land_through(u64 value) {
 /* the frame's previous use is done, its results landed and what it held freed, before it records again */
 static void frame_recycle(Frame* f) {
     const u32 slot = (u32)(f - g_fr);
+    /* What may still read this slot's rings: its own last submission and the last submission vk_frame_hold named for
+       a result here. The tail slot records after this frame's split, and waiting for every submission already made put
+       the split's GPU completion on its way, 2.28 ms a frame with the flag on (parallel-replay-design.md, unit 50). */
     u64 done = f->last > f->hold ? f->last : f->hold;
-    /* The tail slot records after this frame's split, which is submitted before it begins, and the frame before it
-       ended with its present: either may still read its rings, and both are submitted past the tail's own last
-       submission. Wait for everything already submitted, not only the tail's value (unit 48). */
-    if (slot >= VK_FRAMES) {
-        const u64 submitted = __atomic_load_n(&g_gval, __ATOMIC_RELAXED);
-        if (submitted > done) done = submitted;
-    }
     SNX_ZONE(z, "vk frame recycle");
     if (done) {
         timeline_wait(done, PT_TL_RECYCLE);

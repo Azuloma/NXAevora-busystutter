@@ -317,3 +317,36 @@ slot and copied by it. At the unit 40 script, 75 second village runs gave 3151 f
 draws a frame, 42.2 and 42.3 FPS. The final shots' mean absolute difference is 0.14. The tail still records and submits
 on the GPU thread, so the frame rate is unchanged. The next step is the worker thread's recorder and thread, which still
 needs the user's go-ahead.
+
+## Unit 50
+
+Stage 1 closes here. The worker thread was built and tried, the tail slot's last needless wait is removed, and the
+measurements say the two-thread replay cannot shorten the frame even when it runs.
+
+The tail slot's recycle waited for every submission already reserved (`g_gval`, unit 48) besides its own last and its
+reader hold. On the flag-on path that was 2.278 ms a frame of `tl_recycle`, against 0.018 ms for the frame slots of the
+same run. The guard was not holding back a reader. `frame_recycle` now waits only `f->last` and `f->hold`, and the same
+75 second run put `tl_recycle` at 0.041 ms. The frame did not move: `start_end` stayed at 27.949 against 27.895 ms and
+the 2.3 ms came back as the GPU tail (`tail_done` 2.481 against 1.122 ms). A frame is the first chunk's recording, the
+second chunk's, and the GPU's last slice. Where the tail's recycle waits does not change that sum.
+
+The worker was tried as units 42 to 45 describe it. A new `Renderer.replay_worker_bind` gave the worker its own recorder
+(`vk_rec_worker_bind`), the GPU thread posted the tail with the copied channel and host, the worker bound the tail slot
+and replayed it, and its `vk_replay_submit` waited on the split's value. It produced the correct draws and retired
+frames, and it stopped between 3.4 and 12 seconds into a village run, at different frames in different runs, with two
+releases queued and a graphics submission that never completed on the GPU (the stall report's 120 of 121). The stuck
+submission moved between runs and was usually the tail. That failure was not solved in this session's budget.
+
+Even fixed, the worker cannot shorten the frame, and that is the point of the unit. The second chunk needs the channel
+state after the first chunk, the register file and the host bind tables both, and that state is produced by the first
+chunk's own replay. The two chunks are one chain, so two threads record them one after the other. The GPU thread has
+nothing else to record meanwhile, because the guest waits at `nvnSyncWait` for this frame's syncpoint, which follows the
+tail. What two threads can overlap is the CPU's recording with the GPU's execution, and the 1 ms slice submissions
+already do that. Halving the frame needs a recording half as long, which is a cheaper per-op translation, or a break in
+the chain at a frame boundary that this game does not offer, not a second thread on the same chain.
+
+Verified: `ctest` 294/294 (5 skipped). At the unit 40 script, 75 second village runs gave 43.3 FPS without
+`SNX_ARCEUS_PARALLEL_REPLAY` and 43.1 to 43.6 with it, both `faults=0`, `dropped=0`, `missing=0`, `shown=1`, about 1887
+draws a frame. The final shots' mean absolute difference is 0.26 between the flag on and off, and 0.27 against unit 49's
+flag-off shot. The worker code and its diagnostics were reverted. The `frame_recycle` change stays, off by default like
+the rest of the parallel path.
