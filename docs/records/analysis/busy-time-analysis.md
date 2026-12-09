@@ -1082,3 +1082,47 @@ and medians 22.32 to 22.40. `ctest` 293/293 (5 skipped).
 
 The lesson for the next block: a per-pc sample names where the thread is, not what bounds it. Removing a hot
 line moves its samples and leaves the frame alone when the thread waits.
+
+## What sets the frame, on the unit 36 exe
+
+Unit 36 cut `slot_of` by 0.88 points and left the frame alone, and its note read that as "the frame stays GPU and
+present bound". This section tests that reading with the pace and the GPU pass table. It holds the unit 36 exe
+(`CCCAC48B`), the village script, and the same save. The GPU pass table is the only measure of the GPU's own work.
+`nvn_measure`'s `gpu_ms` counts the CPU gaps between the submissions, so it is not the GPU's time.
+
+| run | time | steady FPS | `frame_ms` median | `gpu_ms` | GPU passes |
+| --- | --- | --- | --- | --- | --- |
+| default `.ini` (`fps_limit=60`, `vsync=2`) | 70 s | 43.2 | 23.17 | 19.53 | 6.19 |
+| `--fps_limit=0` | 70 s | 42.9-43.3 | 22.87-23.17 | 19.53-20.00 | 6.18 |
+| `--fps_limit=0 --vsync=0` | 60 s | 44.7 | 22.19 | 18.51 | 6.14 |
+| `--profile=1 --vk_gpu_profile=1` | 80 s | 42.7-43.2 | 23.16 | 19.62-19.70 | 6.25-6.27 |
+
+Three readings. The display is not the bound: dropping the limit changes nothing and dropping vsync to immediate
+adds about 1.5 FPS and 0.8 ms (22.99 to 22.19 ms), so the present path costs under a millisecond. The GPU is not the
+bound: its passes are 6.14 to 6.27 ms a frame while the frame is 22 to 23 ms, and the pass table's span from the
+frame's first pass to its last is 21.3 to 22.3 ms, nearly the whole frame. Most of that span is the gaps between
+passes, and the larger part of the gap time is across a submission (of 8.78 ms of copy gaps and 7.01 ms of
+barrier-only gaps, 6.15 ms and 6.34 ms are across a submission), so the GPU runs each of the frame's slices at once
+and then waits for the recorder to submit the next. The GPU thread's own profile in the 80 s window is cpu
+68.9% (kernel 14.8), busy 74.8% (runtime 60.3, host 14.5), wait 25.2%, so it records about 17 ms a frame and waits
+about 5.8 ms for the GPU tail. The frame is the recording, and not the GPU and not the present. The unit 36 note
+that read the frame as GPU and present bound is corrected here.
+
+The recording's ~17 ms busy against the GPU's 6.2 ms is the headroom, and it is not one block. The symbolized GPU
+thread tops at `render_draw` 5.61 points, XXH3's long loop 2.66, `nvn_oplist_append` 2.09, `method_acts` 1.67,
+`buf_get` 1.45, `desc_set_cached` 1.41, `stage_set` 1.39, `write_pages_since` 1.33, `gmmu_l1_index` 1.27 and 0.68,
+`gmmu_aliases` 1.15, `replay_list_at` 1.13, `pend_hit` 1.09 and `maxwell3d_method` 1.07, with the host `ntdll`
+`memcpy` at 3.02 and 1.05 and `ucrtbase` at 1.03 and 0.64. The village records about 1890 draws a frame
+(`nvn_measure` about 1.13 million draws over 600 presents), so the recording is about 9 µs a draw against the GPU's
+3.3 µs, and the gap is the per-draw command work spread over these many small pieces. Every named block is under a
+millisecond except `render_draw`, and the remaining cuts are the same diffuse CPU work that units 34 to 36 could not
+turn into frames. To reach 60 FPS the frame must fall about 6 ms, which is more than any one of them and about equal
+to the GPU's whole pass time, so the next real lever is structural: fewer or cheaper per-draw commands, or replaying
+on more than one thread. That is a larger change and a decision for the user.
+
+The next block named in the earlier record, `write_pages_since` (1.33) or XXH3 (2.66), is inside this. Both were
+measured as inherent to the game's per-frame writes: the page stamp scan is already a leaf, group and page check
+bounded by the range's pages, and the hash reads only pages a write touched (the write record keeps the rest). The
+do-not-retry list stands: the GPU translation cache, the capture page walk by run, inlining `nvn_oplist_next`, the
+write-record spans, the landing's scan and store, the staged hash removal, and the vertex staging as the memcpy's
+owner.
