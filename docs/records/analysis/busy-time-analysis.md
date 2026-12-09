@@ -916,3 +916,55 @@ storage buffers, textures and images, which already repeat. Further dynamic cons
 per-family probe of the descriptor set are closed. The next named block on the GPU thread is the host `memcpy` (3.5%),
 and it is not the descriptors: split it between the per-draw buffer staging copies (`cb_get`, `vk_buf_get_strict`) and
 the command ring (`rec_push`) before choosing a lever.
+
+## The host memcpy is the vertex streams' staging
+
+The GPU thread's host `memcpy` block (`ntdll`) was the next named site after the descriptor set. A temporary probe split
+it by caller on the unit 30 exe (`A8A4542D`, clean source; the probe was built, run, and reverted). It counted the bytes
+of every copy into the staging ring at `buf_get`'s two non-own sites, split by the binding kind in `g_perf_bind` (so a
+run with `SNX_ARCEUS_PERF_TIMES=1` set the kind and `--vk_buffer_stats=1` printed the line), the bytes of
+`vk_buf_copy`'s staging copy, the writable copies (`o->org` and `o->ptr`), the patch runs, and every byte the GPU
+thread adds to the command ring in `rec_push`.
+
+The steady village window below is 600 presents from a 70 s run (`--profile=1 --vk_buffer_stats=1 --fullscreen=1`, the
+village script), with the kind split from a second 45 s run (`SNX_ARCEUS_PERF_TIMES=1`, `--vk_buffer_stats=1`). The
+first window of the 70 s run, before the village loads, has the ring at 50.7 MB and the staging at 7.1 MB, so the load
+is the ring's.
+
+| caller | bytes / 600 presents | per present | share of staging |
+| --- | --- | --- | --- |
+| vertex stream staging | 1,846.4 MB | 3.08 MB | 81.9% |
+| constant buffer staging | 392.3 MB | 0.65 MB | 17.4% |
+| index buffer staging | 14.1 MB | 0.023 MB | 0.6% |
+| storage buffer staging | 1.6 MB | 0.003 MB | 0.07% |
+| `vk_buf_copy` staging | 0 | 0 | - |
+| writable staging | 8.9 MB | 0.015 MB | - |
+| patch runs | 47.8 MB | 0.080 MB | - |
+| command ring packets | 1,141.3 MB | 1.90 MB | - |
+
+The staging sites total 2,254.4 MB a 600 presents, 3.76 MB a frame, and the ring adds 1,141.3 MB, 1.90 MB a frame. The
+profile gives the split in time. In the unit 28 window the host `memcpy` was `ntdll+1684a0` 2.93% and `ntdll+167260`
+1.05% of the ticks, 148 and 53 ms of a 10 s window with about 430 presents. The staging's 1.68 GB in those 10 s over
+148 ms is 11.3 GB/s, the rate a sequential host copy reaches, so the first site is the staging copy. The ring's 0.92 GB
+over 53 ms is more than the array copies alone carry, which fits packets whose structs are plain stores. So the staging
+copy is the larger by about 2.5 times the ring in time, and within it the vertex streams are four and a half times the
+constant buffers. The earlier 3.73% and 3.51% figures for `ntdll` were these two sites together.
+
+The staging is the game's own per-frame data, not a runtime duplicate. `buf_get`'s `submit` reason, the entry's copy
+being from the frame before, makes about 1,318 changed vertex copies a frame, and `perf-own` reports 3,525 KB staged a
+frame in 0.775 ms of hash and copy. The ranges that stay the same are already own buffers: `perf-own`'s `own_same` reads
+15.3 MB a frame with no copy, and the write tracking clears the rest. A vertex stream is re-staged because the game wrote
+its bytes, so no binding type copies less. A direct GPU read of the guest's host memory is the only way to skip the
+copy, and the runtime has none. The constant buffers are 17.4% and are the per-object blocks unit 31 already named,
+not the owner of the `memcpy`.
+
+The remaining question at this site is whether every vertex re-stage is the used bytes changing or the rounded window's
+tail. `render.c` rounds a stream's length up to a power of two so that draws of a mesh's parts share one cache entry,
+while only `exact` bytes are read by the shader. A tail that holds other, churning data would make the hash differ and
+re-stage a stream whose used bytes did not change. A probe that hashes `exact` against the rounded `len` on the
+`submit`-reason vertex copies answers it. If the tail is the cause, the binding and the copy take the exact bytes. If
+not, the vertex staging is inherent upload and the busy-time lever moves to `render_draw` 5.5% and XXH3 2.8%.
+
+Closed by this measurement: the command ring as the memcpy's owner (1.0 point against the staging's 2.9), the constant
+buffer staging as the owner (17.4% of the staging), and the writable and patch copies (small). Do not retry further
+dynamic constant buffers, the per-pass and per-draw descriptor split, or the per-family descriptor probe.
