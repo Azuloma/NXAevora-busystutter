@@ -71,7 +71,7 @@ typedef struct {
 static Frame g_fr[VK_FRAMES];
 static u64 g_dead_bytes; /* every frame's dead_bytes */
 static u32 g_cur;
-static u32 g_cb_begun = 1; /* command buffers begun, so a command buffer's state is told from an earlier one's */
+static u32 g_cb_begun[VK_FRAMES]; /* command buffers begun in each slot, so a command buffer's state is told from an earlier one's */
 static u64 g_frame_id;
 /* SNX_ARCEUS_PERF_TIMES (PERF-25): the submission at which each recent frame's slot was reused, its rings with it */
 static struct {
@@ -179,6 +179,7 @@ void vk_cmd_init(void) {
     for (int i = 0; i < VK_FRAMES; i++) {
         VK_OK(vkCreateCommandPool(g_vk.dev, &pci, NULL, &g_fr[i].pool));
         g_fr[i].fresh = 1;
+        g_cb_begun[i] = 1; /* a draw before the slot's first begin still sees a new command buffer */
     }
     vk_rec_init();
 }
@@ -362,7 +363,7 @@ VkCommandBuffer vk_cmd(void) {
         }
         vk_rec_begin(f->cbs[f->icb]);
         f->recording = 1;
-        g_cb_begun++;
+        g_cb_begun[g_cur]++;
     }
     return f->cbs[f->icb];
 }
@@ -613,7 +614,7 @@ u64 vk_submit_done(void) {
     if (g_gsem) VK_OK(vkGetSemaphoreCounterValue(g_vk.dev, g_gsem, &done));
     return done;
 }
-u32 vk_cb_begun(void) { return g_cb_begun; }
+u32 vk_cb_begun(void) { return g_cb_begun[g_cur]; }
 u64 vk_last_submit(void) { return g_gval; }
 void vk_submit_progress(u64* submitted, u64* done) {
     *submitted = __atomic_load_n(&g_gval, __ATOMIC_RELAXED);

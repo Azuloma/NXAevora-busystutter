@@ -41,7 +41,9 @@ static struct {
     /* feedback loops (feedback_order): the color slots in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL, those of them written
        since the pass began or its last barrier, and those sampled since then */
     u32 fb, fb_written, fb_read;
-} g_rp;
+} g_rp_s[VK_FRAMES];
+/* per frame slot, so a replay worker that records the other slot has its own open pass (parallel-replay-design.md) */
+#define g_rp (g_rp_s[vk_frame_slot()])
 u64 g_vk_fb_draws, g_vk_fb_barriers, g_vk_fb_restarts, g_vk_rt_copies;
 
 /* SNX_ARCEUS_PERF_TIMES (PERF-16): the copies, passes and draws by a pass's first target, as gpuprof names it. The
@@ -2420,7 +2422,9 @@ static struct {
     u32 viewports;
     float lw, bias[3], bc[4];
     u32 sfront[7], sback[7];
-} g_dyn;
+} g_dyn_s[VK_FRAMES];
+/* per frame slot, so two replay chunks in two slots keep their own kept-draw state (parallel-replay-design.md) */
+#define g_dyn (g_dyn_s[vk_frame_slot()])
 #define DYN(field, value, call)                                                                                        \
     do {                                                                                                               \
         if (fresh || g_dyn.field != (value)) {                                                                         \

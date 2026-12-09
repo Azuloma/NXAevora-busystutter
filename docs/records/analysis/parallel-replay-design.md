@@ -122,3 +122,8 @@ Step 2 is the thread: replay the second part on a worker with its own command bu
 the two buffers in stream order on the timeline semaphore, and measure `start_end` and the `perf:` FPS. The renderer's
 pass state (`g_rp`), the kept-draw state (`g_dyn`) and the per-slot command buffer and staging are globals today, so
 that step must make them per worker before two replays can run at once.
+
+Unit 41 made the first part per slot. `g_rp` and `g_dyn` (`gpu/vk/render.c`) and the begun-command-buffer counter
+(`g_cb_begun`, `gpu/vk/cmd.c`) are arrays indexed by `vk_frame_slot()`, so the other `VK_FRAMES` slot keeps its own open
+pass and its own kept draws. What is still one per process is the current slot (`g_cur`), the command buffer that
+`vk_cmd` picks and the recorder ring, so a worker still needs its own slot binding and its own recording path.
