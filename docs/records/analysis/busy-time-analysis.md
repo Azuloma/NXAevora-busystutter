@@ -212,11 +212,31 @@ The release thread's lock wait fell from 2.0 to 0.9 ms a frame and the guest's s
 thread's contended take is about the same (5.6 ms), now mostly for the parts of the landing that still hold the lock
 (the prepare and the post-store table work), not the store.
 
+## The frame after the gate
+
+The landing gate moved the frame from CPU bound to GPU bound. On the build `6c9117af` the fresh profile of the village
+(60 s, the window from 50 to 60 s) puts `XXH3_hashLong_internal_loop` first (4.80% of the ticks), `render_draw` second
+(4.17%), then `method_acts` (1.70%), `bind_word` (1.58%), `desc_set_cached` (1.42%), `mem_mapped_run` (1.31%),
+`unlocked_note`, `write_pages_since` and `buf_get` (1.17% each) and `out_meets` (1.02%). The GPU thread is 71.2% busy
+and waits 28.8%.
+
+`nvn_measure` for that frame gives `guest_ms=3.039 gpu_ms=24.846 frame_ms median=28.297 p99=31.854 max=38.724`, so the
+GPU work spans nearly the whole frame and the guest CPU is about 3 ms. The GPU pass table shows why the span is long:
+over 353 frames it is `6.56 ms a frame in passes, 27.27 ms from the first pass to the last`. The rest of the span is
+gap time, `10.82 ms` of it in 28216 buffer copies of 3.26 MB (117 bytes a copy), `2.45 ms` in image copies and
+`7.14 ms` in 139947 barriers with no pass between them. The GPU is not short of compute. It is fed about 28000 tiny
+buffer copies and 140000 barriers a frame.
+
+Reading: at this point a CPU-side cut no longer buys a frame. A candidate that recomputed a landing's changed runs
+only when a later composed result met its pages, so a landing with nothing to rebase skips the scan of its bytes, was
+measured and reverted. Three 50 s runs gave the same frames as the committed build (1937, 1966, 1972 against 1946,
+1968, 1978), and the probe took only 0.13 ms off the GPU thread's landing wait. The scan is needed for most landings,
+and the frame is limited by the GPU command stream, not the GPU thread's CPU.
+
 ## Next
 
-The block store, the run scan and the landing gate are done. The runtime top is now `stores_in_avx2` (5.7%), the
-release thread's `vk_lock` for the prepare and post-store parts of the landing (about 6 ms a frame on the GPU thread),
-`XXH3_hashLong_internal_loop` (4.5%) and `render_draw` (4.2%). The store and the run scan are at their ceilings. What
-is left is smaller: the GPU thread still waits for the prepare and the table work of a landing, the descriptor set
-cache and the recording, and the guest's own sync wait. There is no single lever of the size of the landing left in
-this scene.
+The landing gate is the last CPU lever of its size in this scene. The frame is now GPU bound: the GPU timeline is
+27.3 ms for 6.56 ms of passes, and the rest is the 28216 tiny buffer copies and the 139947 barrier-only gaps. The next
+work is the GPU command stream (the copy count and the barrier count), a larger change than the landing fixes. A
+CPU-side cut such as `XXH3` (4.8%) or `render_draw` (4.2%) lowers the busy time but no longer moves the frames in this
+scene.
