@@ -877,3 +877,42 @@ The residual 1634 sets still differ every draw by something other than cbuf 6: t
 which fill the set's key with their own offsets and views. Those are the next candidate, but storage buffers have the
 same device shape (`maxDescriptorSetStorageBuffersDynamic` 16 over the whole layout), so the split of a stage's set into
 a per-pass set and a per-draw set is the more direct lever.
+
+## The residual sets are the constant buffers' own objects
+
+The next question was which descriptors the residual ~1614 sets differ by, so the probe hashed the constant buffers, the
+storage buffers, the images and the textures separately. A temporary per-family probe on the shipped exe, in a 60 s
+village run (`--fullscreen=1 --nvn_measure=1 --vk_gpu_profile=1`, the village script), wrote each family's contents into
+a 2^17 open-addressed per-frame set and counted the first sighting a frame, per stage. The set cache itself is the
+sanity check: the layout-only variant counts once a frame, and the full variant matches `g_vk_dset_new`.
+
+The answer is the constant buffers, and only them. For the vertex stage at 2400 presents the full variant has 2,018,756
+new sets; the "only the constant buffers" variant has the same 2,018,756, and the hash without the constant buffers
+falls to 22,343. The "no storage buffers", "no textures", "no images" and "no indexed tables" variants all stay at the
+full count, so the storage buffers, the textures and the images are stable across the draws that repeat. The fragment
+stage is the same up to its larger texture share (784,497 full against 711,499 over the constant buffers alone).
+
+The constant buffers differ by their **buffer object**, not by their offset. Zeroing every constant buffer's offset in
+the key, which is the all-dynamic counterfactual, leaves 1,294,984 of the vertex stage's 1,329,135 new sets (2.6% fewer):
+the offsets are not what the sets differ by. Keeping only each constant buffer's `VkBuffer` and dropping its offset and
+range still leaves 1,288,310, or 97% of the full count. Per buffer, the change is spread: at 2400 presents cbuf 6 adds
+~410 new vertex sets a frame, cbuf 7 ~250 and cbuf 8 ~225 fragment sets, cbuf 9 ~95 vertex sets, cbuf 1 and cbuf 3 ~20
+and ~40. So each object's constant block sits at its own guest range and is served by its own `VkBuffer`
+(`buf_get`'s own or staging copy), and different draws name different buffers. A dynamic offset adds to a descriptor's
+offset inside one buffer; it cannot merge descriptors that name different buffers. The device's
+`maxDescriptorSetUniformBuffersDynamic` 15 over the five stage sets would also cap the dynamic constant buffers at three
+anyway, so no further constant buffer can move to the bind.
+
+The variation is not shader variety: the distinct constant-buffer binding subsets a frame are ~13 for the vertex stage
+and ~21 for the fragment stage, against ~1130 and ~375 distinct buffer tuples. And each new set is cheap: the vertex set
+writes 2.7 descriptors and the fragment set 7.9, every write is one descriptor (no write has a 64-element or larger
+array, so the indexed texture table is not in this scene), and the frame writes ~4,375 descriptors in all, about 105 KB.
+The descriptor marshalling therefore is not the GPU thread's 3.5% host `memcpy`; that is the buffer copies and the
+command ring.
+
+The split of a stage's set into a per-pass set and a per-draw set does not help either. The per-object constant buffers
+are the per-draw part, so the per-draw set churns every draw as before, and the per-pass set would only take out the
+storage buffers, textures and images, which already repeat. Further dynamic constant buffers, the split, and a
+per-family probe of the descriptor set are closed. The next named block on the GPU thread is the host `memcpy` (3.5%),
+and it is not the descriptors: split it between the per-draw buffer staging copies (`cb_get`, `vk_buf_get_strict`) and
+the command ring (`rec_push`) before choosing a lever.
