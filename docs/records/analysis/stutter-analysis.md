@@ -340,3 +340,41 @@ worst frame, and the streaming and unpack threads of the game run beside it. The
 frame (about 44 FPS) and no interval over 33 ms in 161 s. It is not a runtime timer, a vsync miss or the present. A fix
 would move the texture and pipeline work of the load off the recording thread or spread it over the frames before the
 area shows, which is a new runtime layer and a decision for the user.
+
+## The texture staging on a worker, tried (2026-12-10)
+
+The user chose option A, to move the texture staging upload off the GPU recording thread. This section measures that
+with a temporary build, then reverts it: the change did not help, and it made the worst load frame slightly worse.
+
+What was built, behind `SNX_ARCEUS_TEX_STAGE_THREAD=0` for an A/B: the texture upload copies guest bytes into staging on
+the GPU thread before it records the deswizzle and the copy. The change resolved each range's host pointer on the GPU
+thread and enqueued the CPU copy to one worker thread (a single-producer ring, the worker woken with `plat_sleep_ns`).
+The frame waits for the worker in `submit` and then flushes every staging ring it may have written. Hashing the texture,
+creating the image and recording the commands stayed on the GPU thread. A log-only probe (also reverted) timed each
+texture phase into the slow-frame line.
+
+The measure: 45 s load runs at the village script (`7000:1,7300:0,11000:1,11300:0,15000:1,15300:0,19000:1,19300:0`), the
+unit 50 source, three A/B pairs. The 406-texture area burst frame:
+
+| run | burst frame | GPU-thread hash | GPU-thread copy | GPU-thread create | GPU-thread upload |
+| --- | --- | --- | --- | --- | --- |
+| staging off | 97, 100, 103 ms | 10.3 to 10.4 ms | 12.4 to 13.9 ms | 5.1 to 6.2 ms | 19.4 to 21.2 ms |
+| staging on a worker | 112, 114, 117 ms | 11.2 to 11.8 ms | 0.4 ms (the enqueue) | 4.0 to 8.4 ms | 6.6 to 7.4 ms |
+
+The GPU thread's own copy and upload cost fell as intended (the 160 MB are copied on the worker), but the frame rose
+about 10 to 15 ms. The steady village is unchanged (about 44.3 to 44.6 FPS in the last windows of both), and the load's
+FPS is the same within the run noise (option off 45.2/47.4/38.6, on 45.0/47.6/38.1 over the load windows). Every run has
+`faults=0`, `dropped=0`, `missing=0`, `skipped_lists=0`, `shown=1`, so the picture was not broken: the copies landed in
+time, and the change is only slower.
+
+The mechanism: the texture upload is a minority of the burst frame. The GPU thread's texture work is about 28 ms (hash
+about 10, create about 5, copy about 13) of a frame of about 100 ms, and the rest is the draw recording of the frame
+(about 850 draws at the load) and the game's four unpack and streaming threads. The load is CPU and memory bandwidth
+saturated, so moving the copy to another thread does not shorten the frame: it adds a thread to a full machine and its
+memory traffic competes with the game's own, and the frame still waits at its submit. This is the same wall the
+two-thread replay hit in unit 50, now seen on the load.
+
+So A does not fix the load burst here. The remaining runtime lever is to reduce the GPU thread's total texture work
+rather than move it: the upload reads each streamed texture twice, once to hash it for change detection and once to stage
+it, and a first upload could hash the bytes it already stages, one read of the 160 MB instead of two. That is a smaller
+change than A and adds no thread. Accepting the load as the game's own streaming is the alternative.
