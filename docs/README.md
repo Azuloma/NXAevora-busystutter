@@ -50,6 +50,9 @@ AI agents. They are kept as history. They are not a specification and can be out
   frame's owner, with the levers tried and the structural option they lead to.
 - [parallel-replay-design.md](records/analysis/parallel-replay-design.md): the design of Option A, replaying a frame
   job's op stream on more than one thread. A proposal, not coded.
+- [recompiler-comparison.md](records/analysis/recompiler-comparison.md): why the TotK and Savage Wind recompiles reach
+  a higher frame rate, the architectural difference from the ScarletNX replay path, and what it means for the 44 FPS
+  plateau.
 
 ### archive
 
