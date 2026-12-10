@@ -110,6 +110,9 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [prep-worker-thread.md](records/graphics/prep-worker-thread.md): the worker's second thread, tried and closed. The
   draws match the serial path but the frame falls from about 46 to about 25 FPS; the two ordering waits are not the
   cost, so the draw is not hidden and the shape cannot win as it stands. Reverted.
+- [recorder-ring-plan.md](records/graphics/recorder-ring-plan.md): the plan for the remaining structural lever. Two
+  recording producers, each on its own ring, put their commands back in the op order with a sequencer, so neither
+  holds `vk_lock` across a draw. Not code. The user decides before the first slice.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
