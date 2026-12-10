@@ -1331,6 +1331,10 @@ void vk_perf_wpage(u64 page);
 void vk_render_draw_texture(GpuChannel* ch);
 void vk_render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 count, u32 base_vertex, u32 base_instance,
                     u32 instances);
+/* the prep worker's shadow channel: the draw inputs gathered from ch (or NULL to draw from ch), and the state it writes
+   back (render.c, prep-worker-plan.md) */
+GpuChannel* vk_draw_shadow_gather(GpuChannel* ch, int indexed, u32 first, u32 count);
+void vk_draw_shadow_commit(GpuChannel* ch, GpuChannel* shadow);
 /* a texture binding, for draws and compute: the view type a declaration takes, the view of t with the header's
    swizzle (VK_NULL_HANDLE when t is NULL or not of the number type num: 0 float, 1 unsigned, 2 signed integer), and
    the header's sampler with the declaration's comparison (integer textures unfiltered). The sampler's t and want,

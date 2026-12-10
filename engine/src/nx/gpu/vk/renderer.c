@@ -177,6 +177,15 @@ static void vkr_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 c
        stand in for what the console counts, growing with the work given */
     g_draws++;
     vk_lock();
+    if (g_settings.nvn_draw_worker) {
+        GpuChannel* sh = vk_draw_shadow_gather(ch, indexed, first, count);
+        if (sh) {
+            vk_render_draw(sh, indexed, topology, first, count, bv, bi, instances);
+            vk_draw_shadow_commit(ch, sh);
+            vk_unlock();
+            return;
+        }
+    }
     vk_render_draw(ch, indexed, topology, first, count, bv, bi, instances);
     vk_unlock();
 }

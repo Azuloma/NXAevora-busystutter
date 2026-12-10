@@ -3255,6 +3255,54 @@ void vk_render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 co
     if (g_perf_times && perf_here()) perf_copy_draw(&g_perf_cp, NULL); /* the reads after it are no draw's */
     SNX_ZONE_END(z);
 }
+/* The draw worker's shadow channel, stage 1: the inputs render_draw reads, gathered from the live channel, so that a
+   later stage can render from the copy while the producer decodes the next ops (prep-worker-plan.md). Only the fields
+   render_draw and its helpers read are copied. The inline indices are copied too, because the producer may reuse its
+   buffer before the draw is rendered. A gather that cannot copy the inline indices returns NULL, and the caller draws
+   from the live channel as before. */
+static GpuChannel g_draw_shadow;
+static u32* g_draw_inline;
+static u32 g_draw_inline_cap;
+GpuChannel* vk_draw_shadow_gather(GpuChannel* ch, int indexed, u32 first, u32 count) {
+    GpuChannel* s = &g_draw_shadow;
+    s->id = ch->id;
+    memcpy(s->r3d, ch->r3d, sizeof s->r3d);
+    s->r3d_dirty = ch->r3d_dirty;
+    memcpy(s->cbind, ch->cbind, sizeof s->cbind);
+    memcpy(s->cbind_size, ch->cbind_size, sizeof s->cbind_size);
+    s->render_pred = ch->render_pred;
+    s->render_off = ch->render_off;
+    s->xfb_started = ch->xfb_started;
+    s->xfb_reload = ch->xfb_reload;
+    s->instance_count = ch->instance_count;
+    s->inline_indices = ch->inline_indices;
+    s->inline_n = ch->inline_n;
+    s->inline_cap = ch->inline_cap;
+    if (indexed == 3 && count && ch->inline_indices) { /* R3D_DRAW_INLINE_INDICES */
+        u32 need = first + count;
+        if (need > ch->inline_n) need = ch->inline_n;
+        if (need > g_draw_inline_cap) {
+            u32 cap = g_draw_inline_cap ? g_draw_inline_cap : 1024;
+            u32* b;
+            while (cap < need) cap *= 2;
+            b = (u32*)realloc(g_draw_inline, (size_t)cap * sizeof *b);
+            if (!b) return NULL;
+            g_draw_inline = b;
+            g_draw_inline_cap = cap;
+        }
+        memcpy(g_draw_inline, ch->inline_indices, (size_t)need * sizeof *g_draw_inline);
+        s->inline_indices = g_draw_inline;
+        s->inline_n = need;
+        s->inline_cap = g_draw_inline_cap;
+    }
+    ch->r3d_dirty = 0; /* the shadow holds it; a fallback returns before this */
+    return s;
+}
+/* the state a draw writes back to its channel: the transform feedback capture counters only */
+void vk_draw_shadow_commit(GpuChannel* ch, GpuChannel* s) {
+    ch->xfb_started = s->xfb_started;
+    ch->xfb_reload = s->xfb_reload;
+}
 static void render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 count, u32 base_vertex,
                         u32 base_instance, u32 instances) {
     u32* r = ch->r3d;
