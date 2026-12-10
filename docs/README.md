@@ -124,6 +124,10 @@ AI agents. They are kept as history. They are not a specification and can be out
   closed. The worker on its own ring and the GPU recorder's merged consumer deadlocked in the draw path: a `vk_lock`
   holder waits on the recorder's drain while the drain waits for the worker's draw. The code was reverted; the kept and
   cache split of slice 3.3 is the prerequisite.
+- [recorder-ring-kept-split.md](records/graphics/recorder-ring-kept-split.md): slice 3.3's design. The GPU thread keeps
+  the kept decision, the pass and the binding state, and the worker runs only the input-only preparation with no
+  `vk_lock` and no pass. The draw is queued as a packet parameterised by its prep and resolved by the recorder thread.
+  Not code.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
