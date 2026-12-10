@@ -128,7 +128,11 @@ AI agents. They are kept as history. They are not a specification and can be out
   the kept decision, the pass and the binding state, and the worker runs only the input-only preparation with no
   `vk_lock` and no pass. The draw is queued as a packet parameterised by its prep and resolved by the recorder thread.
   3.3a, the by-value kept state behind `nvn_draw_split`, is built and measured there, as is 3.3b-a, the per-producer
-  writable list and staging ring.
+  writable list and staging ring. Its buffer lookup sizing finds about 2.5 ms of host work in the own and staged paths.
+- [buffer-cache-plan.md](records/graphics/buffer-cache-plan.md): the plan for the lever the buffer lookup sizing
+  leaves. The GPU thread keeps the cache, the own buffers and every command. The prep worker reads and hashes a draw's
+  ranges and stages the changed ones, and the GPU thread commits the result under a short cache lock. Not code. The
+  user decides before slice 4.2, the measured layer.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
