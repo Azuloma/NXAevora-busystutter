@@ -92,6 +92,9 @@ AI agents. They are kept as history. They are not a specification and can be out
   of the 26.0 ms recording and the bind send is mostly its flush, so C2's larger direct entry is closed.
 - [c1-host-import.md](records/graphics/c1-host-import.md): C1's host import of the memory pools, tried and closed. It
   costs 0.4 to 0.5 ms a frame because it moves the stable ranges out of device-local memory.
+- [prep-worker-plan.md](records/graphics/prep-worker-plan.md): the plan for the user's Option A, the prep workers. The
+  named variants are measured closed, so the lever is the per-draw preparation moved to workers behind a small input
+  snapshot. Slice 1 sizes the snapshot and decides whether to build the worker.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
