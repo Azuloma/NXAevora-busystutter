@@ -59,6 +59,10 @@ typedef struct {
 static VbSlot* g_vbi;
 static u32 g_vbimask; /* the index's size less one, a power of two; at most half its slots are used */
 static u64 g_vb_lookups, g_vb_probes;
+/* Slice 4.1 (buffer-cache-plan.md): guards the cache fields a worker half reads or the GPU thread commits. The GPU
+   thread releases it before it records a command or waits for a job, so no drain or recorder packet can cycle on it.
+   In 4.1 the only caller is the GPU thread itself, so it is uncontended. */
+static PMutex g_vb_lock = PMUTEX_INIT;
 static int copy_stats_on(void);
 static u32 vb_home(u64 start, u32 len) {
     /* every bit of the range, mixed by multiplying: constant buffers are 256-byte aligned and buffers often 4K */
@@ -3021,6 +3025,92 @@ static u64 hash_pages(const u8* src, u64 gva, u64 len, u64* ph, u64 clean) {
     }
     return h;
 }
+/* Slice 4.1 of the buffer lookup split (buffer-cache-plan.md): the host half of a lookup, keyed by the range rather
+   than an entry pointer, so the cache array may move while the bytes are read. It snapshots the entry under the cache
+   mutex, reads the guest bytes and hashes them page by page, then re-checks the entry and commits the page hashes only
+   if the entry did not change. The GPU thread still makes every decision and records every command: this is still
+   called from buf_get on the GPU thread. 4.2 moves the read and hash to the prep worker behind the same function. */
+typedef struct {
+    u64 gva, len;
+    u32 np;
+    int found, own, patched;
+    u64 hash; /* the entry's hash when the read started */
+    u32 wseen, epoch, strict_epoch;
+    u64 gw;
+    const u8* src; /* the guest bytes, valid until the next guest_bytes call on this thread */
+    u64 new_hash;
+    int same; /* the entry did not change while the bytes were read */
+} BufRead;
+static int buf_read_host(BufRead* r, u64 gva, u64 len, int seen_w) {
+    Vb* e = NULL;
+    u32 i = 0, np = hash_pages_of(gva, len);
+    u64 pages[HASH_PAGES], clean = 0;
+    int use_pages = 0;
+    memset(r, 0, sizeof *r);
+    r->gva = gva;
+    r->len = len;
+    r->np = np;
+    pm_lock(&g_vb_lock);
+    if (g_vbi) {
+        u32 sl = vb_slot(gva, (u32)len);
+        if ((i = g_vbi[sl].idx)) e = &g_vb[i];
+    }
+    if (e) {
+        r->found = 1;
+        r->own = e->own;
+        r->patched = e->patched;
+        r->hash = e->hash;
+        r->wseen = e->wseen;
+        r->gw = e->gw;
+        r->epoch = e->epoch;
+        r->strict_epoch = e->strict_epoch;
+        /* An own buffer's hash, page by page: the pages no page record says were written since the last check hold the
+           same bytes, so their hashes stand and only the written pages are read */
+        if (e->own && g_ww > 0 && np <= HASH_PAGES && (e->ph || (e->ph = malloc(HASH_PAGES * sizeof *e->ph)))) {
+            const u8* host = entry_host(e, gva, len);
+            const int ww = host ? (seen_w <= 1 ? seen_w : vk_written_since(host, len, e->wseen)) : -1;
+            if (ww >= 0) {
+                const u64 fp = (u64)(host - g_mem) >> 12;
+                u32 k = 0;
+                for (u64 g = gva; g < gva + len; k++) {
+                    u64 n = k ? HASH_PAGE : HASH_PAGE - (gva & (HASH_PAGE - 1));
+                    if (n > gva + len - g) n = gva + len - g;
+                    if (!page_written(fp + k, e->wseen) && !gpu_mem_dirty_since(e->gw, g, n)) clean |= 1ull << k;
+                    g += n;
+                }
+                use_pages = 1;
+                if (e->phn != np) clean = 0; /* no hash of these bytes yet: all of them are read */
+                if (use_pages) memcpy(pages, e->ph, (size_t)np * sizeof *pages);
+            }
+        }
+    }
+    pm_unlock(&g_vb_lock);
+
+    const u8* src = guest_bytes(gva, len);
+    if (!src) return 0;
+    r->src = src;
+    r->new_hash = r->found && r->own ? hash_pages(src, gva, len, use_pages ? pages : NULL, use_pages ? clean : 0)
+                                    : hash_pages(src, gva, len, NULL, 0);
+
+    /* the entry did not change while the bytes were read: the GPU thread adopts this hash and the page hashes */
+    e = NULL;
+    pm_lock(&g_vb_lock);
+    if (g_vbi) {
+        u32 sl = vb_slot(gva, (u32)len);
+        if ((i = g_vbi[sl].idx)) e = &g_vb[i];
+    }
+    r->same = e && e->hash == r->hash && e->own == r->own && e->patched == r->patched;
+    if (r->same) {
+        if (use_pages && e->ph) {
+            memcpy(e->ph, pages, (size_t)np * sizeof *pages);
+            e->phn = (u8)np;
+        } else if (e->phn) {
+            e->phn = 0; /* too long, or no tracking: no page's hash is kept from here */
+        }
+    }
+    pm_unlock(&g_vb_lock);
+    return 1;
+}
 static int buf_get(u64 gva, u64 len, VkBuffer* buf, u64* off, int strict, u64 align) {
     int pending;
     u32 i = 0;
@@ -3172,50 +3262,26 @@ static int buf_get(u64 gva, u64 len, VkBuffer* buf, u64* off, int strict, u64 al
         return r;
     }
     u32 wnow = vk_ww_now();
-    const u8* src = guest_bytes(gva, len);
-    if (!src) return 0;
-    if (ot0) mk = perf_step(st, ran, POS_BYTES, mk);
     /* Data without a buffer of its own goes into this frame's staging ring whatever its hash says, so it is copied as
        it is hashed and read once: reading it twice, for the hash and then the copy, was half of one game's GPU thread */
     VkBuffer sb = VK_NULL_HANDLE;
     u64 so = 0, h;
     u8* staged = NULL;
-    /* An own buffer's hash, page by page: the pages no page record says were written since the last check hold the
-       same bytes, so their hashes stand and only the written pages are read. A write elsewhere on a page (one game's
-       landed results and xfb outputs share pages with static meshes) hashed the whole range before */
-    const u32 np = hash_pages_of(gva, len);
-    u64 clean = 0, *ph = NULL;
-    if (e && e->own && g_ww > 0 && np <= HASH_PAGES && (e->ph || (e->ph = malloc(HASH_PAGES * sizeof *e->ph)))) {
-        const u8* host = entry_host(e, gva, len);
-        const int ww = host ? (seen_w <= 1 ? seen_w : vk_written_since(host, len, e->wseen)) : -1;
-        if (ww >= 0) {
-            const u64 fp = (u64)(host - g_mem) >> 12;
-            u32 k = 0;
-            for (u64 g = gva; g < gva + len; k++) {
-                u64 n = k ? HASH_PAGE : HASH_PAGE - (gva & (HASH_PAGE - 1));
-                if (n > gva + len - g) n = gva + len - g;
-                if (!page_written(fp + k, e->wseen) && !gpu_mem_dirty_since(e->gw, g, n)) clean |= 1ull << k;
-                g += n;
-            }
-            ph = e->ph;
-            if (e->phn != np) clean = 0, e->phn = (u8)np; /* no hash of these bytes yet: all of them are read */
-        }
+    BufRead rd;
+    const u64 ot_pre = ot;
+    if (!buf_read_host(&rd, gva, len, seen_w)) return 0;
+    h = rd.new_hash;
+    if (ot) { /* the guest bytes and their hash (4.1: the read stays on this thread) */
+        const u64 now = plat_ns();
+        ons[POT_HASH] += now - ot_pre;
+        ot = now;
+        st[POS_HASH] += now - mk, ran[POS_HASH] = 1;
     }
     if (!e || !e->own) {
         if (e) e->buf = VK_NULL_HANDLE; /* a failed allocation must not leave the old snapshot reusable */
         if (!(staged = vk_stage_upload(len, vk_stage_align(), &sb, &so))) return 0;
-        h = hash_pages(src, gva, len, NULL, 0);
-        memcpy(staged, src, len);
+        memcpy(staged, rd.src, len);
         if (e) e->phn = 0;
-    } else {
-        h = hash_pages(src, gva, len, ph, ph ? clean : 0);
-        if (!ph && e->phn) e->phn = 0; /* too long, or no tracking: no page's hash is kept from here */
-    }
-    if (ot) { /* the guest bytes, their hash and copy */
-        const u64 now = plat_ns();
-        ons[POT_HASH] += now - ot;
-        ot = now;
-        st[POS_HASH] += now - mk, ran[POS_HASH] = 1;
     }
     if (!e) {
         if (!(i = vb_new(gva, (u32)len))) return 0;
@@ -3255,7 +3321,7 @@ static int buf_get(u64 gva, u64 len, VkBuffer* buf, u64* off, int strict, u64 al
         const u64 c0 = ot0 ? plat_ns() : 0;
         if (!staged) { /* its own buffer was dropped above: the bytes changed */
             if (!(staged = vk_stage_upload(len, vk_stage_align(), &sb, &so))) return 0;
-            memcpy(staged, src, len);
+            memcpy(staged, rd.src, len);
         }
         if (ot) {
             const u64 now = plat_ns();

@@ -140,3 +140,21 @@ packet is recorded.
 
 NXAevora is GPL-3.0-or-later. The worker and the split are our own code. The Zelda ports are read as architecture, not
 ported. Atmosphere is GPL-2.0-only: read, never port.
+
+## 4.1, built
+
+The identity split landed as `BufRead` and `buf_read_host` in `buffer.c`, with the cache mutex `g_vb_lock`, and
+`buf_get` now calls it for the slow path's read and hash. The helper keys the result by the range, snapshots the entry
+under the mutex, reads with `guest_bytes` (the GPU thread still owns the read in 4.1), hashes page by page with the
+snapshot's clean page hashes, and re-finds the entry to commit the page hashes only when its hash, own flag and patch
+stamp are those it snapshotted. The staging allocation, the patch and own commands and every entry decision stay in
+`buf_get`, so the unit is identity. `vulkan_sample.py` now extracts the helper into its compiled sample and stubs the
+mutex.
+
+Two 90 s village runs with and without the change: off 4013 presents, steady `frame_ms` medians 21.947, 22.070 and
+22.180 with `gpu_ms` 18.234, 18.347 and 18.459; on 4012, medians 21.956, 22.005 and 22.025 with `gpu_ms` 18.105,
+18.194 and 18.299. Draws 1,135,326 to 1,138,301 a window off against 1,135,262 to 1,138,321 on, every run `faults=0`,
+`dropped=0`, `missing=0`, `shown=1`, and the end shots 0.20 mean absolute apart (1.94 between two on-runs). A first on
+run under a warmer machine gave 3880 presents and medians 22.098 to 22.367, so a second confirmed the identity. `ctest`
+294/294 (5 skipped). This proves the split before a thread exists. 4.2, the worker behind `nvn_buf_worker`, is the next
+unit and still needs the user's go-ahead.

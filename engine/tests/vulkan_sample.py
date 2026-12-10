@@ -83,6 +83,11 @@ static unsigned g_samples, g_hashes, g_patches, g_full;
 STUBS = r'''
 static Vb g_vb[2];
 static struct { u32 idx; } g_vbi_one[1], *g_vbi = g_vbi_one;
+typedef int PMutex;
+#define PMUTEX_INIT 0
+static void pm_lock(PMutex* m) { (void)m; }
+static void pm_unlock(PMutex* m) { (void)m; }
+static PMutex g_vb_lock = PMUTEX_INIT;
 static u64 plat_ns(void) { return 0; }
 static int own_why(int why) { return why; }
 static u32 vb_slot(u64 gva, u32 len) { return (void)gva, (void)len, 0; }
@@ -405,7 +410,8 @@ def main():
     vb = between(text, "typedef struct {\n    u64 start, len, hash, shash;", "} Vb;")
     patches = text[text.index("#define PATCH_MIN"):text.index("/* An own buffer is device memory")]
     runs = function(text, "static void written_runs(")
-    page_hash = between(text, "#define HASH_PAGE", "return h;\n}")
+    # hash_pages through the 4.1 host half, which buf_get calls
+    page_hash = text[text.index("#define HASH_PAGE"):text.index("static int buf_get(u64 gva, u64 len")]
     body = (HEAD + vb + STUBS + runs + patches + page_hash + function(text, "static int buf_get(u64 gva, u64 len") +
             TESTS)
     with tempfile.TemporaryDirectory() as d:
