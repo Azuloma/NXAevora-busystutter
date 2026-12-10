@@ -120,6 +120,10 @@ AI agents. They are kept as history. They are not a specification and can be out
   default-off setting tags each packet with a 32-bit draw sequence and the consumer applies the ring in order, with a
   16-byte header so the default path is byte-identical. The frame and picture are unchanged and no packet is out of
   order.
+- [recorder-ring-worker.md](records/graphics/recorder-ring-worker.md): slice 3.2's whole-draw worker, tried and
+  closed. The worker on its own ring and the GPU recorder's merged consumer deadlocked in the draw path: a `vk_lock`
+  holder waits on the recorder's drain while the drain waits for the worker's draw. The code was reverted; the kept and
+  cache split of slice 3.3 is the prerequisite.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
