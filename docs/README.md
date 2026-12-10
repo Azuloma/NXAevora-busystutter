@@ -79,6 +79,8 @@ AI agents. They are kept as history. They are not a specification and can be out
   `tools/nvn_coverage.py`. Active.
 - [nvn-calls.md](records/graphics/nvn-calls.md): the NVN functions that one run called, with the call counts.
 - [nvn-survey.md](records/graphics/nvn-survey.md): the survey of stage 1, what ScarletNX had for NVN.
+- [graphics-path-plan.md](records/graphics/graphics-path-plan.md): the plan for Option C, the memory path, the direct
+  draw path and the frame overlap. Awaiting the user's approval.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
