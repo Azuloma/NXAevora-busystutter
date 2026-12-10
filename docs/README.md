@@ -95,6 +95,9 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [prep-worker-plan.md](records/graphics/prep-worker-plan.md): the plan for the user's Option A, the prep workers. The
   named variants are measured closed, so the lever is the per-draw preparation moved to workers behind a small input
   snapshot. Slice 1 sizes the snapshot and decides whether to build the worker.
+- [prep-worker-split.md](records/graphics/prep-worker-split.md): slice 1's sizing probe. The input-only part is 8.2 to
+  8.9 ms of the 12.5 to 13.4 ms renderer call, about two thirds, and the candidate snapshot is 2361 bytes a draw at
+  0.046 us to copy. Go to the worker, on the user's decision.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
