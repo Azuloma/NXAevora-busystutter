@@ -107,6 +107,15 @@ Exit: the host `memcpy` and the per-range XXH3 leave the profile, the frame fall
 Risk: coherence and alignment of an imported host pointer, and a missed write. A wrong byte shows as a picture fault,
 which the PPM check and the faults line catch.
 
+Result (2026-12-10): the host import was built first (user decision 3) and closed in `c1-host-import.md`. The device
+offers `VK_EXT_external_memory_host` (alignment 4096); every normal pool's pitch range was imported behind
+`nvn_pool_mirror` (default 0) and `buf_get` bound the pool buffer directly. Two interleaved 60 s village runs: the steady
+frame is 21.96 and 22.00 ms with it against 21.61 and 21.45 ms without, and `gpu_ms` 18.27 and 18.84 against 17.87 and
+18.06. It is slower because the own path already keeps stable ranges in device-local memory and the import moves them to
+host memory over PCIe; its CPU saving is the 3.8 MB that would stage, about 0.6 ms, below the exit. Reverted. The next
+candidate is a staged-only import or mirror that keeps the own path, or a write-record path that drops the own page hash
+without moving its data, and then C2.
+
 ### C2, the direct draw interface
 
 Goal: the op list's draw and bind state feed the renderer's draw entry directly, skipping the Maxwell register methods

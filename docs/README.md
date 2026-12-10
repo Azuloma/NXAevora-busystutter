@@ -80,11 +80,13 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [nvn-calls.md](records/graphics/nvn-calls.md): the NVN functions that one run called, with the call counts.
 - [nvn-survey.md](records/graphics/nvn-survey.md): the survey of stage 1, what ScarletNX had for NVN.
 - [graphics-path-plan.md](records/graphics/graphics-path-plan.md): the plan for Option C, the memory path, the direct
-  draw path and the frame overlap. C0 and C1a done, C1 next.
+  draw path and the frame overlap. C0 and C1a done, C1's host import tried and closed, C2 next.
 - [c0-frame-timeline.md](records/graphics/c0-frame-timeline.md): C0's frame timeline. The transform feedback end and
   the report counter costs 7 ms of the 22.6 ms village frame, and the first change is a direct report write.
 - [c1a-report-direct.md](records/graphics/c1a-report-direct.md): C1a's direct report write. The steady frame falls
   by about 1.6 to 2 ms, not 7, because the release queue was only part of the report op.
+- [c1-host-import.md](records/graphics/c1-host-import.md): C1's host import of the memory pools, tried and closed. It
+  costs 0.4 to 0.5 ms a frame because it moves the stable ranges out of device-local memory.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
