@@ -2585,7 +2585,7 @@ typedef struct {
    compared included, for each of the ~3,400 draws a frame in one game, most of them with the state of the draw
    before. SNX_DIRTY_CHECK makes it again for each draw that keeps it, and warns of any difference: a register missing
    from a group, or an input that isn't compared */
-static struct {
+typedef struct {
     u32 ch_id, pend;
     u32 topology; /* the draw's argument, before tessellation makes it a patch list */
     u32 epoch;    /* g_vk_epoch */
@@ -2604,7 +2604,8 @@ static struct {
     u32 vstreams;       /* the streams those attributes name */
     u32 vstream[32][3]; /* each one's stride and enable word, divisor, and whether it is per instance */
     int check;          /* SNX_DIRTY_CHECK, -1 until read */
-} g_draw = {.pend = ~0u, .check = -1};
+} DrawKeep;
+static DrawKeep g_draw = {.pend = ~0u, .check = -1};
 u64 g_vk_draw_kept, g_vk_draw_checked;
 
 static void draw_differs(const char* what) {
@@ -2628,42 +2629,43 @@ static void stream_regs(const u32* r, u32 s, u32* w) {
     w[2] = r[0x620 + s];
 }
 /* keeps the vertex registers of the state made, for vertex_regs_hold */
-static void vertex_regs_keep(const u32* r, u32 in) {
-    g_draw.vstreams = 0;
+static void vertex_regs_keep(DrawKeep* st, const u32* r, u32 in) {
+    st->vstreams = 0;
     for (u32 i = 0; i < 32; i++) {
-        g_draw.vattr[i] = in >> i & 1 ? r[0x458 + i] : 0;
-        if (in >> i & 1) g_draw.vstreams |= 1u << (r[0x458 + i] & 31);
+        st->vattr[i] = in >> i & 1 ? r[0x458 + i] : 0;
+        if (in >> i & 1) st->vstreams |= 1u << (r[0x458 + i] & 31);
     }
-    for (u32 m = g_draw.vstreams; m; m &= m - 1) stream_regs(r, (u32)__builtin_ctz(m), g_draw.vstream[__builtin_ctz(m)]);
+    for (u32 m = st->vstreams; m; m &= m - 1)
+        stream_regs(r, (u32)__builtin_ctz(m), st->vstream[__builtin_ctz(m)]);
 }
 /* whether what the kept state read of the vertex registers is as it was: all that the shaders, the key and the
    vertex bindings take from them */
-static int vertex_regs_hold(const u32* r, const DrawShaders* s) {
+static int vertex_regs_hold(const DrawKeep* st, const u32* r, const DrawShaders* s) {
     u32 in = s->vs->si.in_mask, ai, as, w[3];
     attr_ints(r, &ai, &as);
     if (ai != s->attr_int || as != s->attr_sint) return 0;
     for (u32 m = in; m; m &= m - 1)
-        if (r[0x458 + __builtin_ctz(m)] != g_draw.vattr[__builtin_ctz(m)]) return 0;
-    for (u32 m = g_draw.vstreams; m; m &= m - 1) {
+        if (r[0x458 + __builtin_ctz(m)] != st->vattr[__builtin_ctz(m)]) return 0;
+    for (u32 m = st->vstreams; m; m &= m - 1) {
         stream_regs(r, (u32)__builtin_ctz(m), w);
-        if (memcmp(w, g_draw.vstream[__builtin_ctz(m)], sizeof w)) return 0;
+        if (memcmp(w, st->vstream[__builtin_ctz(m)], sizeof w)) return 0;
     }
     return 1;
 }
-/* whether the state kept in g_draw holds for this draw of ch, as far as what is checked before drawing tells */
-static int draw_kept(const GpuChannel* ch, u32 topology, u32 epoch) {
-    const DrawShaders* s = &g_draw.sh;
-    u32 pend = g_draw.pend & DRAW_GROUPS;
-	if (g_draw.shader_generation != g_vk.shader_generation)
+/* whether the state kept in st holds for this draw of ch, as far as what is checked before drawing tells */
+static int draw_kept(DrawKeep* st, const GpuChannel* ch, u32 topology, u32 epoch) {
+    const DrawShaders* s = &st->sh;
+    u32 pend = st->pend & DRAW_GROUPS;
+	if (st->shader_generation != g_vk.shader_generation)
 		return 0;
-    if (!s->vs || (pend & ~(R3D_VATTR | R3D_VFORMAT)) || g_draw.topology != topology || g_draw.epoch != epoch)
+    if (!s->vs || (pend & ~(R3D_VATTR | R3D_VFORMAT)) || st->topology != topology || st->epoch != epoch)
         return 0;
     if (pend) { /* the vertex registers changed: those the state read may not have */
-        if (!vertex_regs_hold(ch->r3d, s)) return 0;
-        g_draw.pend &= ~pend;
+        if (!vertex_regs_hold(st, ch->r3d, s)) return 0;
+        st->pend &= ~pend;
     }
     if (s->xfb_on != (g_vk.has_xfb && ch->r3d[0x1D1] && xfb_counters())) return 0; /* the counters were made since */
-    const VkSh* used[6] = {s->vs, s->tcs, s->tes, s->gs, s->fs0, g_draw.fs};
+    const VkSh* used[6] = {s->vs, s->tcs, s->tes, s->gs, s->fs0, st->fs};
     for (int i = 0; i < 6; i++)
         if (used[i] && used[i]->cbr.n && !vk_shader_cb_hold(ch, used[i])) return 0;
     return 1;
@@ -3246,12 +3248,19 @@ static void spatial_draw(GpuChannel* ch, const VkSh* vs, const VkSh* fs0, int ot
 }
 
 static void render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 count, u32 base_vertex,
-                        u32 base_instance, u32 instances);
+                        u32 base_instance, u32 instances, DrawKeep* st);
 /* a draw as a profiler zone (SNX_TRACY builds), around its many ways out */
 void vk_render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 count, u32 base_vertex, u32 base_instance,
                     u32 instances) {
     SNX_ZONE(z, "draw");
-    render_draw(ch, indexed, topology, first, count, base_vertex, base_instance, instances);
+    if (g_settings.nvn_draw_split) {
+        /* The kept state is by value: the draw reads and updates a copy on the GPU thread, then the copy is committed
+           back, which is the snapshot a later slice hands to the worker (recorder-ring-kept-split.md) */
+        DrawKeep job = g_draw;
+        render_draw(ch, indexed, topology, first, count, base_vertex, base_instance, instances, &job);
+        g_draw = job;
+    } else
+        render_draw(ch, indexed, topology, first, count, base_vertex, base_instance, instances, &g_draw);
     if (g_perf_times && perf_here()) perf_copy_draw(&g_perf_cp, NULL); /* the reads after it are no draw's */
     SNX_ZONE_END(z);
 }
@@ -3304,7 +3313,7 @@ void vk_draw_shadow_commit(GpuChannel* ch, GpuChannel* s) {
     ch->xfb_reload = s->xfb_reload;
 }
 static void render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 count, u32 base_vertex,
-                        u32 base_instance, u32 instances) {
+                        u32 base_instance, u32 instances, DrawKeep* st) {
     u32* r = ch->r3d;
     /* the stages between the vertex and fragment programs and their sets */
     int bset_ok, b;
@@ -3313,19 +3322,19 @@ static void render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u3
     if (!count || !instances) return;
     vk_frame_check();
     vk_query_room(); /* SNX_ARCEUS_PERF_QUERY=1: before the draw's setup, as its query segment may begin a new one */
-    if (g_draw.check < 0) {
+    if (st->check < 0) {
         const char* e = getenv("SNX_DIRTY_CHECK");
-        g_draw.check = e && *e && *e != '0';
-        if (g_draw.check)
+        st->check = e && *e && *e != '0';
+        if (st->check)
             LOG("vulkan: SNX_DIRTY_CHECK: draws that keep the last draw's shaders and pipeline make them again to "
                 "compare\n");
     }
     /* the register groups changed since the kept state was made: all of them when another channel draws */
-    if (g_draw.ch_id != ch->id) {
-        g_draw.ch_id = ch->id;
-        g_draw.pend = ~0u;
+    if (st->ch_id != ch->id) {
+        st->ch_id = ch->id;
+        st->pend = ~0u;
     }
-    g_draw.pend |= ch->r3d_dirty;
+    st->pend |= ch->r3d_dirty;
     ch->r3d_dirty = 0;
     u32 initial_first = first, initial_count = count, draw_topo = topology;
     int retries = 0, initial_indexed = indexed;
@@ -3339,16 +3348,16 @@ retry:
     u32 epoch = __atomic_load_n(&g_vk_epoch, __ATOMIC_RELAXED);
     /* kept: the state the last draw made holds for this one, as far as each check below tells. Each part is made
        here when it doesn't (and when SNX_DIRTY_CHECK compares) */
-    int kept = draw_kept(ch, draw_topo, epoch);
-    if (kept && g_draw.check) g_vk_draw_checked++;
+    int kept = draw_kept(st, ch, draw_topo, epoch);
+    if (kept && st->check) g_vk_draw_checked++;
     DrawShaders sh;
-    if (kept) sh = g_draw.sh;
-    if (!kept || g_draw.check) {
+    if (kept) sh = st->sh;
+    if (!kept || st->check) {
         DrawShaders made;
         if (!draw_shaders(ch, draw_topo, &made)) {
             if (kept) {
                 draw_differs("shaders");
-                g_draw.sh.vs = NULL;
+                st->sh.vs = NULL;
             }
             g_vk_skipped++;
             return;
@@ -3405,9 +3414,9 @@ retry:
         if (ao_on && !ao_probed && vk_ao_hook_lit(&ao_pass) && ao_probe(ch, sh.fs0, fres, ao_pass)) ao_probed = 1;
         spatial_draw(ch, vs, sh.fs0, tcs || tes || gs, fres, indexed, draw_topo, first, count, base_instance,
                      instances, rt, n, zt, &fk);
-        if (kept && memcmp(&fk, &g_draw.fkey, sizeof fk)) kept = 0;
-        if (kept) fs = g_draw.fs;
-        if (!kept || g_draw.check) {
+        if (kept && memcmp(&fk, &st->fkey, sizeof fk)) kept = 0;
+        if (kept) fs = st->fs;
+        if (!kept || st->check) {
             VkSh* made = fs_variant(ch, code + r[0x851], sh.fs0, &fk);
             if (kept && made != fs) {
                 draw_differs("fragment shader");
@@ -3517,17 +3526,17 @@ retry:
        same too */
     TargetFormats tf;
     target_formats(rt, zt, n, &tf);
-    if (kept && (memcmp(&tf, &g_draw.tf, sizeof tf) || attributes_empty(r, vs->si.in_mask) != g_draw.plan.empty))
+    if (kept && (memcmp(&tf, &st->tf, sizeof tf) || attributes_empty(r, vs->si.in_mask) != st->plan.empty))
         kept = 0;
     PipeKey made_k;
     VertexPlan made_pl;
-    const PipeKey* k = &g_draw.k;
-    const VertexPlan* pl = &g_draw.plan;
-    if (!kept || g_draw.check) {
+    const PipeKey* k = &st->k;
+    const VertexPlan* pl = &st->plan;
+    if (!kept || st->check) {
         if (!draw_key(ch, &sh, fs, rt, zt, n, &made_k, &made_pl)) {
             if (kept) {
                 draw_differs("pipeline key");
-                g_draw.sh.vs = NULL;
+                st->sh.vs = NULL;
             }
             g_vk_skipped++;
             return;
@@ -3881,7 +3890,7 @@ retry:
         k = &made_k;
         kept = 0;
     }
-    if (kept && g_draw.check && memcmp(k, &g_draw.k, sizeof *k)) {
+    if (kept && st->check && memcmp(k, &st->k, sizeof *k)) {
         draw_differs("pipeline key");
         kept = 0;
     }
@@ -3890,8 +3899,8 @@ retry:
        handle stays good, a stand-in for one still being made too (vk_pipeline_get_deferred) */
     VkPipeline pipe;
     if (kept) {
-        pipe = g_draw.pipe;
-        if (g_draw.check) {
+        pipe = st->pipe;
+        if (st->check) {
             VkPipeline made = vk_pipeline_get_deferred(k);
             if (vk_pipeline_ready(made) != vk_pipeline_ready(pipe)) {
                 draw_differs("pipeline");
@@ -3899,8 +3908,8 @@ retry:
                 pipe = made;
             }
         }
-    } else if (g_draw.pipe && !memcmp(k, &g_draw.k, sizeof *k))
-        pipe = g_draw.pipe;
+    } else if (st->pipe && !memcmp(k, &st->k, sizeof *k))
+        pipe = st->pipe;
     else
         pipe = vk_pipeline_get_deferred(k);
     if (!pipe) {
@@ -3920,18 +3929,18 @@ retry:
     if (kept)
         g_vk_draw_kept++;
     else if (pipe) {
-        g_draw.topology = draw_topo;
-        g_draw.epoch = epoch;
-		g_draw.shader_generation = g_vk.shader_generation;
-        g_draw.sh = sh;
-        g_draw.fkey = fk;
-        g_draw.fs = fs;
-        g_draw.tf = tf;
-        if (pl != &g_draw.plan) g_draw.plan = *pl;
-        if (k != &g_draw.k) g_draw.k = *k;
-        g_draw.pipe = pipe;
-        vertex_regs_keep(r, vs->si.in_mask);
-        g_draw.pend &= ~DRAW_GROUPS;
+        st->topology = draw_topo;
+        st->epoch = epoch;
+		st->shader_generation = g_vk.shader_generation;
+        st->sh = sh;
+        st->fkey = fk;
+        st->fs = fs;
+        st->tf = tf;
+        if (pl != &st->plan) st->plan = *pl;
+        if (k != &st->k) st->k = *k;
+        st->pipe = pipe;
+        vertex_regs_keep(st, r, vs->si.in_mask);
+        st->pend &= ~DRAW_GROUPS;
     }
     /* the color slots the draw writes */
     u32 writes = 0;

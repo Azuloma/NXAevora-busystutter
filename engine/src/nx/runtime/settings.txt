@@ -1026,6 +1026,16 @@ setting NVN recorder sequence
     help 1 = each draw opens a sequence number and every packet the recorder queues carries the sequence it was
     help recorded in, and the consumer applies the ring in non-decreasing sequence order (gpu/vk/record.c). 0 = a
     help packet carries no sequence and the ring is applied in the order it was written, as before
+setting NVN draw split
+    key nvn_draw_split
+    int 0 1
+    default 0
+    startup
+    words Off|On
+    help 1 = a draw's kept state (the shaders, the fragment variant, the target formats, the pipeline key and the
+    help vertex registers) is computed into a by-value copy on the GPU thread and committed back, the snapshot a later
+    help slice hands to the prep worker (docs/records/graphics/recorder-ring-kept-split.md). 0 = the serial draw reads
+    help and writes the live state, as before
 setting NVN native missing
     key nvn_native_missing
     int 0 1

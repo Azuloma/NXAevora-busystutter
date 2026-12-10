@@ -153,6 +153,22 @@ worst draw. The run-ahead window and the 16-slot queue of 3.2 set the depth.
 
 Every sub-step is behind a default-off setting, so a failed step is one revert to `e2d8bb09`.
 
+## 3.3a, built
+
+New setting `nvn_draw_split` (default 0). The kept state is now the by-value `DrawKeep` struct, and `render_draw` reads
+it through a pointer instead of the file-global `g_draw`; `draw_kept`, `vertex_regs_hold` and `vertex_regs_keep` take
+it too. When the setting is on, `vk_render_draw` copies the live state into a local `DrawKeep job`, renders the draw
+from that copy, and commits it back. That copy is the self-contained decision a later slice posts to the worker. When
+the setting is off the serial draw passes the live state, so the shipped path is the same code over the same struct.
+
+Four interleaved 60 s village runs, off then on twice then off: frames 2558 and 2724 off, 2699 and 2750 on; steady
+`gpu_ms` 19.496 and 18.184 against 17.944 and 17.983 off, 17.959 and 17.826 against 17.637 and 17.671 on; `frame_ms`
+medians 22.568 and 22.062 against 21.691 and 21.804 off, 21.624 and 21.585 against 21.391 and 21.533 on; 1886 to 1897
+draws a window; `faults=0`, `dropped=0`, `missing=0`, `shown=1` in every run. `PPM` MAD on against off is 1.36 and 0.74,
+inside the drift of 1.32 between the two off runs and 0.78 between the two on runs. The first off run is the outlier on
+the high side, the second off run and both on runs agree within 0.3 ms. `ctest` 294/294 (5 skipped). The decision is
+complete by value, so 3.3b can post this struct with the shadow and the worker needs no global.
+
 ## Files
 
 `render.c` (the seam and `DrawPrep`), `renderer.c` (the post and the wait), a new `engine/src/nx/gpu/vk/draw_prep.c` or
