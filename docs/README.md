@@ -101,6 +101,9 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [prep-worker-const-data.md](records/graphics/prep-worker-const-data.md): slice 1.5's constant data probe. A draw
   binds about 8.9 KB of constant data, 16.8 MB a frame, so the worker reads it from guest memory under the replay's
   order at the deferred-flush points and does not copy it. The register snapshot stays 2361 bytes.
+- [prep-worker-window.md](records/graphics/prep-worker-window.md): slice 1.6's run-ahead probe. The producer's work
+  between two draws is 4 us against an 8 us render, and the next draw's constant writes hit the previous draw's used
+  ranges on 0.21 percent of draws, so the worker can run ahead and only wait on a real conflict.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
