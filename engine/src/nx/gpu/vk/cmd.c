@@ -48,7 +48,7 @@ typedef struct {
     u64 hold;             /* the next frame's submission that reads buffers in this one's rings (vk_frame_hold), or 0 */
     int recording, fresh; /* fresh: just ended up current, not yet reset for its new use */
     Ring stage;           /* uploads and draw data, written by the CPU and read by the GPU */
-    Ring output;          /* GPU-written storage and draw state, near the GPU when its budget allows */
+    Ring output[VK_PRODUCERS]; /* GPU-written storage and draw state, one ring per producer (vk_producer) */
     Ring back;            /* storage results copied back by the GPU for the CPU to read (vk_stage_back) */
     Ring* stage_spare; /* full-size overflow blocks, owned by this frame slot */
     u32 nstage, capstage, istage;
@@ -73,6 +73,8 @@ static u64 g_dead_bytes; /* every frame's dead_bytes */
 static u32 g_cur;
 /* A replay worker records the other slot: it binds the slot on its own thread. Every other thread follows g_cur */
 static _Thread_local int t_slot = -1;
+/* Which recording producer's writable state and staging ring this thread uses (vk_producer): -1 is the GPU thread's */
+static _Thread_local int t_prod = -1;
 /* A replay chunk's first submission waits on the frame's first chunk: the worker's recorder may reach the queue first,
    so the order the split set up is kept by the timeline value, not by the two recorders' call order */
 static _Thread_local u64 t_split_wait;
@@ -338,7 +340,7 @@ static void frame_recycle(Frame* f) {
         vmaSetCurrentFrameIndex(g_vk.vma, (u32)g_frame_id); /* VMA asks the driver for its budgets again */
         vmaGetHeapBudgets(g_vk.vma, budget);
         ring_reset(&f->stage, NULL);
-        ring_reset(&f->output, budget);
+        for (u32 i = 0; i < VK_PRODUCERS; i++) ring_reset(&f->output[i], budget);
         for (u32 i = 0; i < f->nstage; i++) ring_reset(&f->stage_spare[i], NULL);
         f->istage = 0;
     }
@@ -405,6 +407,14 @@ static int stage_rotate(Frame* f)
 	return 1;
 }
 
+/* whether r is one of the producers' output rings */
+static int out_ring(const Frame* f, const Ring* r)
+{
+    for (u32 i = 0; i < VK_PRODUCERS; i++)
+        if (r == &f->output[i]) return 1;
+    return 0;
+}
+
 /* bar: the ring may go in device-local memory the CPU maps, when that has room (bar_room), else it is host memory */
 static u8* ring_alloc(Frame* f, Ring* r, u64 size, u64 align, VkBufferUsageFlags usage, VmaAllocationCreateFlags flags,
                       int bar, VkBuffer* buf, u64* off, VmaAllocation* mem) {
@@ -420,7 +430,7 @@ static u8* ring_alloc(Frame* f, Ring* r, u64 size, u64 align, VkBufferUsageFlags
         if (r->buf) {
             /* The submit only flushes the current staging ring. Flush a retired one too: earlier copies and ASTC
                dispatches still read its host writes (the readback ring has none) */
-            if (r == &f->stage || r == &f->output) vmaFlushAllocation(g_vk.vma, r->mem, 0, VK_WHOLE_SIZE);
+            if (r == &f->stage || out_ring(f, r)) vmaFlushAllocation(g_vk.vma, r->mem, 0, VK_WHOLE_SIZE);
             dead_push(f, (Dead){.buf = r->buf, .mem = r->mem});
         }
         u64 cap = r->cap ? r->cap * 2 : STAGE_MIN;
@@ -463,7 +473,7 @@ static u8* stage_alloc(u64 size, u64 align, VkBuffer* buf, u64* off, VmaAllocati
 
 	vk_cmd(); /* completion of the slot's previous use precedes any reuse */
 	f = &g_fr[vk_frame_slot()];
-	return ring_alloc(f, output ? &f->output : &f->stage, size, align,
+	return ring_alloc(f, output ? &f->output[vk_producer()] : &f->stage, size, align,
 		VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
 		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
 		VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -513,7 +523,8 @@ static void submit(const VkSemaphoreSubmitInfo* xw, const VkSemaphoreSubmitInfo*
     vk_buf_host_barrier(cb, value);
     /* staging memory may not be host coherent: the host writes are made visible to the GPU here */
     if (f->stage.mem) vmaFlushAllocation(g_vk.vma, f->stage.mem, 0, VK_WHOLE_SIZE);
-    if (f->output.mem) vmaFlushAllocation(g_vk.vma, f->output.mem, 0, VK_WHOLE_SIZE);
+    for (u32 i = 0; i < VK_PRODUCERS; i++)
+        if (f->output[i].mem) vmaFlushAllocation(g_vk.vma, f->output[i].mem, 0, VK_WHOLE_SIZE);
     VkSemaphoreSubmitInfo w[4];
     u32 nw = 0;
     if (g_after[0].semaphore) { /* at most one of the two: vk_submit_after's comes with no other */
@@ -593,7 +604,8 @@ u64 vk_replay_submit(u64 split_value) {
     const u64 value = __atomic_add_fetch(&g_gval, 1, __ATOMIC_ACQ_REL);
     vk_buf_host_barrier(cb, value);
     if (f->stage.mem) vmaFlushAllocation(g_vk.vma, f->stage.mem, 0, VK_WHOLE_SIZE);
-    if (f->output.mem) vmaFlushAllocation(g_vk.vma, f->output.mem, 0, VK_WHOLE_SIZE);
+    for (u32 i = 0; i < VK_PRODUCERS; i++)
+        if (f->output[i].mem) vmaFlushAllocation(g_vk.vma, f->output[i].mem, 0, VK_WHOLE_SIZE);
     VkSemaphoreSubmitInfo w[2];
     u32 nw = 0;
     t_split_wait = 0; /* this submission waits on split_value itself, so a later one must not repeat the wait */
@@ -719,6 +731,9 @@ void vk_frame_hold(u64 frame_id) {
 u32 vk_frame_slot(void) { return t_slot < 0 ? g_cur : (u32)t_slot; }
 void vk_frame_slot_bind(u32 slot) { t_slot = (int)slot; }
 void vk_frame_slot_unbind(void) { t_slot = -1; }
+u32 vk_producer(void) { return t_prod < 0 ? 0 : (u32)t_prod; }
+void vk_producer_bind(u32 producer) { t_prod = (int)producer; }
+void vk_producer_unbind(void) { t_prod = -1; }
 /* The replay tail's own slot: begin binds it and marks its previous use for recycle (the first vk_cmd waits for that
    use and frees its rings); end follows g_cur again, so the present records in the frame's slot. */
 void vk_replay_slot_begin(void) {

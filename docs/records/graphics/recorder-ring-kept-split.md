@@ -207,6 +207,39 @@ The revised sub-steps:
 
 3.3b-a is the first unit of the next session, because 3.3b-b without it races the writable list.
 
+## 3.3b-a, built
+
+The writable results and the staging ring now have a per-producer position, and the serial path is the only producer. A
+`BufProd` in `gpu/vk/buffer.c` holds a producer's prepared list (`prep`, `prep_tail`) and its walk index (its buckets,
+its free list and its lost flag; the per-result order stays one atomic count so a commit keeps the order they were
+made). `vk_producer()` (`gpu/vk/cmd.c`, thread-local like `vk_frame_slot`) is 0 on the GPU thread and 1 only on a thread
+that binds it. `vk_buf_copy_writable`'s repeated-binding scan and `prep_add` use the calling producer's list, and the
+walk readers (`walk_index`, `src_index`, `land_composed_on`, `out_rebase_later`) visit every producer's index and
+prepared list.
+
+`g_out` stays one list on purpose. It is the frame's ordered committed output list, read and mutated by the landings,
+`gfx_gpu_src` and the frame probes under `vk_lock`. `vk_buf_writable_commit` is the one point that adopts a prepared
+list into it, and the GPU thread calls it after the worker's stage for the draw is done (3.3b-b waits before the XFB
+bind, which precedes the commit). A per-producer `g_out` would make every one of those readers scan two lists or take a
+lock for no gain. `vk_buf_writable_abort` frees every producer's prepared list; the worker's stage for the draw about to
+start has not been posted yet and the previous draw's is already committed.
+
+The staging ring is the output ring (`vk_stage`, `vk_stage_output`), so `Frame.output` is one `Ring` per producer. Each
+has its own cursor, its own buffer and its own dead list, and `submit` and `vk_replay_submit` flush every one that was
+used. `frame_recycle` resets them all. The upload ring (`f->stage`, `vk_stage_upload`) and the readback ring
+(`f->back`) stay one: the prep worker stages neither.
+
+Identity, four interleaved 60 s village runs (off, on, on, off): frames 2634 off, 2731 and 2703 on, 2745 off; steady
+`gpu_ms` 18.427 and 18.352 off, 18.110 and 17.562 then 18.185 and 17.984 on, 17.757 and 17.583 off; `frame_ms` medians
+22.031 and 22.060 off, 21.701 and 21.462 then 21.905 and 21.809 on, 21.521 and 21.429 off. The first off run is the high
+outlier again (22.372 ms), the second off run and both on runs agree within 0.3 ms. 1892 to 1895 draws a window,
+`faults=0`, `dropped=0`, `missing=0`, `shown=1` in every stats line. PPM MAD on-against-off 0.09 to 0.88, against 0.91
+between the two off runs and 0.14 between the two on runs, so the picture is inside the run drift. Two confirming runs
+on the deployed relink, off then on, gave 2733 and 2740 frames, `frame_ms` medians 21.889 and 21.331 then 21.509 and
+21.487, PPM MAD 0.15, and the same clean counters. `ctest` 294/294 (5 skipped); `vulkan_compare.py` and
+`vulkan_inplace.py` now build the producer table around the extracted `buffer.c` code. No frame win is expected or
+claimed: this is the structure 3.3b-b needs.
+
 ## Files
 
 `render.c` (the seam and `DrawPrep`), `renderer.c` (the post and the wait), a new `engine/src/nx/gpu/vk/draw_prep.c` or

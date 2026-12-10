@@ -93,7 +93,15 @@ static struct {
 #define VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT 2
 #define VK_ACCESS_2_MEMORY_READ_BIT 1
 #define VK_ACCESS_2_MEMORY_WRITE_BIT 2
-static GfxOut *g_out, *g_out_tail, *g_prep, *g_prep_tail;
+static GfxOut *g_out, *g_out_tail;
+typedef struct {
+    GfxOut *prep, *prep_tail;
+} BufProd;
+#define VK_PRODUCERS 2u
+static BufProd g_prod[VK_PRODUCERS];
+static u32 vk_producer(void) { return 0; }
+#define g_prep (g_prod[0].prep)
+#define g_prep_tail (g_prod[0].prep_tail)
 static int g_gfx_any = 1, g_out_landing, g_cs_any, g_out_pages, g_map_fail;
 static u64 g_wb_draw_miss[4], g_wb_reuses, g_vk_drawn, g_vk_dispatches, g_alias_draws, g_alias_pages;
 static u64 g_submit = 10, g_frame = 10;
@@ -405,6 +413,7 @@ def main():
     buffer = (SRC / "nx/gpu/vk/buffer.c").read_text()
     code = HEAD
     code += between(buffer, "static u64 g_out_write_work;", "void vk_buf_writable_commit(void) {")
+    code += function(buffer, "static void prep_add(")
     for sig in ["void vk_buf_writable_abort(void) {", "void vk_buf_writable_commit(void) {", "static void src_walked(", "static void wr_step(", "static int out_any_meets(",
                 "static int gfx_gpu_src(u64 gva", "static int buf_copy_writable(u64 gva",
                 "int vk_buf_copy_writable(u64 gva",

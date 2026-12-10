@@ -264,6 +264,12 @@ VkDescriptorPool vk_desc_pool_new(void); /* a pool for 1024 sets of the stage la
 u32 vk_frame_slot(void); /* the frame slot being recorded: the worker's while it has one bound on its thread */
 void vk_frame_slot_bind(u32 slot); /* a replay worker records this slot on its own thread */
 void vk_frame_slot_unbind(void); /* the calling thread follows g_cur again */
+/* The recording producers. The GPU thread is 0, the prep worker is 1: each has its own writable results and its own
+   staging ring position (recorder-ring-kept-split.md, 3.3b-a). Only a worker that stages binds one */
+#define VK_PRODUCERS 2u
+u32 vk_producer(void);            /* the producer of the calling thread, 0 on any thread that bound none */
+void vk_producer_bind(u32 producer); /* the prep worker stages into this producer's state on its own thread */
+void vk_producer_unbind(void);
 /* The replay tail's own slot (VK_FRAMES): begin binds it and marks its previous use for recycle, end follows g_cur again.
    It is not a frame in flight, so only a replay chunk records it. */
 void vk_replay_slot_begin(void);

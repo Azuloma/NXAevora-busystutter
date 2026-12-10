@@ -127,7 +127,8 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [recorder-ring-kept-split.md](records/graphics/recorder-ring-kept-split.md): slice 3.3's design. The GPU thread keeps
   the kept decision, the pass and the binding state, and the worker runs only the input-only preparation with no
   `vk_lock` and no pass. The draw is queued as a packet parameterised by its prep and resolved by the recorder thread.
-  3.3a, the by-value kept state behind `nvn_draw_split`, is built and measured there.
+  3.3a, the by-value kept state behind `nvn_draw_split`, is built and measured there, as is 3.3b-a, the per-producer
+  writable list and staging ring.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.

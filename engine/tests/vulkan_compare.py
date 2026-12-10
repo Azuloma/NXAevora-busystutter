@@ -409,7 +409,7 @@ static void check_collide(void) {
     u32 s = 3;
     GfxOut *e = make(&s, 1), *o = make(&s, 2);
     u64 q = e->pages[0] + 1;
-    while (walk_bucket(q) != walk_bucket(e->pages[0])) q++;
+    while (walk_bucket(&g_prod[0], q) != walk_bucket(&g_prod[0], e->pages[0])) q++;
     o->composed = 1, o->npages = 1, o->pages[0] = q;
     walk_add(o);
     e->npages = 1;
@@ -757,7 +757,25 @@ def main():
     writeback = (SRC / "nx/gpu/vk/writeback.c").read_text()
     body = HEAD + "#define malloc test_malloc\n#define realloc test_realloc\n"
     body += between(buffer, "typedef struct GfxOut {", "} GfxOut;") + "} GfxOut;\n"
-    body += "static GfxOut *g_prep, *g_prep_tail, *g_out, *g_out_tail;\n"
+    body += (
+        "static GfxOut *g_out, *g_out_tail;\n"
+        "typedef struct WalkRef WalkRef;\n"
+        "#define WALK_BUCKETS 4096u\n"
+        "typedef struct {\n"
+        "    GfxOut *prep, *prep_tail;\n"
+        "    WalkRef* walk[WALK_BUCKETS];\n"
+        "    WalkRef* walk_free;\n"
+        "    int walk_lost;\n"
+        "} BufProd;\n"
+        "#define VK_PRODUCERS 2u\n"
+        "static BufProd g_prod[VK_PRODUCERS];\n"
+        "static u32 vk_producer(void) { return 0; }\n"
+        "#define g_walk (g_prod[0].walk)\n"
+        "#define g_walk_free (g_prod[0].walk_free)\n"
+        "#define g_walk_lost (g_prod[0].walk_lost)\n"
+        "#define g_prep (g_prod[0].prep)\n"
+        "#define g_prep_tail (g_prod[0].prep_tail)\n"
+    )
     body += function(buffer, "static u64 out_block(")
     body += between(buffer, "/* SNX_ARCEUS_PERF_COMPARE=2 (PERF-28 3): the results not landed yet",
                     "/* e has landed")

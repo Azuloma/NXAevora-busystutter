@@ -258,13 +258,27 @@ typedef struct GfxOut {
     /* SNX_ARCEUS_PERF_COMPARE=2 (PERF-28 3): a composed result's places in the walk's index (walk_add), its order
        among the results and the stamp of the last landing that found it there */
     struct WalkRef* wrefs; /* its first, the rest through each one's own */
-    u32 wdepth; /* the depth of the vk_buf_frame_done whose list holds it, 0 in g_out or g_prep */
+    u32 wdepth; /* the depth of the vk_buf_frame_done whose list holds it, 0 in g_out or a producer's prepared list */
     u64 seq, wstamp;
     u64 gw0; /* PERF-35 (PERF_PROBES): the write generation before org was read */
     u8 in_out; /* in g_out (from its commit until a landing takes it out): what gfx_gpu_src's walks go over */
+    u8 widx;   /* the producer whose walk index holds it */
     struct GfxOut* next;
 } GfxOut;
-static GfxOut *g_prep, *g_prep_tail, *g_out, *g_out_tail;
+static GfxOut *g_out, *g_out_tail;
+/* A recording producer's writable results: 0 is the GPU thread, 1 the prep worker (vk_producer). Each appends to its own
+   prepared list, aborts it and indexes it, so a worker staging for draw N cannot join or free the GPU thread's list of
+   draw N+1. The committed list g_out stays one: vk_buf_writable_commit adopts every producer's list on the GPU thread,
+   after the worker's stage is done, so its readers and landings stay single-threaded (recorder-ring-kept-split.md) */
+typedef struct WalkRef WalkRef;
+#define WALK_BUCKETS 4096u
+typedef struct {
+    GfxOut *prep, *prep_tail; /* made and not committed yet */
+    WalkRef* walk[WALK_BUCKETS]; /* the prepared and the committed results by page (PERF-28 3) */
+    WalkRef* walk_free;          /* its entries not in use */
+    int walk_lost;               /* no memory for one: its walks go over the lists */
+} BufProd;
+static BufProd g_prod[VK_PRODUCERS];
 /* SNX_ARCEUS_PERF_TIMES (PERF-11): the draw that last bound a result for writing, by result in a fixed table, to
    count gfx_gpu_src's barriers that no write since the barrier before needed. A slot another result took: unknown */
 #define WMARK_N 1024u
@@ -388,15 +402,20 @@ static u64* range_map(u64 gva, u64 len, u64 local[16]) {
 static _Thread_local int g_out_landing;
 
 static void walk_remove(GfxOut* o);
+/* Every producer's prepared list, which the GPU thread does before a draw that starts over and an abandoned one. A
+   worker's stage for the draw about to start has not been posted yet, and its previous draw's is committed */
 void vk_buf_writable_abort(void) {
-    while (g_prep) {
-        GfxOut* o = g_prep;
-        g_prep = o->next;
-        walk_remove(o);
-        if (g_perf_probes) perf_mem_free(&g_perf_mem, g_perf_release_thread, out_block(o->npages, o->size));
-        free(o);
+    for (u32 i = 0; i < VK_PRODUCERS; i++) {
+        BufProd* p = &g_prod[i];
+        while (p->prep) {
+            GfxOut* o = p->prep;
+            p->prep = o->next;
+            walk_remove(o);
+            if (g_perf_probes) perf_mem_free(&g_perf_mem, g_perf_release_thread, out_block(o->npages, o->size));
+            free(o);
+        }
+        p->prep_tail = NULL;
     }
-    g_prep_tail = NULL;
 }
 /* SNX_ARCEUS_PERF_INPLACE=3: the work index (g_vk_drawn + g_vk_dispatches) of the last draw or dispatch handed a
    writable result, new or rewritten in place, through any path (astra 02:46: the atlas's outputs too). A read skips
@@ -407,20 +426,26 @@ static void out_wrote(void) {
     if (g_perf_inplace >= 3 && work > g_out_write_work) g_out_write_work = work;
 }
 void vk_buf_writable_commit(void) {
+    int any = 0;
     unlocked_note(VKU_COMMIT);
-    if (!g_prep) return;
+    for (u32 i = 0; i < VK_PRODUCERS; i++) any |= g_prod[i].prep != NULL;
+    if (!any) return;
     out_wrote(); /* every output a draw or dispatch prepared: copies of writable ranges, the atlas's pages */
-    for (GfxOut* o = g_prep; o; o = o->next) {
-        out_pages(o, 1);
-        if (g_perf_compare == 2) o->in_out = 1; /* gfx_gpu_src's walks through the index */
-        if (g_perf_probes) vk_release_result(o->frame, PCY_OUT); /* the release thread lands it (PERF-33) */
+    for (u32 i = 0; i < VK_PRODUCERS; i++) {
+        BufProd* p = &g_prod[i];
+        if (!p->prep) continue;
+        for (GfxOut* o = p->prep; o; o = o->next) {
+            out_pages(o, 1);
+            if (g_perf_compare == 2) o->in_out = 1; /* gfx_gpu_src's walks through the index */
+            if (g_perf_probes) vk_release_result(o->frame, PCY_OUT); /* the release thread lands it (PERF-33) */
+        }
+        if (g_out_tail)
+            g_out_tail->next = p->prep;
+        else
+            g_out = p->prep;
+        g_out_tail = p->prep_tail;
+        p->prep = p->prep_tail = NULL;
     }
-    if (g_out_tail)
-        g_out_tail->next = g_prep;
-    else
-        g_out = g_prep;
-    g_out_tail = g_prep_tail;
-    g_prep = g_prep_tail = NULL;
     g_gfx_any = 1;
 }
 /* whether two sorted page lists share a page */
@@ -439,39 +464,40 @@ static int pages_meet(const GfxOut* a, const GfxOut* b) {
 }
 /* SNX_ARCEUS_PERF_COMPARE=2 (PERF-28 3): the results not landed yet, by their mapped pages and once under ~0 when
    one has an unmapped page, so that a landing (composed ones) and gfx_gpu_src (those in g_out) visit the ones on
-   their own pages, not every pending result. A result is in it from its append to g_prep until it leaves the lists,
-   landed or dropped. g_walk_lost: no memory to add one, and the whole walks from then on */
-typedef struct WalkRef {
+   their own pages, not every pending result. A result is in it from its append to its producer's prepared list until
+   it leaves the lists, landed or dropped. walk_lost: no memory to add one, and the walks go over the lists */
+struct WalkRef {
     GfxOut* o;
     u64 page;
     struct WalkRef *next, **pprev; /* its bucket's */
     struct WalkRef* own;           /* the result's next one, or the free list's */
-} WalkRef;
-#define WALK_BUCKETS 4096u
-static WalkRef* g_walk[WALK_BUCKETS];
+};
 /* the entries not in use, from blocks of WALK_BLOCK kept for the session: no allocation a result. Every add and
-   removal is under vk_lock (all recording is, renderer.c, and so are landings), so the list needs no lock */
+   removal is under vk_lock (all recording is, renderer.c, and so are landings), so a producer's list needs no lock */
 #define WALK_BLOCK 1024u
-static WalkRef* g_walk_free;
-static WalkRef* walk_node(void) {
-    if (!g_walk_free) {
+static WalkRef* walk_node(BufProd* p) {
+    if (!p->walk_free) {
         WalkRef* b = malloc(WALK_BLOCK * sizeof *b);
         if (!b) return NULL;
-        for (u32 i = 0; i < WALK_BLOCK; i++) b[i].own = g_walk_free, g_walk_free = &b[i];
+        for (u32 i = 0; i < WALK_BLOCK; i++) b[i].own = p->walk_free, p->walk_free = &b[i];
     }
-    WalkRef* r = g_walk_free;
-    g_walk_free = r->own;
+    WalkRef* r = p->walk_free;
+    p->walk_free = r->own;
     return r;
 }
-static int g_walk_lost;
 static u32 g_walk_depth; /* vk_buf_frame_done calls in progress, nested in a write's flush, under vk_lock */
 static u64 g_walk_seq, g_walk_stamp;
-static WalkRef** walk_bucket(u64 page) {
-    return &g_walk[(u32)(page * 0x9E3779B97F4A7C15ull >> 52) & (WALK_BUCKETS - 1)];
+static WalkRef** walk_bucket(BufProd* p, u64 page) {
+    return &p->walk[(u32)(page * 0x9E3779B97F4A7C15ull >> 52) & (WALK_BUCKETS - 1)];
+}
+static int walk_lost_any(void) {
+    for (u32 i = 0; i < VK_PRODUCERS; i++)
+        if (g_prod[i].walk_lost) return 1;
+    return 0;
 }
 /* o under page, one entry more in its own chain: 0 without memory */
-static int walk_ref(GfxOut* o, u64 page) {
-    WalkRef *r = walk_node(), **b = walk_bucket(page);
+static int walk_ref(BufProd* p, GfxOut* o, u64 page) {
+    WalkRef *r = walk_node(p), **b = walk_bucket(p, page);
     if (!r) return 0;
     r->o = o, r->page = page, r->next = *b, r->pprev = b, r->own = o->wrefs;
     if (*b) (*b)->pprev = &r->next;
@@ -481,33 +507,47 @@ static int walk_ref(GfxOut* o, u64 page) {
 }
 /* no memory for an entry: the walks go over every pending result for the rest of the session, said once (reviewer
    N2 on ce3c2804) */
-static void walk_lost(void) {
-    g_walk_lost = 1;
+static void walk_lost(BufProd* p) {
+    p->walk_lost = 1;
     LOG_LIMIT(1, "perf-compare: no memory for the page index, the walks go over every pending result from now on\n");
 }
-/* at o's append to g_prep, when its pages are final (sorted, unmapped ones last): its order, and it into the index */
+/* at o's append to its producer's prepared list, when its pages are final (sorted, unmapped ones last): its order, and
+   it into that producer's index. The order is one count for every producer, so a commit keeps the order they were made */
 static void walk_add(GfxOut* o) {
     if (g_perf_compare != 2) return;
-    o->seq = ++g_walk_seq;
-    if (g_walk_lost) return;
+    BufProd* p = &g_prod[vk_producer()];
+    o->widx = (u8)vk_producer();
+    o->seq = __atomic_add_fetch(&g_walk_seq, 1, __ATOMIC_RELAXED);
+    if (p->walk_lost) return;
     u32 i = 0;
     for (; i < o->npages && o->pages[i] != ~0ull; i++) /* the entries made stay o's until it leaves the lists */
-        if ((!i || o->pages[i] != o->pages[i - 1]) && !walk_ref(o, o->pages[i])) {
-            walk_lost();
+        if ((!i || o->pages[i] != o->pages[i - 1]) && !walk_ref(p, o, o->pages[i])) {
+            walk_lost(p);
             return;
         }
-    if (i < o->npages && !walk_ref(o, ~0ull)) walk_lost(); /* an unmapped page */
+    if (i < o->npages && !walk_ref(p, o, ~0ull)) walk_lost(p); /* an unmapped page */
 }
-/* o out of the index, as it leaves the lists */
+/* o out of its producer's index, as it leaves the lists */
 static void walk_remove(GfxOut* o) {
+    BufProd* p = &g_prod[o->widx];
     for (WalkRef *r = o->wrefs, *own; r; r = own) {
         own = r->own;
         *r->pprev = r->next;
         if (r->next) r->next->pprev = r->pprev;
-        r->own = g_walk_free;
-        g_walk_free = r;
+        r->own = p->walk_free;
+        p->walk_free = r;
     }
     o->wrefs = NULL;
+}
+/* o at the end of the calling producer's prepared list and into its index, where vk_buf_writable_commit takes it */
+static void prep_add(GfxOut* o) {
+    BufProd* p = &g_prod[vk_producer()];
+    if (p->prep_tail)
+        p->prep_tail->next = o;
+    else
+        p->prep = o;
+    p->prep_tail = o;
+    walk_add(o);
 }
 /* e has landed: a later composed result o read e's result where they share guest memory, not the bytes org holds
    there, so the bytes e changed become o's original bytes. Then o lands only what its own draw changed, and doesn't
@@ -663,23 +703,24 @@ static int walk_index(const GfxOut* e, u64* walk) {
     const u64 stamp = ++g_walk_stamp;
     u32 n = 0;
     for (u32 i = 0; i < e->npages && e->pages[i] != ~0ull; i++)
-        for (WalkRef* r = *walk_bucket(e->pages[i]); r; r = r->next) {
-            if (r->page != e->pages[i] || r->o->wstamp == stamp || !r->o->composed) continue;
-            if (r->o->wdepth && r->o->wdepth != g_walk_depth) continue;
-            if (n == WALK_BOUND) {
-                walk_noted(1, 1, n + 1);
-                return 0;
+        for (u32 p = 0; p < VK_PRODUCERS; p++)
+            for (WalkRef* r = *walk_bucket(&g_prod[p], e->pages[i]); r; r = r->next) {
+                if (r->page != e->pages[i] || r->o->wstamp == stamp || !r->o->composed) continue;
+                if (r->o->wdepth && r->o->wdepth != g_walk_depth) continue;
+                if (n == WALK_BOUND) {
+                    walk_noted(1, 1, n + 1);
+                    return 0;
+                }
+                if (n == g_capwcand) {
+                    const u32 cap = g_capwcand ? g_capwcand * 2 : 64;
+                    GfxOut** b = realloc(g_wcand, (size_t)cap * sizeof *b);
+                    if (!b) return 0;
+                    g_wcand = b;
+                    g_capwcand = cap;
+                }
+                r->o->wstamp = stamp;
+                g_wcand[n++] = r->o;
             }
-            if (n == g_capwcand) {
-                const u32 cap = g_capwcand ? g_capwcand * 2 : 64;
-                GfxOut** b = realloc(g_wcand, (size_t)cap * sizeof *b);
-                if (!b) return 0;
-                g_wcand = b;
-                g_capwcand = cap;
-            }
-            r->o->wstamp = stamp;
-            g_wcand[n++] = r->o;
-        }
     walk_noted(1, 0, n);
     if (n > 1) qsort(g_wcand, n, sizeof *g_wcand, seq_cmp);
     for (u32 i = 0; i < n; i++) {
@@ -692,13 +733,14 @@ static int walk_index(const GfxOut* e, u64* walk) {
 /* SNX_ARCEUS_PERF_TIMES (PERF-27): with walk set, *runs_ns gets the clock after the changed runs and walk the counts
    (PCW_*) */
 static void out_rebase_later(const GfxOut* e, GfxOut* rest, u64* runs_ns, u64* walk) {
-    GfxOut* lists[3] = {rest, g_out, g_prep};
+    GfxOut* lists[2 + VK_PRODUCERS] = {rest, g_out};
+    for (u32 p = 0; p < VK_PRODUCERS; p++) lists[2 + p] = g_prod[p].prep;
     const int found = g_chg_for == e;
     const u32 runs = out_changed_runs(e);
     if (walk) *runs_ns = plat_ns(), walk[PCW_RUNS] += runs, walk[PCW_FOUND] += found;
     if (!runs) return; /* it changed nothing: memory has what every later one took as original */
-    if (g_perf_compare == 2 && !g_walk_lost && walk_index(e, walk)) return;
-    for (int l = 0; l < 3; l++)
+    if (g_perf_compare == 2 && !walk_lost_any() && walk_index(e, walk)) return;
+    for (u32 l = 0; l < 2 + VK_PRODUCERS; l++)
         for (GfxOut* o = lists[l]; o; o = o->next) {
             if (walk) walk[PCW_VISITED]++, walk[PCW_COMPOSED] += o->composed;
             if (o->composed && pages_meet(e, o)) {
@@ -742,8 +784,9 @@ static u32 g_land_n, g_land_cap;
 static u8* g_land_scratch;
 static u64 g_land_scratch_cap;
 static int land_composed_on(const GfxOut* o, u64 page) {
-    for (const WalkRef* r = *walk_bucket(page); r; r = r->next)
-        if (r->page == page && r->o != o && r->o->composed) return 1;
+    for (u32 p = 0; p < VK_PRODUCERS; p++)
+        for (const WalkRef* r = *walk_bucket(&g_prod[p], page); r; r = r->next)
+            if (r->page == page && r->o != o && r->o->composed) return 1;
     return 0;
 }
 static void land_count_frame(u64 frame) {
@@ -759,7 +802,7 @@ static void land_count_frame(u64 frame) {
             const u64 n = pb - pa, cpu = o->vmap[i];
             __atomic_fetch_add(&g_perf_handoff.land_bytes[0], n, __ATOMIC_RELAXED);
             const int ww = cpu == ~0ull ? 0 : written_since_gva(pa, n, o->wseen);
-            const int told = ww >= 0 && cpu != ~0ull && g_perf_compare == 2 && !g_walk_lost;
+            const int told = ww >= 0 && cpu != ~0ull && g_perf_compare == 2 && !walk_lost_any();
             if (!told) {
                 __atomic_fetch_add(&g_perf_handoff.land_unknown, n, __ATOMIC_RELAXED);
                 continue;
@@ -1457,20 +1500,21 @@ static int src_add(GfxOut* o) {
 }
 static void src_index(const RangePages* q) {
     g_src_indexed = 0;
-    if (g_perf_compare != 2 || g_walk_lost || q->n > 16) return;
+    if (g_perf_compare != 2 || walk_lost_any() || q->n > 16) return;
     const u64 stamp = ++g_walk_stamp;
     g_nscand = 0;
     for (u32 i = 0; i <= q->n; i++) { /* the range's pages, then ~0 */
         const u64 page = i < q->n ? q->page[i] : ~0ull;
-        for (WalkRef* r = *walk_bucket(page); r; r = r->next) {
-            if (r->page != page || !r->o->in_out || r->o->wstamp == stamp) continue;
-            r->o->wstamp = stamp;
-            if (g_nscand == WALK_BOUND) { /* past the bound: the walks go over g_out, unsorted, as at 0 */
-                walk_noted(0, 1, g_nscand + 1);
-                return;
+        for (u32 p = 0; p < VK_PRODUCERS; p++)
+            for (WalkRef* r = *walk_bucket(&g_prod[p], page); r; r = r->next) {
+                if (r->page != page || !r->o->in_out || r->o->wstamp == stamp) continue;
+                r->o->wstamp = stamp;
+                if (g_nscand == WALK_BOUND) { /* past the bound: the walks go over g_out, unsorted, as at 0 */
+                    walk_noted(0, 1, g_nscand + 1);
+                    return;
+                }
+                if (!src_add(r->o)) return;
             }
-            if (!src_add(r->o)) return;
-        }
     }
     walk_noted(0, 0, g_nscand);
     if (g_nscand > 1) qsort(g_scand, g_nscand, sizeof *g_scand, seq_cmp);
@@ -2140,8 +2184,9 @@ static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whol
     unlocked_note(VKU_COPY_WRITABLE);
     out_wrote(); /* every way out that hands a buffer is a write (SNX_ARCEUS_PERF_INPLACE=3), the zero one too */
     if (!gva) return vk_buf_copy(0, len, buf, off);
-    /* Repeated bindings of one writable range in the same draw must name the same storage. */
-    for (GfxOut* p = g_prep; p; p = p->next)
+    /* Repeated bindings of one writable range in the same draw must name the same storage. The caller's producer made
+       every binding of a draw's role, so its own list holds them (recorder-ring-kept-split.md, 3.3b-a) */
+    for (GfxOut* p = g_prod[vk_producer()].prep; p; p = p->next)
         if (p->addr == gva && p->size == len) {
             *buf = p->buf;
             *off = p->off;
@@ -2222,12 +2267,7 @@ static int buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off, int whol
     o->frame = vk_submit_number();
     o->frame_id = vk_frame_id();
     wmark_set(o); /* the draw being prepared writes it */
-    if (g_prep_tail)
-        g_prep_tail->next = o;
-    else
-        g_prep = o;
-    g_prep_tail = o;
-    walk_add(o);
+    prep_add(o);
     copy_note(gva, len);
     if (g_perf_times && g_perf_bind == PBK_XFB) cap_note(gva, len);
     if (g_perf_times)
@@ -2372,12 +2412,7 @@ static int draw_output_page(const DrawPage* p, u8* ptr, VkBuffer buf, u64 off, V
     o->off = off;
     o->mem = mem;
     o->ptr = ptr;
-    if (g_prep_tail)
-        g_prep_tail->next = o;
-    else
-        g_prep = o;
-    g_prep_tail = o;
-    walk_add(o);
+    prep_add(o);
     out_wrote(); /* a result the draw writes (SNX_ARCEUS_PERF_INPLACE=3) */
     if (g_perf_times) vk_perf_made(PR_ATLAS);
     return 1;
