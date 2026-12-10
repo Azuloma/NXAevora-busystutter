@@ -138,6 +138,15 @@ addresses, go as one 16-byte direct write. Three interleaved 45 s village pairs:
 and 17.51 against 17.93 ms of GPU thread CPU, about 0.45 ms. The method-word skip alone is neutral; the batch is the
 win. Below C2's exit, which stays open for the larger draw-state work.
 
+Result (2026-12-10, `c2-draw-send-split.md`): the draw send was split by a temporary probe. The renderer call
+(`vkr_draw`'s `vk_lock` and `vk_render_draw`) is 18.3 ms of the 26.0 ms recording at 9.7 us a draw, the bind send is
+7.0 ms and the draw words 1.9 ms, and the replay's own symbolized self time is about 1 ms. The bind send is mostly the
+previous draw's renderer flush, which the next draw's first changed register runs inside it, and the shipped builder is
+already the direct sink (`SNX_ARCEUS_PERF_REPLAY=3`), so C2's exit is not reachable by skipping the Maxwell hop. The
+larger direct entry is closed. The recording is the frame, the guest already waits in `nvnSyncWait`, and the plateau is
+about 44 FPS. Passing it is a structural change to the recording (fewer or batched renderer calls, or a multi-thread
+replay) and is a decision for the user.
+
 ### C3, frame-level overlap
 
 Goal: the game records frame N+1 while the GPU thread replays frame N, as the Zelda ports' `sync_ahead` does. The

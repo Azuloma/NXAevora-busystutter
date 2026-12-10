@@ -80,13 +80,16 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [nvn-calls.md](records/graphics/nvn-calls.md): the NVN functions that one run called, with the call counts.
 - [nvn-survey.md](records/graphics/nvn-survey.md): the survey of stage 1, what ScarletNX had for NVN.
 - [graphics-path-plan.md](records/graphics/graphics-path-plan.md): the plan for Option C, the memory path, the direct
-  draw path and the frame overlap. C0, C1a and C2's report slice done, C1's host import tried and closed.
+  draw path and the frame overlap. C0, C1a and C2's slices done, C1's host import tried and closed, the larger direct
+  draw entry closed as measured small.
 - [c0-frame-timeline.md](records/graphics/c0-frame-timeline.md): C0's frame timeline. The transform feedback end and
   the report counter costs 7 ms of the 22.6 ms village frame, and the first change is a direct report write.
 - [c1a-report-direct.md](records/graphics/c1a-report-direct.md): C1a's direct report write. The steady frame falls
   by about 1.6 to 2 ms, not 7, because the release queue was only part of the report op.
 - [c2-batch-reports.md](records/graphics/c2-batch-reports.md): C2's first slice. The made-up report writes skip the
   Maxwell method words, and the four transform feedback count reports go as one 16-byte write, about 0.45 ms.
+- [c2-draw-send-split.md](records/graphics/c2-draw-send-split.md): C2's draw send split. The renderer call is 18.3 ms
+  of the 26.0 ms recording and the bind send is mostly its flush, so C2's larger direct entry is closed.
 - [c1-host-import.md](records/graphics/c1-host-import.md): C1's host import of the memory pools, tried and closed. It
   costs 0.4 to 0.5 ms a frame because it moves the stable ranges out of device-local memory.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
