@@ -86,17 +86,23 @@ static void madeup_set(u64 a, int made) {
 }
 
 /* ------------------------------------------------------------ report semaphores */
-/* a report's write: one word (short_query), or the value as 64 bits and the timestamp (Eden's StampQueryResult) */
-static void report_write(u64 a, u64 value, int one) {
+/* a report's write: one word (short_query), or the value as 64 bits and the timestamp (Eden's StampQueryResult).
+   direct: the value is made up here, so it may be written at once when nothing pending covers it */
+static void report_write(u64 a, u64 value, int one, int direct) {
     u8 d[MAXWELL3D_REPORT_BYTES]; /* guest memory's bytes, little-endian */
+    u32 len;
     if (one) {
         snx_st_le32(d, (u32)value);
-        gpu_release_write(a, d, 4);
+        len = 4;
     } else {
         snx_st_le64(d, value);
         snx_st_le64(d + 8, gpu_ticks());
-        gpu_release_write(a, d, MAXWELL3D_REPORT_BYTES);
+        len = MAXWELL3D_REPORT_BYTES;
     }
+    if (direct)
+        gpu_release_write_direct(a, d, len);
+    else
+        gpu_release_write(a, d, len);
 }
 #define REPORT_BIT(r) (1u << (r))
 /* the counters a CLEAR_REPORT_VALUE resets, as REPORT_BIT of their reports */
@@ -145,7 +151,7 @@ static void counter_reset(GpuChannel* ch, u32 v) {
 static void counter_report(GpuChannel* ch, u64 a, u32 sel, u32 payload, int one) {
     u64 v;
     if (sel == REPORT_PAYLOAD) {
-        report_write(a, payload, one);
+        report_write(a, payload, one, 1);
         madeup_set(a, 0);
         return;
     }
@@ -160,7 +166,7 @@ static void counter_report(GpuChannel* ch, u64 a, u32 sel, u32 payload, int one)
         v = (g_draws - ch->counter_base[sel]) * per_draw;
     else
         v = sel == REPORT_VERTICES_GENERATED ? g_draws * MADEUP_VERTICES_PER_DRAW : MADEUP_COUNT;
-    report_write(a, v, one);
+    report_write(a, v, one, 1);
     madeup_set(a, 1);
 }
 void query_get(GpuChannel* ch, u32* r, int base, u32 v) {
@@ -172,7 +178,7 @@ void query_get(GpuChannel* ch, u32* r, int base, u32 v) {
                   report_semaphore_reduction_op(v));
     switch (report_semaphore_operation(v)) {
         case REPORT_SEMAPHORE_OPERATION_RELEASE:
-            report_write(a, payload, one);
+            report_write(a, payload, one, 0);
             madeup_set(a, 0);
             break;
         case REPORT_SEMAPHORE_OPERATION_ACQUIRE:

@@ -1117,6 +1117,7 @@ const Renderer vk_renderer = {
     .before_syncwait = vkr_before_syncwait,
     .stream_incr = vkr_stream_incr,
     .release_write = vk_release_write,
+    .release_write_direct = vk_release_write_direct,
     .release_need = vk_release_need,
     .release_read = vk_release_read,
     .release_value = vk_release_value,

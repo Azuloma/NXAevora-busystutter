@@ -285,6 +285,9 @@ void gpu_stream_incr(u32 id);
 /* a semaphore or report payload the game can poll: it happens once everything before it in the stream is done. data is
    the bytes as guest memory gets them, so its numbers are little-endian already */
 void gpu_release_write(u64 gva, const void* data, u32 len);
+/* a report whose value the CPU made up, which no GPU result decides: written now when nothing pending covers its bytes
+   and no queued release overlaps it, else through gpu_release_write as a release */
+void gpu_release_write_direct(u64 gva, const void* data, u32 len);
 
 /* the engines' methods (engines.c, compute.c, fermi2d.c, dma.c): m is the method, last marks a batch's last word */
 void maxwell3d_method(GpuChannel* ch, u32 m, u32 v, int last);

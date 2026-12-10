@@ -79,6 +79,13 @@ of the written reports) and the PPM mean absolute difference is near zero.
 Risk: a wrong "no pending" writes a stale count. The reports are counts, not picture bytes, so a temporary log of the
 values and the draw record are the check; the PPM check alone would not see it.
 
+Result (2026-12-10): done in `c1a-report-direct.md`. The report counter and the transform feedback count report are
+written directly when the GPU thread finds no storage image, no page of `g_pend_any` (results, compute, queued
+releases) and no render target page over their bytes, behind `nvn_report_direct` (default 1). The interleaved A/B on the
+same build is 21.2 to 21.5 ms against 22.4 to 23.5 ms, about 1.6 to 2 ms. The two handlers' cost falls from about 5.0 to
+4.5 ms, so the exit is not reached: the release queue was about 0.5 ms of C0's 7.0 ms, and the rest is the word
+build and decode, the Maxwell methods, `query_get` and the write stamp. C1 is next.
+
 ### C1, the memory path (the largest lever)
 
 Goal: stop copying the game's buffers into a staging ring for each range, and hash the range only when the write record

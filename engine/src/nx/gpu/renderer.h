@@ -79,6 +79,10 @@ typedef struct Renderer {
        happen later, in order with the other releases). data is guest bytes, its numbers little-endian already: the
        front end converted them. NULL: written now, after landing everything */
     void (*release_write)(u64 gva, const void* data, u32 len);
+    /* a report whose value the front end made up, which no GPU work decides: 1 when it was written now because no
+       pending result or queued release covers its bytes, 0 when the caller queues it through release_write. NULL and 0:
+       release_write */
+    int (*release_write_direct)(u64 gva, const void* data, u32 len);
     /* the stream reads or writes [a, a + n): a release still waiting to write there happens first */
     void (*release_need)(u64 a, u64 n);
     /* a write of the front end to guest memory (a constant buffer upload, an inline-to-memory upload), data in guest

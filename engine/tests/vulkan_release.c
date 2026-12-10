@@ -8,6 +8,9 @@
 #include <string.h>
 #include "nx/gpu/gpu.h"
 #include "nx/runtime/platform/plat.h"
+#include "nx/runtime/options.h"
+Settings g_settings; /* release.c's nvn_report_direct */
+_Atomic int g_gfx_img_any;
 #define SNX_VK_H
 #define VK_NULL_HANDLE 0
 void vk_result_begin(void);
@@ -30,6 +33,11 @@ int vk_buf_pending_any(void);
 int vk_buf_pending(u64, u64);
 int vk_compute_pending(u64, u64);
 int vk_gfx_image_pending(u64, u64);
+int vk_rt_pages_hit(u64 gva, u64 len) {
+    (void)gva;
+    (void)len;
+    return 0; /* release.c's direct report write finds no target over it */
+}
 int vk_buf_pending_unsubmitted(void);
 void vk_submit(u64, u64, u64);
 u64 vk_last_submit(void);

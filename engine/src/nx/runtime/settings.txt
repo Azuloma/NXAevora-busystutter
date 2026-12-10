@@ -988,6 +988,15 @@ setting NVN measure
     words Off|On
     help 1 = logs the CPU time of the guest and GPU sides of both NVN paths each 600 presents (gpu/nvn/diag/nvn_measure.c),
     help with the frame time median, 99th percentile, maximum and the draw counts. 0 = no measure and no clock read
+setting NVN report direct
+    key nvn_report_direct
+    int 0 1
+    default 1
+    startup
+    words Off|On
+    help 1 = a report counter or a transform feedback count report, whose value the CPU makes up, is written to
+    help guest memory by the GPU thread at once when no pending GPU result or queued release covers its bytes
+    help (gpu/vk/release.c). 0 = it goes through the release queue as before, once the work before it is done
 setting NVN native missing
     key nvn_native_missing
     int 0 1

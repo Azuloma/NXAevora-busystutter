@@ -20,12 +20,14 @@
 #include "common/utilities/common.h"
 #include "common/utilities/endian.h"
 #include "nx/gpu/gpu.h"
+#include "nx/gpu/renderer.h"
 #include "nx/gpu/vk/vk.h"
 #include "nx/gpu/vk/pending_pages.h"
 #include "nx/hle/services/nvdrv.h"
 #include "nx/runtime/platform/log.h"
 #include "nx/runtime/platform/plat.h"
 #include "nx/runtime/platform/tracy.h" /* tests/vulkan_release.c stubs vk.h */
+#include "nx/runtime/options.h"
 #include "nx/gpu/perf_times.h"
 #include "nx/gpu/perf_sample.h"
 #include "nx/memory/own.h"
@@ -391,6 +393,17 @@ void vk_release_write(u64 gva, const void* data, u32 len) {
     r.len = len < sizeof r.data ? len : (u32)sizeof r.data;
     memcpy(r.data, data, r.len);
     release(&r);
+}
+/* C1a (docs/records/graphics/graphics-path-plan.md): a report counter or a transform feedback count report is made up
+   on the CPU, so no GPU work decides its bytes. When no pending result or queued release covers them it is written
+   here, and anything recorded over them later lands in stream order as on the console. The pages are checked without
+   vk_lock as vkr_before_write does: the GPU thread adds the results, and a release's pages stop counting only after its
+   memory landed. Otherwise the release queue keeps it, as ordered by the work before it. */
+int vk_release_write_direct(u64 gva, const void* data, u32 len) {
+    if (!g_settings.nvn_report_direct || !gpu_on_gpu_thread() || !len) return 0;
+    if (g_gfx_img_any || pend_hit(&g_pend_any, gva, len) || vk_rt_pages_hit(gva, len)) return 0;
+    write_timed(gva, data, len);
+    return 1;
 }
 /* the GPFIFO submission ended or waits: the stream's releases go, those no GPU work holds at once, and a release still
    gated on the submit being recorded goes to the GPU, as the guest may look at it now */

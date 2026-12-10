@@ -246,6 +246,10 @@ void gpu_release_write(u64 gva, const void* data, u32 len) {
     gpu_signal_point();
     gmem_write(gva, data, len);
 }
+void gpu_release_write_direct(u64 gva, const void* data, u32 len) {
+    if (g_renderer->release_write_direct && g_renderer->release_write_direct(gva, data, len)) return;
+    gpu_release_write(gva, data, len);
+}
 void gpu_mem_changed(u64 cpu_addr, u64 len) {
     if (g_gpu_mem_changed) g_gpu_mem_changed(cpu_addr, len);
 }

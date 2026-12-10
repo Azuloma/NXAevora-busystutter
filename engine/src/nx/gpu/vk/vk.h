@@ -887,6 +887,9 @@ void vk_renderdoc_present(u64 present);
 
 /* release.c: releases the game can observe, once the results before them land (renderer.h release_write) */
 void vk_release_write(u64 gva, const void* data, u32 len);
+/* a report whose value the CPU made up: 1 when written now, no pending result or queued release over its bytes, else 0
+   and the caller queues it through vk_release_write */
+int vk_release_write_direct(u64 gva, const void* data, u32 len);
 /* the one place a result is queued for the release thread: kind (perf_times.h PCY_*) recorded in submission sub, under
    vk_lock. Every producer calls it, with SNX_ARCEUS_PERF_PROBES for now (PERF-33) */
 void vk_release_result(u64 sub, int kind);
