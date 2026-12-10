@@ -169,6 +169,44 @@ inside the drift of 1.32 between the two off runs and 0.78 between the two on ru
 the high side, the second off run and both on runs agree within 0.3 ms. `ctest` 294/294 (5 skipped). The decision is
 complete by value, so 3.3b can post this struct with the shadow and the worker needs no global.
 
+## 3.3b, the coupling found in the code
+
+The staging path was read against the safety table before the worker was written. The table calls the staging helpers
+leaf caches under a lock or a per-producer partition. Two couplings make the partition the first unit, not the move of
+the staging itself.
+
+**The writable outputs are one GPU-thread list.** `buf_copy_writable` (`buffer.c:2247`) appends each result to the
+file-static `g_prep` and `g_prep_tail` (`buffer.c:267`) and indexes it with `walk_add` (`buffer.c:489`).
+`vk_buf_writable_commit` (`buffer.c:409`) moves that list into `g_out`, and `vk_buf_writable_abort` (`buffer.c:391`)
+frees it at the draw's retry (`render.c:3342`). A worker that stages a transform feedback range or a composed vertex
+range would append to and free the GPU thread's list, and the GPU thread's next commit or retry would take the
+worker's results with it. The list and its walk index must be per producer before any staging leaves the GPU thread.
+
+**The staging ring position is the slot's, not the producer's.** `vk_stage` and `vk_stage_output` (`cmd.c:479`,
+`cmd.c:474`) allocate through `stage_alloc` (`cmd.c:460`), which calls `vk_cmd()` (`cmd.c:464`) and takes the slot's
+`stage` and `output` ring (`cmd.c:466`). `vk_frame_slot()` is thread-local (`cmd.c:719`), so a worker can bind a slot,
+but two producers on one slot share one ring cursor, and the slot flushes the allocations at submit (`cmd.c:515`).
+The ring needs a per-producer position before the worker can allocate.
+
+`vk_buf_copy_writable` also records commands. A composed result is copied into the staged bytes through
+`gfx_overlay` (`buffer.c:1348`), whose `copy_end` records on `vk_cmd()` (`buffer.c:1156`), so on a worker those copies
+land on the worker's ring and must be merged ahead of the pass. That is the two-ring merge 3.2 built, reused as
+planned. The guest reads, the pending-result compose and the `perf_bind` and `vk_temporal_feedback` side effects in
+the staging loop (`render.c:3832`) stay ordered by the existing deferred-flush points.
+
+The revised sub-steps:
+
+- 3.3b-a, the producer partition. Give `g_prep` and `g_out`, their commit and abort, and the staging ring a per-producer
+  position, with the serial path as the only producer. Default off, identity check. No measured win; it is the
+  prerequisite that 3.3b-b cannot skip.
+- 3.3b-b, the transform feedback staging on the worker. Post it at the draw's start and wait only before the XFB bind,
+  so the worker stages while the GPU thread does the vertex, index and descriptor work. The 3.2 cycle needed the
+  worker to hold `vk_lock` and run the pass; this worker runs neither, and its copies merge ahead of the pass.
+- 3.3b-c, the vertex and index staging.
+- 3.3c, the descriptor gathering, as designed.
+
+3.3b-a is the first unit of the next session, because 3.3b-b without it races the writable list.
+
 ## Files
 
 `render.c` (the seam and `DrawPrep`), `renderer.c` (the post and the wait), a new `engine/src/nx/gpu/vk/draw_prep.c` or
