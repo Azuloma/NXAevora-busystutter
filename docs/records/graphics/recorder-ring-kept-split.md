@@ -297,6 +297,45 @@ setting stays at 0, `nvn_xfb_worker`, and the default path is unchanged. The sli
 inside the noise and because 3.3b-c, the vertex and index staging, reuses the thread, the job slot and the drains. The
 next lever is 3.3b-c, or a decision to close the structural lever and report the plateau.
 
+## 3.3b-c and 3.3c, closed
+
+The 3.3b plan expected the vertex, index and descriptor staging to follow the transform feedback staging onto the same
+worker. The code does not allow that without a new buffer cache, so the two sub-steps are closed.
+
+The vertex and index lookups are `vk_buf_get_input`, which is `buf_get` (`buffer.c:3024`). It is not a guest read. It
+owns the global buffer cache (`g_vbi`, `g_vb`, `g_own`), the GPU thread mutates it under `vk_lock`, and its paths record
+GPU commands:
+
+- an own-buffer read (`buf_get_owned`, `buffer.c:2897`) ends the pass with `vk_render_end()` and fills the staging
+  through `vk_guest_read` (`buffer.c:2911`, `2915`), which asks `gmem_need` and records `rec_CmdCopyBuffer` and a read
+  barrier (`owned.c:279`).
+- a new own buffer (`make_own_`, `buffer.c:2799`) also ends the pass and records a copy and two barriers
+  (`buffer.c:2817` to `2822`).
+- `range_owned` (`buffer.c:2875`) states it needs `vk_lock` held, as `own_hash` does.
+
+`render_draw`, where the vertex and index staging runs, is called under `vk_lock` (`vkr_draw`, `renderer.c:179` to
+`191`). A worker at `buf_get` would need the same lock the GPU thread holds while it waits for the worker's job, which
+is the cycle slice 3.2 deadlocked in (`recorder-ring-worker.md`). A worker that skipped the lock would race the cache
+arrays, the staging ring and the own list the GPU thread mutates in the same draw.
+
+Moving only the guest read and the copy does not separate the cost either. The own buffer is what makes repeated vertex
+lookups cheap: an unchanged stream is read from own device memory, and making or patching that buffer is a recorded GPU
+copy. A worker cache with no own buffers would stage every stream every draw, which the busy-time analysis already
+measured as the opposite of the win (`busy-time-analysis.md`, "The vertex re-stage is the used bytes, not the window's
+tail" and "The host memcpy is the vertex streams' staging"). The safe move needs a per-producer buffer cache whose
+own-buffer writes are recorded on the recorder thread and merged ahead of the pass, which is the two-ring design again
+and a new subsystem, not the reuse of the 3.3b thread the plan assumed. The descriptor staging (3.3c) shares the same
+dependency through `buf_get`'s constant-buffer lookups.
+
+Decision: close 3.3b-c and 3.3c. The 3.3b worker (`nvn_xfb_worker`) stays default off. The steady plateau is the replay
+path's structural cost, and passing it needs the buffer cache and its own-buffer copies to leave `vk_lock` first, which
+is a larger design for the user to choose.
+
+The plateau, measured. The serial steady village on this tree is 2643 frames in 60 s with `gpu_ms` 17.885/18.295 and
+`frame_ms` medians 21.265/21.319 (`sq_off.out`), about 44 to 45 FPS. C1a's direct report write moved the frame 1.6 to
+2 ms, C2a's report batch 0.45 ms, and the 3.3b-b worker 0.42 to 0.74 ms of the median when it is on (default off). The
+load stutter is the game's own streaming and is closed in `docs/records/analysis/stutter-analysis.md`.
+
 ## Files
 
 `render.c` (the seam and `DrawPrep`), `renderer.c` (the post and the wait), a new `engine/src/nx/gpu/vk/draw_prep.c` or
