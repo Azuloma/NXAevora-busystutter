@@ -107,6 +107,9 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [prep-worker-shadow.md](records/graphics/prep-worker-shadow.md): the worker's first stage. A new default-off setting
   renders each draw from a shadow copy of the channel inputs. The draw counts and the picture match the live channel
   within the run-to-run noise, so the call can move to a worker next.
+- [prep-worker-thread.md](records/graphics/prep-worker-thread.md): the worker's second thread, tried and closed. The
+  draws match the serial path but the frame falls from about 46 to about 25 FPS; the two ordering waits are not the
+  cost, so the draw is not hidden and the shape cannot win as it stands. Reverted.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
