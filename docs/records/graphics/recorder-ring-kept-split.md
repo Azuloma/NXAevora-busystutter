@@ -336,6 +336,44 @@ The plateau, measured. The serial steady village on this tree is 2643 frames in 
 2 ms, C2a's report batch 0.45 ms, and the 3.3b-b worker 0.42 to 0.74 ms of the median when it is on (default off). The
 load stutter is the game's own streaming and is closed in `docs/records/analysis/stutter-analysis.md`.
 
+## The buffer lookup, sized
+
+3.3b-c and 3.3c were closed because a per-producer buffer cache is a new subsystem. The next step was to size what it
+would move. A temporary probe (not committed) timed every `buf_get` call on the steady village and sorted it by the
+path it took, with the staged path's guest read, hash and copy apart and the own-buffer commands (owned read,
+`make_own`, patch) apart. It ran with `SNX_ARCEUS_BUF_PROBE=1` and no timing line, so the heavy PERF-22 and PERF-23
+instrumentation was off. The probe reads a clock at the entry and at the return of every call, and the frame pays for
+it. Two 90 s runs of the same village script, probe off and on, gave `frame_ms` medians 21.572 to 21.669 against
+22.892 to 23.303 and `gpu_ms` 17.766 to 17.884 against 19.186 to 19.599, so about 1.4 to 1.7 ms a frame. That is 76 ns
+a clock read over the 18,412 reads of the 9,206 calls, and each class has one read (its return) taken off its measured
+time before the classes are compared.
+
+The steady village, a frame, with the probe's read taken off. The pending path, a result bound in place or composed,
+is 0.44 ms in 1,210 calls. The own path is 1.62 ms: own_same 1.48 in 1,904 calls (its own buffer re-hashed and kept),
+own_made 0.10 in 31, patch 0.04 in 25, owned_read 0. The staged path is 0.86 ms. The fast hits (3,550 own and 789
+staged calls) are near zero, the measured 0.27 and 0.05 ms are the probe's clock read. Across the 3,631 slow paths
+the guest read is 0.25 ms, the hash 0.91 ms and the memcpy 0.12 ms. The own-buffer commands the paths record (the
+copies and barriers of the owned read, `make_own` and the two patches) are 0.13 ms together, a subset of the classes
+above. The bytes agree with `perf-own` on the same tree with the timing line on: 15.19 MB of own buffers and 3.81 MB
+staged a frame, 19.0 MB hashed.
+
+So the lookup loop is about 2.9 ms of work a frame on this tree, 1.6 ms in the own path and 0.9 in the staged path,
+with 0.44 in the pending path. The earlier 3.73 to 3.90 ms figure was the same loop on the older 38 FPS tree. The
+commands the own path records are only 0.13 ms, so the cost is the hashing and the checks, not the recording. A
+per-producer buffer cache whose own-buffer writes merge ahead of the pass could run the own and staged paths on a
+worker, because neither would then touch the GPU thread's cache or its commands. The pending path reads the result
+tables the release thread mutates, so it may stay serial. If the 2.5 ms of the own and staged paths overlapped, the
+21.6 ms steady frame would be about 19.1 ms, past the 47 FPS exit. The overlap is not whole, since the worker still
+waits at the draw's binding and the pass, but the own path alone is more than 3.3b-b's 0.42 to 0.74 ms of the median.
+
+With the timing line on, the same probe measured 6.25 ms a frame. That is the timing line's own asks inside the slow
+paths (`probe` and the step timers, about 1.5 ms) plus the probe, which is why the split above ran without it. The
+probe is reverted and the tree is clean at `a9199c0c`. Run files are `bg2.*` (probe on), `bg3.*` (probe off) and
+`bg1.*` (timing line on) in `C:\Users\Azunel\AppData\Local\Temp\opencode\busy\`.
+
+The choice is the user's: build the per-producer buffer cache, a new subsystem of more than 300 lines, or close the
+task at the plateau. Do not start it before the go-ahead.
+
 ## Files
 
 `render.c` (the seam and `DrawPrep`), `renderer.c` (the post and the wait), a new `engine/src/nx/gpu/vk/draw_prep.c` or
