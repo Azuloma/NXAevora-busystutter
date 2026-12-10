@@ -870,6 +870,7 @@ static void vkr_present_buffer(u64 cpu_addr, u32 w, u32 h, u32 pitch, u32 layout
     SNX_ZONE(z_present, "present");
     vk_lock();
     if (g_perf_probes) perf_handoff_frame_draws(&g_perf_handoff, g_vk_drawn); /* PERF-33: the frame's draws */
+    vk_prep_wait(); /* the prep worker's results are dead with them */
     vk_buf_writable_abort(); /* a draw abandoned during setup has no shader writes to land */
     vk_render_end();
     Surf* src = NULL;

@@ -3249,6 +3249,18 @@ static void spatial_draw(GpuChannel* ch, const VkSh* vs, const VkSh* fs0, int ot
 
 static void render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 count, u32 base_vertex,
                         u32 base_instance, u32 instances, DrawKeep* st);
+/* Slice 3.3b-b (recorder-ring-kept-split.md): the transform feedback staging on the prep worker. The GPU thread decides
+   the ranges that take it and allocates their staging, so the worker reads no pending result and no ring. The job
+   outlives the draw, so its array is not on the stack; vk_prep_post waits for the previous job before it reuses it */
+typedef struct {
+    VkXfbStage work[4];
+    int n;
+} XfbPrep;
+static XfbPrep g_xfb_prep;
+static void xfb_prep_run(void* ctx) {
+    XfbPrep* p = ctx;
+    vk_buf_xfb_stage(p->work, p->n);
+}
 /* a draw as a profiler zone (SNX_TRACY builds), around its many ways out */
 void vk_render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 count, u32 base_vertex, u32 base_instance,
                     u32 instances) {
@@ -3339,6 +3351,7 @@ static void render_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u3
     u32 initial_first = first, initial_count = count, draw_topo = topology;
     int retries = 0, initial_indexed = indexed;
 retry:
+    vk_prep_wait(); /* a job posted by an abandoned setup must not outlive the results it made */
     vk_buf_writable_abort();
     indexed = initial_indexed;
     first = initial_first;
@@ -3374,6 +3387,46 @@ retry:
     tes = sh.tes;
     gs = sh.gs;
     int xfb_on = sh.xfb_on;
+    /* 3.3b-b: post the draw's transform feedback staging to the prep worker here, so it runs while this thread does the
+       vertex, index and descriptor work. A range with a pending result on its pages or GPU-owned bytes stays on this
+       thread, staged in the loop as before; the decision is the loop's, taken from the same registers */
+    int xfb_of[4] = {-1, -1, -1, -1}, xfb_dup[4] = {-1, -1, -1, -1}, xfb_n = 0, xfb_waited = 0;
+    if (g_settings.nvn_xfb_worker && xfb_on && !g_perf_times && !g_perf_probes) {
+        for (int i = 0; i < 4; i++) {
+            const u32* t = &r[0xE0 + 8 * i];
+            const i32 size = (i32)t[3];
+            const u64 a = (((u64)(t[1] & 0xFF) << 32) | t[2]) + t[4];
+            if (!t[0] || size <= 0 || (!r[0x1C1 + 4 * i] && !r[0x1C2 + 4 * i])) continue;
+            /* one range bound twice names one storage: the serial path's repeated-binding scan gives the second the
+               first's buffer, and the job list reuses the first's staging */
+            for (int j = 0; j < xfb_n; j++)
+                if (g_xfb_prep.work[j].gva == a && g_xfb_prep.work[j].len == (u32)size) xfb_dup[i] = j;
+            if (xfb_dup[i] >= 0) continue;
+            {
+                const int resumed_i = (ch->xfb_started & ~ch->xfb_reload) >> i & 1;
+                const int whole = xfb_whole(gs || tes, resumed_i, topology, indexed && r[0x591], count, instances,
+                                            r[0x1C2 + 4 * i], (u64)size);
+                u32 whole_w = 0;
+                if (!vk_buf_xfb_worker_ok(a, (u32)size, whole, &whole_w)) continue;
+                if (!xfb_n && !vk_prep_ready()) break;
+                u64 align = vk_stage_align();
+                if (align < g_vk.props.limits.nonCoherentAtomSize) align = g_vk.props.limits.nonCoherentAtomSize;
+                VkXfbStage* w = &g_xfb_prep.work[xfb_n];
+                memset(w, 0, sizeof *w);
+                w->gva = a;
+                w->len = (u32)size;
+                w->whole = whole_w;
+                w->wseen = vk_ww_now();
+                w->dst = vk_stage_output_prod(1, (u64)size, align, &w->buf, &w->off, &w->mem);
+                if (!w->dst) break; /* this range and the rest stage on this thread */
+                xfb_of[i] = xfb_n++;
+            }
+        }
+        if (xfb_n) {
+            g_xfb_prep.n = xfb_n;
+            vk_prep_post(xfb_prep_run, &g_xfb_prep);
+        }
+    }
     /* the temporal probe runs before the draw that first reads the scene colour, while its textures are unresolved */
     if (sh.fs0 && vk_temporal_enabled()) vk_temporal_before(sh.fs0->hash);
     /* the fragment shader's variant, keyed on its textures each draw: they are resolved for stage_set anyway. fres is
@@ -3846,8 +3899,11 @@ retry:
             perf_xfb(gs || tes, resumed_i, topology, indexed && r[0x591], count, instances, r[0x1C2 + 4 * i],
                      (u64)size);
         perf_bind(PBK_XFB, 0);
-        const int whole = xfb_whole(gs || tes, resumed_i, topology, indexed && r[0x591], count, instances,
-                                    r[0x1C2 + 4 * i], (u64)size);
+        const int whole_c = xfb_whole(gs || tes, resumed_i, topology, indexed && r[0x591], count, instances,
+                                      r[0x1C2 + 4 * i], (u64)size);
+        const int wi = xfb_of[i] >= 0 ? xfb_of[i] : xfb_dup[i];
+        /* the worker's range is the final classification: it was downgraded before the job was posted */
+        const int whole = xfb_of[i] >= 0 ? (int)g_xfb_prep.work[xfb_of[i]].whole : whole_c;
         /* A whole capture's draw writes every byte of [a, a + size), so its staging needs the guest's bytes only when
            the same draw also reads the range: a vertex stream, the index buffer, a storage buffer or a constant. */
         int preload = 0;
@@ -3867,8 +3923,22 @@ retry:
                               lo < ch->cbind[st][j] + ch->cbind_size[st][j];
             if (preload) LOG_LIMIT(1, "vulkan: a whole transform feedback capture is read by its own draw\n");
         }
-        const int got = whole ? vk_buf_copy_writable_whole(a, (u32)size, &xbuf[i], &xoff[i], preload)
-                              : vk_buf_copy_writable(a, (u32)size, &xbuf[i], &xoff[i]);
+        int got;
+        if (wi >= 0) {
+            VkXfbStage* w = &g_xfb_prep.work[wi];
+            if (!xfb_waited) {
+                vk_prep_wait();
+                xfb_waited = 1;
+            }
+            if (xfb_of[i] >= 0) got = vk_buf_xfb_finish(w->res, preload, &xbuf[i], &xoff[i]);
+            else { /* the second binding of one range names the first's staging, as the serial scan does */
+                xbuf[i] = w->buf;
+                xoff[i] = w->off;
+                got = w->res ? 1 : 0;
+            }
+        } else
+            got = whole_c ? vk_buf_copy_writable_whole(a, (u32)size, &xbuf[i], &xoff[i], preload)
+                          : vk_buf_copy_writable(a, (u32)size, &xbuf[i], &xoff[i]);
         perf_bind(PBK_OTHER, 0);
         if (!got) {
             draw_images_discard(&images);

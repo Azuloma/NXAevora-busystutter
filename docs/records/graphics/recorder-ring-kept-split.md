@@ -240,6 +240,63 @@ on the deployed relink, off then on, gave 2733 and 2740 frames, `frame_ms` media
 `vulkan_inplace.py` now build the producer table around the extracted `buffer.c` code. No frame win is expected or
 claimed: this is the structure 3.3b-b needs.
 
+## 3.3b-b, built
+
+The plain transform feedback staging now runs on the prep worker. A worker thread (`gpu/vk/draw_prep.c`) runs one job
+the GPU thread posts per draw. The GPU thread posts it at the draw's start, right after the shaders are resolved, and
+waits for it before the transform feedback bind, so the staging overlaps the vertex, index and descriptor work.
+
+The design expected the worker's staging commands to merge ahead of the pass on the two-ring recorder. The code says
+that the staging's commands are not the cost. The camera's 600 present line (`perf-writable`) puts the whole writable
+staging at about 1.26 ms a frame: setup 0.05, the result block's allocation 0.48, the original bytes 0.03, the page map
+0.08, the staging 0.04, the copy 0.03, the overlay 0.03 and the tail 0.53 (`gfx_out_new` and `prep_add`). The commands
+are the composed overlay, which copies a pending result's GPU bytes into the staging. They cost 0.03 ms a frame and
+stay on the GPU thread. So this slice moves the host work only, and the worker records no command. There is no second
+ring, no sequence wait and no merge, which is also the class 3.2 deadlocked in.
+
+A range takes the worker when the GPU thread finds, at the draw's start, that `g_renderer->mem_pending` answers no for
+it (no graphics, compute or image result over its pages) and `range_owned` says no. Such a range is the plain path of
+`buf_copy_writable`, so the worker can take it without the result walk, the ownership landing or a command. A composed
+range or an owned one stays on the GPU thread. The GPU thread keeps the decision, the staging allocation
+(`vk_stage_output_prod(1, ...)`, so the ring's cursor and dead list stay its own), the whole-capture preload, the side
+effects (`wmark_set`, `out_wrote`, `copy_note`, `cap_note`) and the bind. The worker makes the result (`gfx_out_new`,
+`out_map`, the guest bytes), copies them into the staging and appends the result to producer 1's prepared list and
+walk index, which the commit adopts at the draw's end.
+
+The safety edges. The GPU thread holds `vk_lock` for the whole recording, so no landing can run while the worker stages.
+The worker never takes `vk_lock` and calls nothing that could: `read_worker` is `read_untracked` without the
+`own_acquire` landing, whose page-aligned range could reach an owned page beside the range and wait on the producer
+lock the GPU thread holds. The prep list and the walk index are producer 1's, and the walk entry is published with a
+release store that the readers load with acquire (`walk_ref`, `src_index`, `walk_index`, `land_composed_on`). The GPU
+thread is drained at a posted job's own bind, at `vk_buf_writable_abort` (render.c and renderer.c) and at
+`frame_recycle`, so the worker never writes into a list or a ring that is being freed or reset. The job array is
+file-static because a job outlives an abandoned draw, and `vk_prep_post` waits for the previous job before it reuses it.
+Composed and owned ranges, the perf builds (`SNX_ARCEUS_PERF_TIMES`, the probes) and `nvn_draw_split`'s shadow stay on
+their existing paths.
+
+Measured in Jubilife Village, the same save and script as 3.3b-a, 60 s a run, off and on interleaved. Off gave 2688,
+2696 and 2687 frames (a fourth, the first run out of an idle machine, is the usual high outlier at 2440). On gave 2754
+and 2735 frames, and one run out of an idle machine came in at 2596. The steady `gpu_ms`: off 18.018, 18.180 and
+18.189, on 17.416 and 17.837. The `frame_ms` medians: off 21.787, 21.986 and 22.002, on 21.260 and 21.568. So about
+1.8 to 2.4 percent more frames, 0.35 to 0.63 ms less on the GPU thread and 0.42 to 0.74 ms off the median. Every run
+had `faults=0`, `dropped=0`, `missing=0`, `shown=1` and 1887 to 1908 draws a window, and the off and on draw counts
+agree.
+
+The picture. An end shot differs by 2.17 and 2.26 mean absolute between off and on, which is more than 0.13 between two
+off runs, but the on runs differ by 1.15 from each other at the same wall time and by 1.49 at the same present count
+and the same 40 FPS limit, against 1.58 between off and on there. The difference is inside the run-to-run animation
+drift, as two 40 FPS limited runs of the same setting show, but a shot is still worth the user's look.
+
+The CPU busy time, sampled over 26 to 44 s of one 48 s pair with `Get-Process`: 2.567 cores off against 2.726 on
+(+0.16). That on run was also 0.34 ms slower, so the pair is inside its own drift and does not separate the worker's
+wake costs from the frame. The worker spins 2000 pauses for a job before it sleeps, and the post wakes it only when it
+sleeps.
+
+The exit is not met: the frame is about 21.4 ms against the 21.1 ms and the run about 45.7 FPS against the 47. So the
+setting stays at 0, `nvn_xfb_worker`, and the default path is unchanged. The slice is kept because it moves the frame
+inside the noise and because 3.3b-c, the vertex and index staging, reuses the thread, the job slot and the drains. The
+next lever is 3.3b-c, or a decision to close the structural lever and report the plateau.
+
 ## Files
 
 `render.c` (the seam and `DrawPrep`), `renderer.c` (the post and the wait), a new `engine/src/nx/gpu/vk/draw_prep.c` or

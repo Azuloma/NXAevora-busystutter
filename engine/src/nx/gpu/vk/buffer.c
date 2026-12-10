@@ -501,7 +501,9 @@ static int walk_ref(BufProd* p, GfxOut* o, u64 page) {
     if (!r) return 0;
     r->o = o, r->page = page, r->next = *b, r->pprev = b, r->own = o->wrefs;
     if (*b) (*b)->pprev = &r->next;
-    *b = r;
+    /* the prep worker appends to its own producer's index while the GPU thread reads it (3.3b-b): the entry is
+       published with a release store, and the readers load the bucket with acquire */
+    __atomic_store_n(b, r, __ATOMIC_RELEASE);
     o->wrefs = r;
     return 1;
 }
@@ -704,7 +706,7 @@ static int walk_index(const GfxOut* e, u64* walk) {
     u32 n = 0;
     for (u32 i = 0; i < e->npages && e->pages[i] != ~0ull; i++)
         for (u32 p = 0; p < VK_PRODUCERS; p++)
-            for (WalkRef* r = *walk_bucket(&g_prod[p], e->pages[i]); r; r = r->next) {
+            for (WalkRef* r = __atomic_load_n(walk_bucket(&g_prod[p], e->pages[i]), __ATOMIC_ACQUIRE); r; r = r->next) {
                 if (r->page != e->pages[i] || r->o->wstamp == stamp || !r->o->composed) continue;
                 if (r->o->wdepth && r->o->wdepth != g_walk_depth) continue;
                 if (n == WALK_BOUND) {
@@ -785,7 +787,7 @@ static u8* g_land_scratch;
 static u64 g_land_scratch_cap;
 static int land_composed_on(const GfxOut* o, u64 page) {
     for (u32 p = 0; p < VK_PRODUCERS; p++)
-        for (const WalkRef* r = *walk_bucket(&g_prod[p], page); r; r = r->next)
+        for (const WalkRef* r = __atomic_load_n(walk_bucket(&g_prod[p], page), __ATOMIC_ACQUIRE); r; r = r->next)
             if (r->page == page && r->o != o && r->o->composed) return 1;
     return 0;
 }
@@ -1506,7 +1508,7 @@ static void src_index(const RangePages* q) {
     for (u32 i = 0; i <= q->n; i++) { /* the range's pages, then ~0 */
         const u64 page = i < q->n ? q->page[i] : ~0ull;
         for (u32 p = 0; p < VK_PRODUCERS; p++)
-            for (WalkRef* r = *walk_bucket(&g_prod[p], page); r; r = r->next) {
+            for (WalkRef* r = __atomic_load_n(walk_bucket(&g_prod[p], page), __ATOMIC_ACQUIRE); r; r = r->next) {
                 if (r->page != page || !r->o->in_out || r->o->wstamp == stamp) continue;
                 r->o->wstamp = stamp;
                 if (g_nscand == WALK_BOUND) { /* past the bound: the walks go over g_out, unsorted, as at 0 */
@@ -2289,6 +2291,87 @@ int vk_buf_copy_writable(u64 gva, u32 len, VkBuffer* buf, u64* off) {
 }
 int vk_buf_copy_writable_whole(u64 gva, u32 len, VkBuffer* buf, u64* off, int preload) {
     return buf_copy_writable(gva, len, buf, off, 1, preload);
+}
+
+/* Slice 3.3b-b: the plain transform feedback staging on the prep worker (recorder-ring-kept-split.md). A range whose
+   pages hold no pending result and no GPU-owned bytes takes the same path as buf_copy_writable's, but the result is
+   made on the worker: the guest bytes are read untracked (there is nothing to land over them), and neither the result
+   list nor the staging ring is touched, because the GPU thread allocated the range and adopts the result at its
+   commit. A composed range (a pending result on its pages) or an owned one stays on the GPU thread */
+int vk_buf_xfb_worker_ok(u64 gva, u32 len, int whole, u32* whole_out) {
+    u32 npages;
+    if (!gva || !len) return 0;
+    /* what gmem_need would land before reading (graphics, compute and image results), asked on the GPU thread, which
+       already holds vk_lock */
+    if (g_renderer->mem_pending && g_renderer->mem_pending(gva, len)) return 0;
+    if (range_owned(gva, len)) return 0;
+    npages = (u32)(((gva & 0xFFF) + (u64)len + 0xFFF) >> 12);
+    if (whole && (g_ww <= 0 || npages > 64)) whole = 0;
+    *whole_out = whole ? 1u : 0u;
+    return 1;
+}
+/* The guest bytes of a range the worker's caller found nothing to land over: read without an ownership landing, which
+   would take the producer lock the GPU thread holds while it waits for the job (own_acquire, own.c) */
+static void read_worker(u64 gva, u8* dst, u64 len) {
+    while (len) {
+        u64 cpu = 0, n = gmmu_run(gva, len, &cpu);
+        if (!n) {
+            n = 0x1000 - (gva & 0xFFF);
+            if (n > len) n = len;
+            memset(dst, 0, (size_t)n);
+        } else {
+            memcpy(dst, GP(cpu), (size_t)n);
+        }
+        gva += n;
+        dst += n;
+        len -= n;
+    }
+}
+/* on the prep worker: one GfxOut for each range, with the guest's bytes. The GPU thread has allocated the staging and
+   has asked mem_pending and range_owned for the range, so nothing here can land, wait for the device or take vk_lock */
+void vk_buf_xfb_stage(VkXfbStage* work, int n) {
+    for (int i = 0; i < n; i++) {
+        const u32 npages = (u32)(((work[i].gva & 0xFFF) + (u64)work[i].len + 0xFFF) >> 12);
+        GfxOut* o;
+        if (work[i].res) continue;
+        o = gfx_out_new(npages, work[i].len);
+        if (!o) continue;
+        o->wseen = work[i].wseen; /* the GPU thread's clock, as the serial path takes it before reading org */
+        if (work[i].whole) o->whole = 1;
+        else {
+            read_worker(work[i].gva, o->org, work[i].len);
+            memcpy(work[i].dst, o->org, work[i].len);
+        }
+        out_map(o, work[i].gva);
+        o->addr = work[i].gva;
+        o->size = work[i].len;
+        o->buf = work[i].buf;
+        o->off = work[i].off;
+        o->ptr = work[i].dst;
+        o->mem = work[i].mem;
+        o->frame = vk_submit_number();
+        o->frame_id = vk_frame_id();
+        prep_add(o);
+        work[i].res = o;
+    }
+}
+/* on the GPU thread, at the range's staging point: a whole capture the same draw reads gets its guest bytes now (the
+   rare preload), and the result's share of the draw's side effects is taken. 0 when the range could not be staged */
+int vk_buf_xfb_finish(void* res, int preload, VkBuffer* buf, u64* off) {
+    GfxOut* o = res;
+    if (!o) return 0;
+    if (o->whole && preload) {
+        const u8* src = guest_bytes(o->addr, o->size);
+        if (!src) return 0;
+        memcpy(o->ptr, src, o->size);
+    }
+    wmark_set(o);
+    out_wrote();
+    copy_note(o->addr, o->size);
+    if (g_perf_times && g_perf_bind == PBK_XFB) cap_note(o->addr, o->size);
+    *buf = o->buf;
+    *off = o->off;
+    return 1;
 }
 
 typedef struct {

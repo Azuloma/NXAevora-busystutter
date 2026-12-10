@@ -309,8 +309,11 @@ static void land_through(u64 value) {
     t_landing = 0;
 }
 
-/* the frame's previous use is done, its results landed and what it held freed, before it records again */
+/* the frame's previous use is done, its results landed and what it held freed, before it records again. The prep
+   worker's staging for the slot must be done too: its ring is reset below (draw_prep.c) */
 static void frame_recycle(Frame* f) {
+    /* the prep worker's staging for this slot must be done before its ring is reset (draw_prep.c) */
+    vk_prep_wait();
     const u32 slot = (u32)(f - g_fr);
     /* What may still read this slot's rings: its own last submission and the last submission vk_frame_hold named for
        a result here. The tail slot records after this frame's split, and waiting for every submission already made put
@@ -467,13 +470,13 @@ static u8* ring_alloc(Frame* f, Ring* r, u64 size, u64 align, VkBufferUsageFlags
     return r->ptr + at;
 }
 
-static u8* stage_alloc(u64 size, u64 align, VkBuffer* buf, u64* off, VmaAllocation* mem, int output)
+static u8* stage_alloc(u64 size, u64 align, VkBuffer* buf, u64* off, VmaAllocation* mem, int output, u32 producer)
 {
 	Frame* f;
 
 	vk_cmd(); /* completion of the slot's previous use precedes any reuse */
 	f = &g_fr[vk_frame_slot()];
-	return ring_alloc(f, output ? &f->output[vk_producer()] : &f->stage, size, align,
+	return ring_alloc(f, output ? &f->output[producer] : &f->stage, size, align,
 		VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
 		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
 		VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -483,12 +486,18 @@ static u8* stage_alloc(u64 size, u64 align, VkBuffer* buf, u64* off, VmaAllocati
 }
 u8* vk_stage_output(u64 size, u64 align, VkBuffer* buf, u64* off, VmaAllocation* mem)
 {
-	return stage_alloc(size, align, buf, off, mem, 1);
+	return stage_alloc(size, align, buf, off, mem, 1, vk_producer());
+}
+/* the GPU thread stages a prep worker's result in producer 1's ring before it posts the job: the worker allocates
+   nothing, so the ring's cursor and its dead list stay the GPU thread's */
+u8* vk_stage_output_prod(u32 producer, u64 size, u64 align, VkBuffer* buf, u64* off, VmaAllocation* mem)
+{
+	return stage_alloc(size, align, buf, off, mem, 1, producer);
 }
 
 u8* vk_stage(u64 size, u64 align, VkBuffer* buf, u64* off)
 {
-	return stage_alloc(size, align, buf, off, NULL, 1);
+	return stage_alloc(size, align, buf, off, NULL, 1, vk_producer());
 }
 
 /* Streamed uploads can be hundreds of megabytes per frame. CPU writes through
@@ -496,7 +505,7 @@ u8* vk_stage(u64 size, u64 align, VkBuffer* buf, u64* off)
  * snapshots in host memory; stable buffers get their own device-local copies. */
 u8* vk_stage_upload(u64 size, u64 align, VkBuffer* buf, u64* off)
 {
-	return stage_alloc(size, align, buf, off, NULL, 0);
+	return stage_alloc(size, align, buf, off, NULL, 0, 0);
 }
 
 /* The staging ring can be device-local memory behind the BAR, where every CPU read crosses PCIe uncached: comparing

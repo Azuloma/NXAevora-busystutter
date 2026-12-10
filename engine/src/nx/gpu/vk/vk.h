@@ -270,6 +270,33 @@ void vk_frame_slot_unbind(void); /* the calling thread follows g_cur again */
 u32 vk_producer(void);            /* the producer of the calling thread, 0 on any thread that bound none */
 void vk_producer_bind(u32 producer); /* the prep worker stages into this producer's state on its own thread */
 void vk_producer_unbind(void);
+/* The prep worker (draw_prep.c, recorder-ring-kept-split.md 3.3b-b): one thread that runs a posted job while the GPU
+   thread records the rest of the draw. It binds the frame slot and producer 1 on its own thread, never takes vk_lock
+   and records no command. The GPU thread posts one job at a time and waits for it before the job's result is used */
+int vk_prep_ready(void);  /* starts the worker on its first use: 0 when it could not start */
+void vk_prep_post(void (*run)(void* ctx), void* ctx); /* waits for the previous job, then posts this one */
+void vk_prep_wait(void);  /* until the last posted job is done: its results are then the GPU thread's */
+/* One transform feedback range the prep worker stages (3.3b-b). The GPU thread fills the input and allocates dst, the
+   worker makes the result and reads the guest bytes into it, and vk_buf_xfb_finish takes it back on the GPU thread */
+typedef struct {
+    u64 gva;
+    u32 len;
+    u32 whole;
+    u32 wseen;    /* buffer.c's write clock before the guest bytes are read (vk_ww_now) */
+    VkBuffer buf;
+    u64 off;
+    VmaAllocation mem;
+    u8* dst;      /* the staging buffer's bytes at buf + off */
+    void* res;    /* the result made, NULL until the worker ran it */
+} VkXfbStage;
+/* whether a range takes the worker: no pending result on its pages and no GPU-owned bytes, so the worker reads guest
+   memory and no shared result state. whole is downgraded as vk_buf_copy_writable does, into whole_out */
+int vk_buf_xfb_worker_ok(u64 gva, u32 len, int whole, u32* whole_out);
+void vk_buf_xfb_stage(VkXfbStage* work, int n);                               /* on the prep worker */
+int vk_buf_xfb_finish(void* res, int preload, VkBuffer* buf, u64* off);      /* on the GPU thread */
+/* the staging allocation of a draw's transform feedback range, from a named producer's ring (the GPU thread calls it
+   before it posts the job, so the worker allocates nothing) */
+u8* vk_stage_output_prod(u32 producer, u64 size, u64 align, VkBuffer* buf, u64* off, VmaAllocation* mem);
 /* The replay tail's own slot (VK_FRAMES): begin binds it and marks its previous use for recycle, end follows g_cur again.
    It is not a frame in flight, so only a replay chunk records it. */
 void vk_replay_slot_begin(void);

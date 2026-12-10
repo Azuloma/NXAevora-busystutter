@@ -1036,6 +1036,16 @@ setting NVN draw split
     help vertex registers) is computed into a by-value copy on the GPU thread and committed back, the snapshot a later
     help slice hands to the prep worker (docs/records/graphics/recorder-ring-kept-split.md). 0 = the serial draw reads
     help and writes the live state, as before
+setting NVN XFB worker
+    key nvn_xfb_worker
+    int 0 1
+    default 0
+    startup
+    words Off|On
+    help 1 = a draw's transform feedback staging whose range has no pending GPU result and no GPU-owned bytes runs
+    help on the prep worker while the GPU thread records the rest of the draw, and the GPU thread waits for it before
+    help the transform feedback bind (docs/records/graphics/recorder-ring-kept-split.md, 3.3b-b). 0 = the GPU thread
+    help stages every range itself, as before
 setting NVN native missing
     key nvn_native_missing
     int 0 1
