@@ -291,6 +291,10 @@ void gpu_release_write_direct(u64 gva, const void* data, u32 len);
 
 /* the engines' methods (engines.c, compute.c, fermi2d.c, dma.c): m is the method, last marks a batch's last word */
 void maxwell3d_method(GpuChannel* ch, u32 m, u32 v, int last);
+/* C2: the replay's direct report path (nvn_report_words=0), the same reports and order as the report semaphore
+   method words without the words. sel and one are the query word's report and short-query bits. */
+void maxwell3d_report_only(GpuChannel* ch, u64 address, u32 sel, u32 payload, int one);
+void maxwell3d_xfb_end_direct(GpuChannel* ch, u64 address);
 void compute_method(GpuChannel* ch, u32 m, u32 v, int last);
 void kepler_i2m_method(GpuChannel* ch, u32 m, u32 v);
 void fermi2d_method(GpuChannel* ch, u32 m, u32 v);

@@ -997,6 +997,16 @@ setting NVN report direct
     help 1 = a report counter or a transform feedback count report, whose value the CPU makes up, is written to
     help guest memory by the GPU thread at once when no pending GPU result or queued release covers its bytes
     help (gpu/vk/release.c). 0 = it goes through the release queue as before, once the work before it is done
+setting NVN report words
+    key nvn_report_words
+    int 0 1
+    default 0
+    startup
+    words Direct|Words
+    help 1 = a transform feedback end or a report counter whose value the CPU makes up is replayed through the Maxwell
+    help report semaphore method words, as C1a does. 0 = the replay writes the made-up values directly with the same
+    help counter_report, order and release queue fallback, and no method words. The four transform feedback count
+    help reports, the same value at consecutive addresses, go as one 16-byte write (gpu/nvn/nvn_native.c)
 setting NVN native missing
     key nvn_native_missing
     int 0 1

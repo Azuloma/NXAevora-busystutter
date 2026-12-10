@@ -126,9 +126,17 @@ static void rix_track(Release* r, u64 seq, int delta) {
     }
 }
 
-/* gmem_write's three steps, each timed (PERF-32's split, research 04:3x): the same calls in the same order */
+/* gmem_write's three steps, each timed (PERF-32's split, research 04:3x): the same calls in the same order. The
+   timing is only taken when the probes are on: a direct report write paid three clock reads and three note calls
+   each, and 1816 of them a frame. */
 static void write_timed(u64 gva, const void* src, u64 size) {
     if (!size) return;
+    if (!g_perf_probes) {
+        gmem_before_write(gva, size);
+        gmem_write_raw(gva, src, size);
+        gpu_mem_written(gva, size);
+        return;
+    }
     const u64 t0 = plat_ns();
     gmem_before_write(gva, size);
     const u64 t1 = plat_ns();

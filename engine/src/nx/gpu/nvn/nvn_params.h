@@ -322,6 +322,9 @@ uint32_t nvn_bind_textures_words(uint32_t stage, uint32_t first, uint32_t count,
 #define NVN_BIND_IMAGE_WORDS_MAX 96u
 #define NVN_CLEAR_DEPTH_STENCIL_WORDS_MAX 12u
 uint32_t nvn_report_counter_words(uint32_t type, uint64_t address, uint32_t* out);
+/* C2: the query word of a plain report counter type, 0 for the timestamp and multi forms and a type out of range,
+   which keep the method words. The replay reads its report selector and short-query bit. */
+uint32_t nvn_report_counter_query(uint32_t type);
 /* ReportValue: the report of one value at the address, in the shape of a type 0 report. The library's trigger word
    (0x800003E0) is not sent: method 0x3E0 has no action in the host model. 0 for a null out. */
 uint32_t nvn_report_value_words(uint32_t value, uint64_t address, uint32_t* out);

@@ -16,6 +16,7 @@
 #include "nx/gpu/nvn/nvn_rt.h"
 #include "nx/gpu/nvn/diag/nvn_trace.h"
 #include "nx/gpu/maxwell/kepler_compute_regs.h"
+#include "nx/gpu/maxwell/maxwell_3d_regs.h"
 #include "nx/gpu/renderer.h"
 #include "nx/gpu/perf_times.h"
 #include "nx/gpu/perf_sample.h"
@@ -5986,6 +5987,16 @@ static int replay_host_render_targets(void* ctx, const NvnOpRenderTargets* op) {
 #define NVN_REPLAY_MACRO_E26 0
 
 static int replay_host_report_counter(NvnNativeReplayHost* host, const NvnOpReportCounter* op) {
+    /* C2 (nvn_report_words=0): a plain REPORT_ONLY type writes its made-up value directly, no method words. The
+       timestamp and multi forms keep the words, and a type out of range is still refused below. */
+    if (!g_settings.nvn_report_words) {
+        const uint32_t query = nvn_report_counter_query(op->type);
+        if (query && report_semaphore_operation(query) == REPORT_SEMAPHORE_OPERATION_REPORT_ONLY) {
+            maxwell3d_report_only(host->channel, op->address, report_semaphore_report(query), 0,
+                                  report_semaphore_short_query(query));
+            return 1;
+        }
+    }
     uint32_t words[NVN_REPORT_WORDS_MAX];
     uint32_t count = nvn_report_counter_words(op->type, op->address, words);
     if (!count || !replay_bind_send(host, words, count)) {
@@ -6075,6 +6086,13 @@ static int replay_host_clear_depth_stencil(NvnNativeReplayHost* host, const NvnO
 }
 
 static int replay_host_transform_feedback(NvnNativeReplayHost* host, const NvnOpTransformFeedback* op) {
+    /* C2 (nvn_report_words=0): an End, or a Pause with an address, is the disable and the four count reports
+       directly. Begin (a macro) and Resume keep the words. */
+    if (!g_settings.nvn_report_words &&
+        (op->kind == NVN_XFB_END || (op->kind == NVN_XFB_PAUSE && op->address))) {
+        maxwell3d_xfb_end_direct(host->channel, op->address);
+        return 1;
+    }
     uint32_t words[NVN_XFB_WORDS_MAX];
     uint32_t count = nvn_xfb_words(op->kind, op->address, words);
     if (!count || !replay_bind_send(host, words, count)) {

@@ -191,6 +191,30 @@ void query_get(GpuChannel* ch, u32* r, int base, u32 v) {
         default: LOG_LIMIT(4, "gpu: report semaphore trap %08x is not emulated: nothing is written\n", v); break;
     }
 }
+/* C2 (nvn_report_methods=0): the replay writes a made-up report without the report semaphore method words, so the
+   same counter_report and the same write, in the same order, with no word build, stream decode or query decode. The
+   address is the packed GPU address of the method words: the upper word's low byte above the lower word. */
+void maxwell3d_report_only(GpuChannel* ch, u64 address, u32 sel, u32 payload, int one) {
+    const u64 a = ((address >> 32) & GPU_VA_UPPER_MASK) << 32 | (address & 0xFFFFFFFFu);
+    r3d_pending_flush(); /* a held draw is recorded first, as a report semaphore method word records it */
+    counter_report(ch, a, sel, payload, one);
+}
+/* An EndTransformFeedback or a Pause with an address: the enable method, then the four buffer byte-count reports the
+   word path builds (nvn_xfb_words). All four are REPORT_STREAMING_BYTE_COUNT, short form, at addr + 4 (i + 1), and
+   counter_report's made-up value is the same for each, so they go as one 16-byte write, not four. */
+#define XFB_COUNT_REPORT_COUNT 4u
+void maxwell3d_xfb_end_direct(GpuChannel* ch, u64 address) {
+    maxwell3d_method(ch, MAXWELL3D_TRANSFORM_FEEDBACK_ENABLED, 0, 1);
+    r3d_pending_flush(); /* a held draw is recorded first, as a report semaphore method word records it */
+    u64 v = MADEUP_COUNT;
+    if (ch->counter_reset & REPORT_BIT(REPORT_STREAMING_BYTE_COUNT))
+        v = (g_draws - ch->counter_base[REPORT_STREAMING_BYTE_COUNT]) * MADEUP_COUNT;
+    const u64 a = (((address >> 32) & GPU_VA_UPPER_MASK) << 32 | (address & 0xFFFFFFFFu)) + 4u;
+    u8 d[4u * XFB_COUNT_REPORT_COUNT];
+    for (u32 i = 0; i < XFB_COUNT_REPORT_COUNT; i++) snx_st_le32(d + 4u * i, (u32)v);
+    gpu_release_write_direct(a, d, (u32)sizeof d);
+    for (u32 i = 0; i < XFB_COUNT_REPORT_COUNT; i++) madeup_set(a + 4u * i, 1);
+}
 
 /* ------------------------------------------------------------ render enable */
 /* Decided when the mode or the override is written, as Eden's ProcessQueryCondition, and kept until one of them is

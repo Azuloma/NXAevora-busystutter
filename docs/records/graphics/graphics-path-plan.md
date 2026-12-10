@@ -132,6 +132,12 @@ picture and the draw counts match the Maxwell path on the same run.
 Risk: the direct entry must see the exact state the Maxwell registers held. A missing update gives a wrong draw or a
 missing draw, which the draw record (`nvn_drawrec=1`) and the PPM check catch.
 
+First slice (2026-12-10): `c2-batch-reports.md`. The made-up report writes skip the Maxwell report method words
+(`nvn_report_words`, default 0), and the four transform feedback count reports, the same value at consecutive
+addresses, go as one 16-byte direct write. Three interleaved 45 s village pairs: 21.07 against 21.56 ms for the frame
+and 17.51 against 17.93 ms of GPU thread CPU, about 0.45 ms. The method-word skip alone is neutral; the batch is the
+win. Below C2's exit, which stays open for the larger draw-state work.
+
 ### C3, frame-level overlap
 
 Goal: the game records frame N+1 while the GPU thread replays frame N, as the Zelda ports' `sync_ahead` does. The

@@ -2728,6 +2728,13 @@ uint32_t nvn_report_counter_words(uint32_t type, uint64_t address, uint32_t* out
     return w.at;
 }
 
+/* C2 (nvn_report_words=0): the query word of a plain report counter type, 0 for the timestamp and multi forms and
+   for a type out of range, which keep the method words. The replay reads its report selector and short-query bit. */
+uint32_t nvn_report_counter_query(uint32_t type) {
+    if (type >= NVN_REPORT_QUERY_COUNT) return 0;
+    return report_counter_query[type];
+}
+
 /* ReportValue: the four data words of a type 0 report with the game's value. The library's 0x800003E0 trigger word is
    not sent: method 0x3E0 has no action in the host model. */
 uint32_t nvn_report_value_words(uint32_t value, uint64_t address, uint32_t* out) {
