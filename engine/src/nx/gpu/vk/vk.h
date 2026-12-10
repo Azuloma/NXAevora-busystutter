@@ -301,6 +301,10 @@ void vk_rec_init(void);
 void vk_rec_worker_bind(void);
 int vk_rec_threaded(void); /* the frame's commands go through the recording thread */
 u64 vk_rec_behind(void); /* bytes of commands handed to the recording thread and not recorded yet (any thread) */
+/* nvn_rec_sequence: opens a new draw sequence and returns it, so the packets recorded from now on carry it (vk_lock).
+   The one producer's ring is applied in non-decreasing sequence order; the worker's runs join the same order */
+u32 vk_rec_seq_step(void);
+void vk_rec_seq_stats(u64* packets, u64* draws, u64* out_of_order); /* the sequenced path's applied packets and draws */
 void vk_rec_begin(VkCommandBuffer cb, u32 slot); /* begins cb, the command buffer of frame slot slot from now on */
 /* ends and submits cb with those semaphores (s[0] the graphics timeline's) */
 void vk_rec_submit(VkCommandBuffer cb, const VkSemaphoreSubmitInfo* w, u32 nw, const VkSemaphoreSubmitInfo* s,

@@ -1017,6 +1017,15 @@ setting NVN draw worker
     help buffer binds, the inline indices and the transform feedback counters) instead of the live channel, so the
     help preparation can move off the GPU thread (docs/records/graphics/prep-worker-plan.md). 0 = the draw reads the
     help channel it was recorded from, as before
+setting NVN recorder sequence
+    key nvn_rec_sequence
+    int 0 1
+    default 0
+    startup
+    words Off|On
+    help 1 = each draw opens a sequence number and every packet the recorder queues carries the sequence it was
+    help recorded in, and the consumer applies the ring in non-decreasing sequence order (gpu/vk/record.c). 0 = a
+    help packet carries no sequence and the ring is applied in the order it was written, as before
 setting NVN native missing
     key nvn_native_missing
     int 0 1

@@ -177,6 +177,7 @@ static void vkr_draw(GpuChannel* ch, int indexed, u32 topology, u32 first, u32 c
        stand in for what the console counts, growing with the work given */
     g_draws++;
     vk_lock();
+    if (g_settings.nvn_recorder_sequence) vk_rec_seq_step(); /* the draw opens the sequence its packets carry */
     if (g_settings.nvn_draw_worker) {
         GpuChannel* sh = vk_draw_shadow_gather(ch, indexed, first, count);
         if (sh) {
@@ -749,6 +750,13 @@ static void show(Surf* src, u32 fw, u32 fh, u32 transform, int game) {
         vk_buf_frame();
         vk_mem_trim(0, 0);
         if (g_vk_present % 600 == 0) {
+            if (g_settings.nvn_recorder_sequence) {
+                u64 sp, sd, so;
+                vk_rec_seq_stats(&sp, &sd, &so);
+                LOG("vulkan: recorder sequence: %llu packets applied, %llu draws sequenced, %llu packets out of "
+                    "order\n",
+                    (unsigned long long)sp, (unsigned long long)sd, (unsigned long long)so);
+            }
             char cs_why[256];
             u64 cs_skipped = vk_cs_skipped(cs_why, sizeof cs_why);
             LOG("vulkan: %llu draws, %llu skipped; %llu dispatches in %llu batches (%llu ms waiting), %llu skipped%s; "

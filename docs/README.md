@@ -116,6 +116,10 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [recorder-ring-sizing.md](records/graphics/recorder-ring-sizing.md): slice 3.0's read-only sizing probe. A draw
   emits about 9 packets and 1.22 KB, about 17,800 packets and 2.33 MB a frame, and a merge decision costs under
   1.4 ns. The merge is far below the 8 us render, so the plan continues to the one-producer sequencer.
+- [recorder-ring-sequencer.md](records/graphics/recorder-ring-sequencer.md): slice 3.1's one-producer sequencer. A
+  default-off setting tags each packet with a 32-bit draw sequence and the consumer applies the ring in order, with a
+  16-byte header so the default path is byte-identical. The frame and picture are unchanged and no packet is out of
+  order.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.

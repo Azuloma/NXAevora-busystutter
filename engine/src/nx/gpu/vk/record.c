@@ -24,9 +24,13 @@
 #include "nx/gpu/perf_sample.h"
 
 typedef void (*RecFn)(const void* args);
+/* Same 16 bytes with and without nvn_rec_sequence, so the default path's ring traffic does not change. size stays
+   below the ring's 4 MB. seq is a 32-bit serial number: it wraps after about 13 hours of draws and the consumer
+   compares it by signed difference */
 typedef struct {
-    RecFn fn; /* NULL: skip to the start of the ring */
-    u64 size; /* of the packet, header included, a multiple of 16 */
+    RecFn fn;  /* NULL: skip to the start of the ring */
+    u32 size;  /* of the packet, header included, a multiple of 16 */
+    u32 seq;   /* the draw's sequence the packet was recorded in (nvn_rec_sequence), 0 when off */
 } RecHdr;
 
 /* The ring holds about a frame of one game's commands (3.8 MB a frame in its underground scene). At 16 MB every packet
@@ -44,6 +48,8 @@ typedef struct {
     u64 tail; /* the end the consumer has made; the producer reads it */
     char pad1[64];
     u64 pending, published; /* the producer's own */
+    u32 seq;                /* the sequence the producer stamps into the next packets (nvn_rec_sequence) */
+    u32 applied_seq;        /* the consumer's: the last sequence it applied */
     char pad2[64];
     int sleep; /* the consumer waits on cv for more */
     PMutex m;
@@ -58,6 +64,22 @@ typedef struct {
 static Rec g_rec_gpu = {.rec = -1}, g_rec_worker = {.rec = -1}; /* -1: not decided yet */
 /* the calling producer's recorder: the GPU thread's until a worker binds its own (vk_rec_worker_bind) */
 static _Thread_local Rec* t_rec = &g_rec_gpu;
+/* the sequenced path's counters, for the 600 present line: applied packets, draws, and a packet that arrived
+   before the one sequenced before it (a well-formed stream is never out of order) */
+static u64 g_seq_packets, g_seq_draws, g_seq_out_of_order;
+
+u32 vk_rec_seq_step(void) {
+    Rec* const r = t_rec;
+    if (!g_settings.nvn_recorder_sequence || r->rec <= 0) return r->seq;
+    r->seq++;
+    __atomic_add_fetch(&g_seq_draws, 1, __ATOMIC_RELAXED);
+    return r->seq;
+}
+void vk_rec_seq_stats(u64* packets, u64* draws, u64* out_of_order) {
+    *packets = __atomic_load_n(&g_seq_packets, __ATOMIC_RELAXED);
+    *draws = __atomic_load_n(&g_seq_draws, __ATOMIC_RELAXED);
+    *out_of_order = __atomic_load_n(&g_seq_out_of_order, __ATOMIC_RELAXED);
+}
 
 static void rec_thread(void* arg) {
     Rec* const r = arg;
@@ -85,6 +107,13 @@ static void rec_thread(void* arg) {
         SNX_ZONE(z_rec, "vk record");
         while (tail != head) {
             const RecHdr* h = (const RecHdr*)(r->ring + (tail & (REC_CAP - 1)));
+            if (h->fn && g_settings.nvn_recorder_sequence) {
+                /* the one producer's stream is in order: a sequence below the last applied one is a bug. A skip
+                   packet has no sequence: it carries only fn and size */
+                if ((i32)(h->seq - r->applied_seq) < 0) __atomic_add_fetch(&g_seq_out_of_order, 1, __ATOMIC_RELAXED);
+                r->applied_seq = h->seq;
+                __atomic_add_fetch(&g_seq_packets, 1, __ATOMIC_RELAXED);
+            }
             if (h->fn) h->fn(h + 1);
             tail += h->size;
             records++;
@@ -168,6 +197,7 @@ static void* rec_push(RecFn fn, u64 size) {
             publish();
             plat_yield();
         }
+        /* the rest of the ring can be shorter than a header: a skip carries only its two fields */
         RecHdr* s = (RecHdr*)(r->ring + at);
         s->fn = NULL;
         s->size = skip;
@@ -182,7 +212,8 @@ static void* rec_push(RecFn fn, u64 size) {
     if (full && gpu_on_gpu_thread()) perf_time_add(&g_perf, PT_REC_FULL, plat_ns() - full);
     RecHdr* h = (RecHdr*)(r->ring + at);
     h->fn = fn;
-    h->size = need;
+    h->size = (u32)need;
+    h->seq = r->seq;
     r->pending += need;
     return h + 1;
 }
