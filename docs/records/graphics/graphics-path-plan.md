@@ -44,7 +44,7 @@ old path behind a setting and the `nvn_legacy` switch, so a failed stage is one 
 ## The workstreams
 
 Each workstream is one or more verified units. Each has a switch, a measurement and an exit condition. The order is
-C0, C1, C2, C3, C4.
+C0, C1a, C1, C2, C3, C4.
 
 ### C0, the frame timeline (one session, a probe, no landing)
 
@@ -55,6 +55,29 @@ span, the present and the sync wait. It writes one line per 600 presents, not on
 
 Exit: a table that splits the 17 ms into named buckets, and a one-line decision that names the first code change. This
 is the only measurement-only workstream, and it is cheap.
+
+Result (2026-12-10): done in `c0-frame-timeline.md`. The steady frame of 22.6 ms records 18.9 to 19.2 ms, of which the
+GPU ops are 7.4 ms: transform feedback's end 5.4 to 5.5 ms (332 a frame, four count reports each) and the report
+counter 1.5 ms (488 a frame). The draw translation is 7.0 ms and the op walk 3.8 ms. Each report goes through
+`vk_release_write` and the release queue, though its value is made up on the CPU. The first code change is a direct
+report write when no pending GPU result covers the address: the new C1a below.
+
+### C1a, the report writes (the finding of C0)
+
+Goal: a report counter or a transform feedback count report whose address no pending GPU result covers and no queued
+release overlaps is written to guest memory by the GPU thread and stamped (`gpu_mem_written`), not queued through
+`release()`. Otherwise the release queue stays.
+
+Files: `vk/release.c` (`vk_release_write`, `release`, the page index), `gpu/gpu.c` (`gpu_release_write`),
+`maxwell/engines.c` (`report_write`, `counter_report`). Switch: a debug setting `nvn_report_direct` (off is today's
+queue).
+
+Exit: the transform feedback end and report counter buckets fall under 0.5 ms, the steady frame is under 16.7 ms,
+`faults=0`, `dropped=0`, `missing=0`, the report values match the release-queue path on the same run (a temporary log
+of the written reports) and the PPM mean absolute difference is near zero.
+
+Risk: a wrong "no pending" writes a stale count. The reports are counts, not picture bytes, so a temporary log of the
+values and the draw record are the check; the PPM check alone would not see it.
 
 ### C1, the memory path (the largest lever)
 
@@ -116,7 +139,8 @@ as the comparison path.
 
 ## Order and why
 
-C0 first because it is cheap and it stops the plan from chasing the wrong block. C1 next because it is the largest named
+C0 first because it is cheap and it stops the plan from chasing the wrong block. It found the report writes, so C1a
+comes next: it is 7 ms of the frame and needs no new memory layer. C1 follows because it is the largest named
 mechanism and it is the guard C3 needs. C2 after C1 because it is the smaller win and it touches the same replay. C3
 last because it is the riskiest and must not be built on an unsafe memory path. C4 closes.
 

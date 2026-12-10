@@ -80,7 +80,9 @@ AI agents. They are kept as history. They are not a specification and can be out
 - [nvn-calls.md](records/graphics/nvn-calls.md): the NVN functions that one run called, with the call counts.
 - [nvn-survey.md](records/graphics/nvn-survey.md): the survey of stage 1, what ScarletNX had for NVN.
 - [graphics-path-plan.md](records/graphics/graphics-path-plan.md): the plan for Option C, the memory path, the direct
-  draw path and the frame overlap. Awaiting the user's approval.
+  draw path and the frame overlap. C0 done, C1a next.
+- [c0-frame-timeline.md](records/graphics/c0-frame-timeline.md): C0's frame timeline. The transform feedback end and
+  the report counter costs 7 ms of the 22.6 ms village frame, and the first change is a direct report write.
 - [shader-analysis.md](records/graphics/shader-analysis.md): the shader programs that ScarletNX did not translate.
 - [present-alpha.md](records/graphics/present-alpha.md): the HUD ghosting with Mailbox and Immediate. Fixed.
 - [upscaler-selftest-runs.md](records/graphics/upscaler-selftest-runs.md): the history of the upscaler self-test's single runs.
